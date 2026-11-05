@@ -120,10 +120,12 @@ def test_context_leaves_local_only_gpu_tools_local(monkeypatch: pytest.MonkeyPat
         lambda *_args: pytest.fail("a local-only GPU tool was routed to Modal"),
     )
 
+    # Ask the registry rather than naming a tool, since tools gain Modal deployments over time.
+    local_only = next(spec.key for spec in ToolRegistry.list_gpu_tools() if spec.local_only is not None)
     with on_demand_modal_tools():
         backend = ToolRegistry._dispatch_backend
         assert backend is not None
-        assert backend("alphafold3-prediction", object(), object()) is None
+        assert backend(local_only, object(), object()) is None
 
 
 def test_context_does_not_overwrite_an_existing_backend(monkeypatch: pytest.MonkeyPatch) -> None:
