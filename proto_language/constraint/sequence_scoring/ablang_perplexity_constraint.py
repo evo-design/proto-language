@@ -159,15 +159,16 @@ def ablang_perplexity_gradient_backward(
         logits = config.logit_scale * raw_logits + bias
 
         if config.heavy_slice is None:
-            output = run_ablang_gradient(
+            (result,) = run_ablang_gradient(
                 AbLangGradientInput(
-                    antibody=AntibodyLogits(heavy_chain=logits.tolist()),
+                    inputs=[AntibodyLogits(heavy_chain=logits.tolist())],
                     temperature=config.temperature,
                 ),
-                AbLangGradientConfig(use_ste=config.use_ste, compute_gradient=True, device=config.device),
-            )
-            assert output.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
-            grad = np.array(output.gradient, dtype=np.float64) * config.logit_scale
+                AbLangGradientConfig(hard=1.0 if config.use_ste else 0.0, compute_gradient=True, device=config.device),
+            ).results
+            (term,) = result.terms
+            assert term.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
+            grad = np.array(term.gradient, dtype=np.float64) * config.logit_scale
         else:
             assert config.light_slice is not None  # noqa: S101 -- validator guarantees both-or-neither
             h_start, h_end = config.heavy_slice
@@ -178,25 +179,27 @@ def ablang_perplexity_gradient_backward(
                     f"extend past binder length {logits.shape[0]}."
                 )
             vh_logits, vl_logits = logits[h_start:h_end], logits[l_start:l_end]
-            output = run_ablang_gradient(
+            (result,) = run_ablang_gradient(
                 AbLangGradientInput(
-                    antibody=AntibodyLogits(heavy_chain=vh_logits.tolist(), light_chain=vl_logits.tolist()),
+                    inputs=[AntibodyLogits(heavy_chain=vh_logits.tolist(), light_chain=vl_logits.tolist())],
                     temperature=config.temperature,
                 ),
-                AbLangGradientConfig(use_ste=config.use_ste, compute_gradient=True, device=config.device),
-            )
-            assert output.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
-            paired_grad = np.array(output.gradient, dtype=np.float64) * config.logit_scale
+                AbLangGradientConfig(hard=1.0 if config.use_ste else 0.0, compute_gradient=True, device=config.device),
+            ).results
+            (term,) = result.terms
+            assert term.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
+            paired_grad = np.array(term.gradient, dtype=np.float64) * config.logit_scale
             grad = np.zeros_like(raw_logits, dtype=np.float64)
             grad[h_start:h_end] = paired_grad[: h_end - h_start]
             grad[l_start:l_end] = paired_grad[h_end - h_start :]
 
-        perplexity = float(np.exp(output.loss))
-        score = output.loss if config.score_mode == "nll" else perplexity
+        nll = term.term_value
+        perplexity = float(np.exp(nll))
+        score = nll if config.score_mode == "nll" else perplexity
         if config.score_mode == "ppl":
             if not np.isfinite(perplexity):
                 raise ValueError(
-                    f"AbLang perplexity {perplexity} is non-finite (mean NLL={output.loss}); "
+                    f"AbLang perplexity {perplexity} is non-finite (mean NLL={nll}); "
                     "cannot scale gradient for score_mode='ppl'."
                 )
             grad = grad * perplexity
@@ -205,11 +208,11 @@ def ablang_perplexity_gradient_backward(
                 gradient=(grad,),
                 loss=score,
                 metrics={
-                    **output.metrics,
-                    "ablang_log_likelihood": output.metrics.get("log_likelihood"),
-                    "ablang_avg_log_likelihood": output.metrics.get("avg_log_likelihood"),
-                    "ablang_loss": output.loss,
-                    "ablang_nll": output.loss,
+                    **result.metrics,
+                    "ablang_log_likelihood": result.metrics.get("log_likelihood"),
+                    "ablang_avg_log_likelihood": result.metrics.get("avg_log_likelihood"),
+                    "ablang_loss": nll,
+                    "ablang_nll": nll,
                     "ablang_perplexity": perplexity,
                     "ablang_score_mode": config.score_mode,
                 },
@@ -275,21 +278,22 @@ def ablang_perplexity_constraint(
                 heavy_chain=one_hot_protein_matrix(binder_seq.sequence[h_start:h_end]),
                 light_chain=one_hot_protein_matrix(binder_seq.sequence[l_start:l_end]),
             )
-        output = run_ablang_gradient(
-            AbLangGradientInput(antibody=antibody, temperature=config.temperature),
-            AbLangGradientConfig(use_ste=config.use_ste, compute_gradient=False, device=config.device),
-        )
-        perplexity = float(np.exp(output.loss))
-        score = output.loss if config.score_mode == "nll" else perplexity
+        (result,) = run_ablang_gradient(
+            AbLangGradientInput(inputs=[antibody], temperature=config.temperature),
+            AbLangGradientConfig(hard=1.0 if config.use_ste else 0.0, compute_gradient=False, device=config.device),
+        ).results
+        nll = result.terms[0].term_value
+        perplexity = float(np.exp(nll))
+        score = nll if config.score_mode == "nll" else perplexity
         results.append(
             ConstraintOutput(
                 score=score,
                 metadata={
-                    **output.metrics,
-                    "ablang_log_likelihood": output.metrics.get("log_likelihood"),
-                    "ablang_avg_log_likelihood": output.metrics.get("avg_log_likelihood"),
-                    "ablang_loss": output.loss,
-                    "ablang_nll": output.loss,
+                    **result.metrics,
+                    "ablang_log_likelihood": result.metrics.get("log_likelihood"),
+                    "ablang_avg_log_likelihood": result.metrics.get("avg_log_likelihood"),
+                    "ablang_loss": nll,
+                    "ablang_nll": nll,
                     "ablang_perplexity": perplexity,
                     "ablang_score_mode": config.score_mode,
                 },
