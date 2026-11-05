@@ -1,5 +1,5 @@
 [submodule "proto-tools"]
 	path = proto-tools
-	url = https://github.com/evo-design/proto-tools.git
+	url = https://github.com/proto-bio/proto-tools-dev.git
 	branch = main
 	ignore = dirty
