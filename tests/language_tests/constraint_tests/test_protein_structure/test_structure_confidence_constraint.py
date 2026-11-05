@@ -26,10 +26,26 @@ from proto_language.core import Sequence
 from proto_language.utils.alphafold2_binder import (
     AF2_BINDER_CONFIDENCE_LOSS_BY_METRIC,
     AF2_BINDER_PAE_MAXIMUM,
-    AF2_BINDER_TOOL_LOSS_ALIASES,
     af2_binder_confidence_loss_weights,
 )
 from tests.helpers.mock_structure import PDL1_PDB, MockStructure
+
+
+def _af2_binder_config(**update: object) -> StructureBasedConstraintConfig:
+    """De novo AF2 binder config against the PD-L1 fixture."""
+    fields = {"target_pdb": PDL1_PDB.read_text(), "binder_chain": None, "target_chains": ["A"], **update}
+    return StructureBasedConstraintConfig(
+        structure_tool="alphafold2_binder",
+        alphafold2_binder_config=AlphaFold2BinderStructureConfig(**fields),
+    )
+
+
+def _af2_binder_output(term_values: list[float], metrics: dict[str, float]) -> SimpleNamespace:
+    """Mock alphafold2-binder-gradient output with one forward-only result."""
+    structure = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb")
+    terms = [SimpleNamespace(term_value=value, gradient=None) for value in term_values]
+    return SimpleNamespace(results=[SimpleNamespace(terms=terms, metrics=metrics, structure=structure)])
+
 
 # ============================================================================
 # Fixtures
@@ -277,18 +293,12 @@ class TestToolDispatching:
             assert call_args[1] == tool_name
 
     @pytest.mark.parametrize(
-        "constraint_fn,expected_loss,expected_tool_loss,tool_metrics",
+        "constraint_fn,expected_loss,tool_term,term_value,tool_metrics",
         [
-            (
-                structure_plddt_constraint,
-                "plddt",
-                "plddt",
-                {"avg_plddt": 0.75, "plddt": 0.25, "iptm": 0.8},
-            ),
-            (structure_iplddt_constraint, "iplddt", AF2_BINDER_TOOL_LOSS_ALIASES["iplddt"], None),
-            (structure_ipae_constraint, "ipae", AF2_BINDER_TOOL_LOSS_ALIASES["ipae"], None),
-            (structure_iptm_constraint, "iptm", AF2_BINDER_TOOL_LOSS_ALIASES["iptm"], None),
-            (structure_contact_constraint, "con", "con", None),
+            (structure_plddt_constraint, "plddt", "plddt", 0.75, {"avg_plddt": 0.75, "iptm": 0.8}),
+            (structure_ipae_constraint, "ipae", "i_pae", 0.5, {}),
+            (structure_iptm_constraint, "iptm", "i_ptm", 0.5, {}),
+            (structure_contact_constraint, "con", "con", 0.5, {}),
         ],
     )
     def test_first_class_af2_terms(
@@ -296,66 +306,60 @@ class TestToolDispatching:
         protein_sequence,
         constraint_fn,
         expected_loss,
-        expected_tool_loss,
+        tool_term,
+        term_value,
         tool_metrics,
     ):
-        """First-class AF2 structure terms expose canonical names and adapt tool-layer keys."""
+        """First-class AF2 structure terms expose canonical names and ColabDesign-convention losses."""
         binder = Sequence("EVQLVESG", "protein")
-        config = StructureBasedConstraintConfig(
-            structure_tool="alphafold2_binder",
-            alphafold2_binder_config=AlphaFold2BinderStructureConfig(
-                target_pdb=PDL1_PDB.read_text(),
-                binder_chain="B",
-                target_chains=["A"],
-            ),
-        )
-        structure = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb")
-        output = SimpleNamespace(
-            loss=0.5,
-            metrics=tool_metrics or {expected_tool_loss: 0.5},
-            structure=structure,
-        )
+        config = _af2_binder_config()
+        output = _af2_binder_output([term_value], tool_metrics)
 
-        with patch("proto_language.utils.alphafold2_binder.run_alphafold2_gradient") as mock_af2:
+        with patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as mock_af2:
             mock_af2.return_value = output
             (result,) = constraint_fn([(binder, protein_sequence)], config)
 
         if expected_loss == "plddt":
             assert result.score == 0.25
             assert result.metadata["avg_plddt"] == 0.75
-            assert result.metadata["loss_plddt"] == 0.25
         elif expected_loss == "ipae":
             expected_score = (0.5 * AF2_BINDER_PAE_MAXIMUM) / PAE_MAXIMUM
             assert result.score == pytest.approx(expected_score)
             assert result.metadata[expected_loss] == pytest.approx(0.5 * AF2_BINDER_PAE_MAXIMUM)
         else:
             assert result.score == 0.5
-            if expected_loss in result.metadata:
-                assert result.metadata[expected_loss] == 0.5
         tool_input, tool_config = mock_af2.call_args[0]
-        assert tool_input.binder_chain == "B"
-        assert tool_input.target_chain == "A"
+        assert tool_input.inputs[0].target_chain == "A"
         assert tool_config.compute_gradient is False
+        assert [term.id for term in tool_config.gradient_terms] == [tool_term]
         assert result.metadata["af2_loss_key"] == expected_loss
         assert result.metadata[f"loss_{expected_loss}"] == (0.25 if expected_loss == "plddt" else 0.5)
-        assert tool_config.loss_weights == {expected_tool_loss: 1.0}
         assert len(result.structures) == 2
+
+    @pytest.mark.parametrize(
+        "constraint_fn,config_update,match",
+        [
+            (structure_plddt_constraint, {"binder_chain": "B"}, "template-based binder redesign"),
+            (structure_iplddt_constraint, {}, "template-redesign gradient tool"),
+        ],
+    )
+    def test_af2_binder_rejects_what_needs_template_redesign(
+        self, protein_sequence, constraint_fn, config_update, match
+    ):
+        """Template redesign and its losses fail loudly until the redesign tool is wired in."""
+        config = _af2_binder_config(**config_update)
+        with (
+            patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as mock_af2,
+            pytest.raises(ValueError, match=match),
+        ):
+            constraint_fn([(Sequence("EVQLVESG", "protein"), protein_sequence)], config)
+        mock_af2.assert_not_called()
 
     def test_af2_ptm_forward_scores_metric(self, protein_sequence):
         """AF2 pTM is available for forward scoring even though it is not compiler-backed."""
-        config = StructureBasedConstraintConfig(
-            structure_tool="alphafold2_binder",
-            alphafold2_binder_config=AlphaFold2BinderStructureConfig(
-                target_pdb=PDL1_PDB.read_text(),
-                binder_chain="B",
-                target_chains=["A"],
-            ),
-        )
-        structure = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb")
-        output = SimpleNamespace(loss=0.0, metrics={"ptm": 0.8}, structure=structure)
-
-        with patch("proto_language.utils.alphafold2_binder.run_alphafold2_gradient") as mock_af2:
-            mock_af2.return_value = output
+        config = _af2_binder_config()
+        with patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as mock_af2:
+            mock_af2.return_value = _af2_binder_output([0.9], {"ptm": 0.8})
             (result,) = structure_ptm_constraint([(protein_sequence, Sequence("A" * 10, "protein"))], config)
 
         assert result.score == pytest.approx(0.2)
@@ -363,7 +367,6 @@ class TestToolDispatching:
         assert "af2_loss_key" not in result.metadata
         assert AF2_BINDER_CONFIDENCE_LOSS_BY_METRIC["ptm"] is None
         assert af2_binder_confidence_loss_weights("ptm") == {}
-        assert mock_af2.call_args[0][1].loss_weights == {}
 
     @pytest.mark.parametrize("tool_name", ["alphafold3", "boltz2", "chai1"])
     def test_iptm_dispatches_to_correct_tool(self, protein_sequence, protein_sequence_b, tool_name):
