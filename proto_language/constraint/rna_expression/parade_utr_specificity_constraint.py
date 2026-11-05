@@ -26,17 +26,18 @@ from proto_tools import (
     PARADE_CELL_TYPES,
     ParadeActivityConfig,
     ParadeActivityInput,
+    ParadeActivityTerm,
     ParadeCellType,
     ParadeConstructType,
     ParadeGradientConfig,
     ParadeGradientInput,
-    ParadeGradientLossTerm,
     run_parade_activity,
     run_parade_gradient,
 )
 from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.rna_expression.parade_utr_activity_constraint import compose_parade_objective
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY, sigmoid_score
@@ -188,25 +189,13 @@ def parade_utr_specificity_gradient_backward(
             batch = same_length_logits[start : start + config.batch_size]
             output = run_parade_gradient(
                 ParadeGradientInput(
-                    logits=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
+                    inputs=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
                 ),
                 ParadeGradientConfig(
                     construct_type=config.construct_type,
-                    loss_terms=[
-                        ParadeGradientLossTerm(
-                            cell_type=config.on_target,
-                            direction="max",
-                            weight=0.5,
-                            sigmoid_center=config.sigmoid_center,
-                            sigmoid_scale=config.sigmoid_scale,
-                        ),
-                        ParadeGradientLossTerm(
-                            cell_type=config.off_target,
-                            direction="min",
-                            weight=0.5,
-                            sigmoid_center=config.sigmoid_center,
-                            sigmoid_scale=config.sigmoid_scale,
-                        ),
+                    gradient_terms=[
+                        ParadeActivityTerm(cell_type=config.on_target),
+                        ParadeActivityTerm(cell_type=config.off_target),
                     ],
                     compute_gradient=True,
                     device=config.device,
@@ -214,48 +203,40 @@ def parade_utr_specificity_gradient_backward(
                     hard=hard,
                 ),
             )
-            assert output.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
-            if len(output.gradient) != len(batch) or len(output.sample_metrics) != len(batch):
+            if len(output.results) != len(batch):
                 raise ValueError(
                     "PARADE gradient output cardinality mismatch: "
-                    f"expected {len(batch)}, got {len(output.gradient)} gradients and "
-                    f"{len(output.sample_metrics)} sample metrics."
+                    f"expected {len(batch)}, got {len(output.results)} results."
                 )
-            for (proposal_idx, proposal_logits), gradient, sample_metrics in zip(
-                batch, output.gradient, output.sample_metrics, strict=True
-            ):
-                sample_loss = float(sample_metrics["loss"])
-                gradient_array = np.asarray(gradient, dtype=np.float64)
+            for (proposal_idx, proposal_logits), result in zip(batch, output.results, strict=True):
+                sample_loss, gradient_array, sample_metrics = compose_parade_objective(
+                    result,
+                    [(config.on_target, "max", 0.5), (config.off_target, "min", 0.5)],
+                    sigmoid_center=config.sigmoid_center,
+                    sigmoid_scale=config.sigmoid_scale,
+                    label="specificity",
+                    proposal_idx=proposal_idx,
+                )
                 expected_gradient_shape = (len(proposal_logits), 4)
                 if gradient_array.shape != expected_gradient_shape:
                     raise ValueError(
                         "PARADE returned a specificity gradient with shape "
                         f"{gradient_array.shape} for proposal {proposal_idx}; expected {expected_gradient_shape}."
                     )
-                if not math.isfinite(sample_loss):
-                    raise ValueError(
-                        f"PARADE returned non-finite specificity loss {sample_loss!r} for proposal {proposal_idx}."
-                    )
-                if not np.isfinite(gradient_array).all():
-                    raise ValueError(f"PARADE returned a non-finite specificity gradient for proposal {proposal_idx}.")
                 on_activity = float(sample_metrics[config.on_target])
                 off_activity = float(sample_metrics[config.off_target])
                 specificity = on_activity - off_activity
-                if not all(math.isfinite(value) for value in (on_activity, off_activity, specificity)):
+                if not math.isfinite(specificity):
                     raise ValueError(
                         "PARADE returned non-finite gradient specificity activities for proposal "
                         f"{proposal_idx}: {config.on_target}={on_activity!r}, "
                         f"{config.off_target}={off_activity!r}."
                     )
-                sample_data = dict(sample_metrics.items())
-                loss_terms = getattr(sample_metrics, "loss_terms", None)
-                if loss_terms:
-                    sample_data["loss_terms"] = loss_terms
                 results[proposal_idx] = GradientConstraintOutput(
                     gradient=(gradient_array,),
                     loss=sample_loss,
                     metrics={
-                        **sample_data,
+                        **sample_metrics,
                         "on_target": config.on_target,
                         "off_target": config.off_target,
                         "on_activity": on_activity,
