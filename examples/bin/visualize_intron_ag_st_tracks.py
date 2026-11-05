@@ -1161,10 +1161,7 @@ def main() -> None:
                 left_contexts=[record["left_context"] for record in plasmid_records],
                 right_contexts=[record["right_context"] for record in plasmid_records],
             )
-            st_config = SpliceTransformerConfig(
-                context_length=len(plasmid_records[0]["left_context"]),
-                device=args.splice_transformer_device,
-            )
+            st_config = SpliceTransformerConfig(device=args.splice_transformer_device)
             st_output = run_splice_transformer(st_input, st_config)
             st_prediction = np.asarray(st_output.prediction)
             if st_prediction.ndim != 3:

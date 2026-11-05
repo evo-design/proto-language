@@ -269,13 +269,14 @@ def structure_filter(
 
         # Structure metrics
         from proto_tools import (
+            Structure,
             StructureMetricsConfig,
             StructureMetricsInput,
             run_structure_metrics,
         )
 
         metrics_result = run_structure_metrics(
-            StructureMetricsInput(pdb_paths=[str(pdb_file)]),
+            StructureMetricsInput(structures=[Structure.from_file(pdb_file)]),
             StructureMetricsConfig(),
         )
 
