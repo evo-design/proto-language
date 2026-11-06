@@ -1002,6 +1002,45 @@ class TestCompiledConstraints:
                 config=GradientOptimizerConfig(num_steps=1),
             )
 
+    def test_af2_omit_aas_reaches_the_tool_as_a_softmax_bias(self) -> None:
+        """AF2 must receive omit_aas as its rm_aa-style bias, not as edited logits or a zeroed gradient."""
+        from proto_language import AlphaFold2BinderStructureConfig
+        from proto_language.utils.alphafold2_binder import run_af2_binder
+        from tests.helpers.mock_structure import PDL1_PDB
+
+        config = AlphaFold2BinderStructureConfig(target_pdb=PDL1_PDB.read_text(), binder_chain=None, omit_aas=["C"])
+        logits = np.random.default_rng(0).normal(size=(5, 20))
+        with patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as mock_af2:
+            mock_af2.return_value = _gradient_tool_output([0.5], {"avg_plddt": 0.5})
+            out = run_af2_binder(
+                logits, config, {"plddt": 1.0}, temperature=1.0, soft=0.0, hard=0.0, compute_gradient=True
+            )
+
+        tool_input, tool_config = mock_af2.call_args.args
+        assert tool_config.excluded_amino_acids == ["C"]
+        np.testing.assert_array_equal(np.asarray(tool_input.inputs[0].logits.root), logits)
+        assert out.gradient is not None and np.all(out.gradient != 0.0)
+
+    def test_esmfold_loss_comes_from_terms_when_metrics_omit_them(self) -> None:
+        """ESMFold metrics may omit pTM and PAE; the loss must not depend on their presence."""
+        binder, construct, constraints = _esmfold_confidence_problem()
+        output = _gradient_tool_output([0.8, 0.4], {"avg_plddt": 0.8})
+
+        with patch("proto_language.optimizer.constraint_compiler.esmfold_provider.run_esmfold_gradient") as mock_esm:
+            mock_esm.return_value = output
+            generator = PositionWeightGenerator(PositionWeightGeneratorConfig())
+            generator.assign(binder)
+            opt = GradientOptimizer(
+                target_segment=binder,
+                constructs=[construct],
+                generators=[generator],
+                constraints=constraints,
+                config=GradientOptimizerConfig(num_results=1, num_steps=1, lr=0.1, normalize_gradients=False),
+            )
+            opt.run()
+
+        assert opt.energy_scores == [pytest.approx(2.0 * 0.2 + 0.5 * 0.6)]
+
     @pytest.mark.parametrize("mode", ["gradient", "scoring"])
     def test_groups_af2_structure_terms_into_one_tool_call(self, mode: str) -> None:
         from proto_language.optimizer.constraint_compiler import evaluate_scoring_constraints

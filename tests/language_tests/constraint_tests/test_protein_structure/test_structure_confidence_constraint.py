@@ -340,7 +340,7 @@ class TestToolDispatching:
         "constraint_fn,config_update,match",
         [
             (structure_plddt_constraint, {"binder_chain": "B"}, "template-based binder redesign"),
-            (structure_iplddt_constraint, {}, "template-redesign gradient tool"),
+            (structure_iplddt_constraint, {}, "no term on the AF2 gradient tools"),
         ],
     )
     def test_af2_binder_rejects_what_needs_template_redesign(

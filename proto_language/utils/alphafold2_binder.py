@@ -40,7 +40,6 @@ from proto_language.constraint.protein_structure.structure_constraint_config imp
     StructureBasedConstraintConfig,
 )
 from proto_language.core import ConstraintOutput, Sequence
-from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
 from proto_language.utils.sequence_matrices import one_hot_protein_matrix
 
 AF2_BINDER_LOSS_TERMS: frozenset[str] = frozenset(
@@ -163,10 +162,17 @@ def _af2_binder_term(loss_key: str, config: AlphaFold2BinderStructureConfig) -> 
         "beta_strand": AlphaFold2BetaStrandTerm,
         "NC": AlphaFold2TerminiDistanceTerm,
     }
+    if loss_key == "dgram_cce":
+        raise ValueError(
+            "AF2 binder loss key 'dgram_cce' is supervised against a binder template; it is offered by "
+            "alphafold2-binder-redesign-gradient, which this constraint does not use yet (Germinal port)."
+        )
     if loss_key not in terms:
         raise ValueError(
-            f"AF2 binder loss key {loss_key!r} has no alphafold2-binder-gradient term; "
-            "it needs the AF2 template-redesign gradient tool, added in a follow-up."
+            f"AF2 binder loss key {loss_key!r} has no term on the AF2 gradient tools; interface pLDDT "
+            "would be 'plddt' restricted to interface positions, which this constraint does not expose yet."
+            if loss_key == "iplddt"
+            else f"AF2 binder loss key {loss_key!r} has no alphafold2-binder-gradient term."
         )
     return terms[loss_key]()
 
@@ -190,9 +196,8 @@ def run_af2_binder(
 
     - ``temperature`` is halved: that tool left ColabDesign's logit scale at 2.0, which this
       tool pins to 1.0, and ``softmax(2x / T)`` equals ``softmax(x / (T / 2))``.
-    - ``omit_aas`` columns are pushed to ``-1e9`` before the call and their gradient zeroed,
-      standing in for ColabDesign's ``rm_aa`` bias. The bias only reached the softmax branch, so
-      under ``soft < 1`` the raw branch now sees the masked values instead.
+    - ``omit_aas`` is passed as the tool's ``excluded_amino_acids``, the same softmax-only bias
+      as ColabDesign's ``rm_aa``, so the raw branch used at ``soft < 1`` sees the logits as given.
     - Contact settings map to term selectors and are only sent when they differ from
       ColabDesign's defaults.
 
@@ -222,9 +227,7 @@ def run_af2_binder(
         )
     # The tool needs one term; a metric-only call (no weights) still reports pLDDT's loss.
     keys = list(loss_weights) or ["plddt"]
-    banned = [PROTEIN_AMINO_ACIDS.index(aa) for aa in config.omit_aas or []]
     logits = np.array(binder_logits, dtype=np.float64)
-    logits[:, banned] = -1e9
     output = run_alphafold2_binder_gradient(
         AlphaFold2BinderGradientInput(
             inputs=[
@@ -248,6 +251,7 @@ def run_af2_binder(
             rm_target_seq=config.rm_target_seq,
             rm_target_sc=config.rm_target_sc,
             rm_template_ic=config.rm_template_ic,
+            excluded_amino_acids=config.omit_aas,
             device=config.device,
             seed=next_af2_binder_seed(config),
             soft=soft,
@@ -272,8 +276,6 @@ def run_af2_binder(
             if term.gradient is None:
                 raise RuntimeError("AF2 binder compute_gradient=True must return a gradient for every term.")
             gradient += weight * sign * np.asarray(term.gradient, dtype=np.float64)
-    if gradient is not None:
-        gradient[:, banned] = 0.0
     return AF2BinderEvaluation(loss=loss, gradient=gradient, metrics=metrics, structure=result.structure)
 
 

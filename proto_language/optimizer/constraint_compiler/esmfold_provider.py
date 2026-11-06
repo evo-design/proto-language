@@ -127,6 +127,13 @@ class ESMFoldGradientProvider(GradientProvider):
             raise_for_failed_tool_output(output, "ESMFold gradient")
             (result,) = output.results
             metrics = _metrics_with_losses(result.metrics)
+            # Score, loss and gradient all come from the term, so they agree and cannot go missing.
+            metrics.update(
+                {
+                    f"loss_{key}": _loss_value(key, term.term_value)
+                    for key, term in zip(active, result.terms, strict=True)
+                }
+            )
             group_loss = sum(loss_weights[key] * metrics[f"loss_{key}"] for key in active)
             gradient = np.zeros_like(target_seq.logits, dtype=np.float64)
             for key, term in zip(active, result.terms, strict=True):
@@ -353,6 +360,13 @@ def _metrics_with_losses(metrics: dict[str, Any]) -> dict[str, Any]:
         "loss_pae": None if metrics.get("avg_pae") is None else min(metrics["avg_pae"] / PAE_MAXIMUM, 1.0),
     }
     return {**metrics, **{key: value for key, value in losses.items() if value is not None}}
+
+
+def _loss_value(objective_key: str, term_value: float) -> float:
+    """An objective's loss from its raw ESMFold term value (``1 - confidence``, or clipped ``pAE / 31.75``)."""
+    if objective_key == "pae":
+        return min(term_value / PAE_MAXIMUM, 1.0)
+    return 1.0 - term_value
 
 
 def _loss_slope(objective_key: str, term_value: float) -> float:
