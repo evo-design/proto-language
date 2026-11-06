@@ -256,6 +256,9 @@ def sample_evo2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[
                     Evo2SampleInput(prompts=batch_prompts),
                     Evo2SampleConfig(
                         model_checkpoint=model_checkpoint,
+                        # Return only the generated tokens: the prompt starts with the separator,
+                        # so splitting a prompt-prefixed output on it would leave nothing to translate.
+                        prepend_prompt=False,
                         top_k=4,
                         temperature=temperature,
                         max_new_tokens=n_tokens,
