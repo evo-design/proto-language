@@ -145,10 +145,11 @@ def _af2_binder_terms(loss_key: str, config: AlphaFold2BinderStructureConfig, bi
     """Return the AF2 gradient-tool terms that compute one ColabDesign loss key.
 
     Most keys need one term. Under ``backend="germinal"`` the keys take Germinal's definitions:
-    ``iplddt`` is pLDDT over the designed positions, ``helix`` and ``beta_strand`` penalize
-    those secondary structures in the designed positions (strands over their neighbours, as in
-    Germinal), and ``i_con`` is the framework penalty, which needs both the designed positions'
-    ``i_con`` and the framework's ``fw_i_con``.
+    ``iplddt`` and ``ipae`` are restricted to the designed positions, ``pae`` also pairs the
+    binder with the target, ``dgram_cce`` covers the framework, ``helix`` and ``beta_strand``
+    penalize those structures in the designed positions (strands over their neighbours), and
+    ``i_con`` is the framework penalty, which needs the designed positions' ``i_con`` and the
+    framework's ``fw_i_con``.
     """
     redesign = config.binder_chain is not None
     if loss_key == "dgram_cce" and not redesign:
@@ -158,17 +159,25 @@ def _af2_binder_terms(loss_key: str, config: AlphaFold2BinderStructureConfig, bi
         )
     if config.backend == "germinal":
         positions = _germinal_design_positions(config, binder_len)
+        designed = set(positions)
+        framework = [q for q in range(1, binder_len + 1) if q not in designed] or None
         if loss_key == "iplddt":
             return [AlphaFold2PlddtTerm(positions=positions)]
         if loss_key == "helix":
             return [AlphaFold2HelixTerm(positions=positions, form="out_of_range")]
         if loss_key == "beta_strand":
             neighbours = sorted({q for p in positions for q in (p - 1, p + 1) if 1 <= q <= binder_len})
-            return [AlphaFold2BetaStrandTerm(positions=neighbours, form="out_of_range")]
+            return [
+                AlphaFold2BetaStrandTerm(positions=neighbours, form="out_of_range", top_k=max(len(positions) // 3, 1))
+            ]
+        if loss_key == "pae":
+            return [AlphaFold2PaeTerm(include_target=True)]
+        if loss_key == "ipae":
+            return [AlphaFold2InterfacePaeTerm(positions=positions)]
+        if loss_key == "dgram_cce" and config.binder_chain is not None:
+            return [AlphaFold2DgramCCETerm(positions=framework)]
         if loss_key == "i_con":
             contacts = {"num_contacts": config.inter_contact_num, "cutoff": config.inter_contact_cutoff}
-            designed = set(positions)
-            framework = [q for q in range(1, binder_len + 1) if q not in designed]
             cdr_contacts = AlphaFold2InterfaceContactTerm(positions=positions, **contacts)
             if not framework:
                 return [cdr_contacts]

@@ -42,7 +42,10 @@ def test_germinal_terms_follow_germinal_definitions() -> None:
     (helix,) = _af2_binder_terms("helix", config, 6)
     assert (helix.positions, helix.form) == ([2, 3, 4], "out_of_range")
     (strand,) = _af2_binder_terms("beta_strand", config, 6)
-    assert (strand.positions, strand.form) == ([1, 2, 3, 4, 5], "out_of_range")
+    assert (strand.positions, strand.form, strand.top_k) == ([1, 2, 3, 4, 5], "out_of_range", 1)
+    assert _af2_binder_terms("pae", config, 6)[0].include_target is True
+    assert _af2_binder_terms("ipae", config, 6)[0].positions == [2, 3, 4]
+    assert _af2_binder_terms("dgram_cce", config, 6)[0].positions == [1, 5, 6]
     cdr, framework = _af2_binder_terms("i_con", config, 6)
     assert (cdr.id, cdr.positions, cdr.num_contacts, cdr.cutoff) == ("i_con", [2, 3, 4], 10, 20.0)
     assert (framework.id, framework.framework_positions) == ("fw_i_con", [1, 5, 6])
