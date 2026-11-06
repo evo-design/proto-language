@@ -45,7 +45,7 @@ Set once per clone to auto-recurse on every `git pull`:
 git config submodule.recurse true
 ```
 
-CI workflows that touch `proto-tools` need a `CI_SUBMODULE_ACCESS` PAT (fine- grained or `repo`-scoped classic) granting access to both `evo-design/proto- language` and `evo-design/proto-tools`, stored under `Settings → Secrets and variables → Actions`.
+`proto-bio/proto-tools-dev` is private, so every workflow that checks out the submodule passes a `CI_SUBMODULE_ACCESS` PAT to `actions/checkout`, and every workflow that installs the package configures the same token as a git credential first — `pyproject.toml` declares `proto_tools` as a `git+https` dependency on that private repo, which pip cannot fetch anonymously. The PAT (fine-grained or `repo`-scoped classic) needs access to both `proto-bio/proto-language-dev` and `proto-bio/proto-tools-dev`, and is stored under `Settings → Secrets and variables → Actions`.
 
 ## Git Worktrees
 
