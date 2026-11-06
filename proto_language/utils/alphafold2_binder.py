@@ -171,7 +171,7 @@ def _af2_binder_terms(loss_key: str, config: AlphaFold2BinderStructureConfig, bi
                 AlphaFold2BetaStrandTerm(positions=neighbours, form="out_of_range", top_k=max(len(positions) // 3, 1))
             ]
         if loss_key == "pae":
-            return [AlphaFold2PaeTerm(include_target=True)]
+            return [AlphaFold2PaeTerm(pair_with_all=True)]
         if loss_key == "ipae":
             return [AlphaFold2InterfacePaeTerm(positions=positions)]
         if loss_key == "dgram_cce" and config.binder_chain is not None:
