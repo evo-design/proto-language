@@ -88,7 +88,8 @@ def test_germinal_redesign_composes_the_framework_penalty_and_biases_the_framewo
         )
     tool_input, tool_config = tool.call_args[0]
     assert [term.id for term in tool_config.gradient_terms] == ["plddt", "i_con", "fw_i_con"]
-    sent = np.asarray(tool_input.inputs[0].logits)
+    assert not isinstance(tool_input.inputs[0].logits, list), "biased logits must be validated, not raw"
+    sent = np.asarray(tool_input.inputs[0].logits.root)
     expected = 10.0 * np.asarray(one_hot_protein_matrix(template))
     expected[[1, 2, 3]] = 0.0
     np.testing.assert_allclose(sent, expected)

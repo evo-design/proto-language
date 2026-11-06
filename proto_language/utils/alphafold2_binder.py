@@ -342,7 +342,11 @@ def run_af2_binder(
             bias = config.bias_redesign * np.asarray(one_hot_protein_matrix(template), dtype=np.float64)
             for position in designed:
                 bias[position - 1] = 0.0
-            candidate = candidate.model_copy(update={"logits": (logits + bias).tolist()})
+            # Rebuilt rather than model_copy'd, so the biased logits are validated like the originals.
+            candidate = AlphaFold2BinderRedesignGradientCandidate(
+                **{**candidate.model_dump(exclude={"logits", "template_pdb"}), "template_pdb": candidate.template_pdb},
+                logits=(logits + bias).tolist(),
+            )
         output = run_alphafold2_binder_redesign_gradient(
             AlphaFold2BinderRedesignGradientInput(inputs=[candidate], temperature=temperature / 2),
             AlphaFold2BinderRedesignGradientConfig(**shared),
