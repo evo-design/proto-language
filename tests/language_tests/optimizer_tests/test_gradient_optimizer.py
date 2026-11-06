@@ -1542,7 +1542,7 @@ def _af2_constraint(
     af2_config = AlphaFold2BinderStructureConfig(
         target_pdb=PDL1_PDB.read_text(),
         target_chains="A",
-        binder_chain="B",
+        binder_chain=None,
         num_recycles=1,
     )
     return Constraint(
