@@ -2,9 +2,9 @@
 
 The public protein-structure constraints expose model-agnostic biological
 objectives such as pLDDT, iPAE, contacts, and secondary-structure preferences.
-The AF2 binder tool API is different: it accepts one target/binder tool call
-with backend-specific loss keys and can return either a grouped scalar score or
-one gradient for the weighted sum of requested losses.
+The AF2 binder tool API is different: one target/binder call returns one raw
+value and gradient per requested ColabDesign quantity, which
+``utils.alphafold2_binder.run_af2_binder`` composes back into a weighted loss.
 
 This module is the translation layer between those two shapes. It maps public
 constraint functions to AF2 binder loss keys, validates that a constraint can be used
@@ -23,11 +23,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from proto_tools.tools.structure_prediction.alphafold2 import (
-    AlphaFold2GradientConfig,
-    AlphaFold2GradientInput,
-    run_alphafold2_gradient,
-)
 from pydantic import ValidationError
 
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
@@ -58,14 +53,13 @@ from proto_language.optimizer.constraint_compiler.base import (
     GradientProvider,
     GradientProviderOutput,
     _sum_weights_by_objective_key,
-    raise_for_failed_tool_output,
 )
 from proto_language.utils import one_hot_protein_matrix
 from proto_language.utils.alphafold2_binder import (
     AF2_BINDER_TOOL_LOSS_ALIASES,
     af2_binder_constraint_output_metadata,
     af2_binder_structures,
-    next_af2_binder_seed,
+    run_af2_binder,
     validate_af2_binder_inputs,
 )
 
@@ -158,10 +152,10 @@ class AF2BinderGradientProvider(GradientProvider):
     ) -> GradientProviderOutput:
         """Run AF2 binder gradients for every proposal in the grouped constraint set.
 
-        AF2 binder returns one gradient for a weighted sum of loss terms, not one
-        gradient per public constraint. This method builds the current
-        step-dependent ``loss_weights`` map, executes one AF2 binder gradient call per
-        proposal, and returns the grouped gradient to the optimizer. It also
+        One AF2 binder call per proposal returns every term's raw gradient, composed
+        into one weighted gradient. This method builds the current step-dependent
+        ``loss_weights`` map, executes one AF2 binder gradient call per proposal, and
+        returns the grouped gradient to the optimizer. It also
         writes per-constraint metadata using each term's scalar metric/loss so
         downstream reporting still sees the original public constraints.
 
@@ -200,61 +194,28 @@ class AF2BinderGradientProvider(GradientProvider):
                 losses.append(0.0)
                 continue
 
-            evaluation_seed = next_af2_binder_seed(self.config)
-            output = run_alphafold2_gradient(
-                AlphaFold2GradientInput(
-                    logits=binder_seq.logits.tolist(),
-                    temperature=temperature,
-                    target_pdb=self.config.target_pdb,
-                    target_chain=",".join(self.config.target_chains),
-                    target_hotspot=self.config.target_hotspot,
-                    binder_chain=self.config.binder_chain,
-                    design_positions=self.config.design_positions,
-                ),
-                AlphaFold2GradientConfig(
-                    include_pae_matrix=self.config.include_pae_matrix,
-                    bias_redesign=self.config.bias_redesign,
-                    omit_aas=self.config.omit_aas,
-                    num_recycles=self.config.num_recycles,
-                    recycle_mode=self.config.recycle_mode,
-                    model_num=self.config.model_num,
-                    sample_models=self.config.sample_models,
-                    use_multimer=self.config.use_multimer,
-                    rm_target_seq=self.config.rm_target_seq,
-                    rm_target_sc=self.config.rm_target_sc,
-                    rm_template_ic=self.config.rm_template_ic,
-                    loss_weights={
-                        AF2_BINDER_TOOL_LOSS_ALIASES.get(key, key): weight for key, weight in loss_weights.items()
-                    },
-                    intra_contact_num=self.config.intra_contact_num,
-                    intra_contact_cutoff=self.config.intra_contact_cutoff,
-                    inter_contact_num=self.config.inter_contact_num,
-                    inter_contact_cutoff=self.config.inter_contact_cutoff,
-                    framework_contact_offset=self.config.framework_contact_offset,
-                    backend=self.config.backend,
-                    device=self.config.device,
-                    seed=evaluation_seed,
-                    soft=soft,
-                    hard=hard,
-                    compute_gradient=True,
-                ),
+            evaluation = run_af2_binder(
+                binder_seq.logits,
+                self.config,
+                loss_weights,
+                temperature=temperature,
+                soft=soft,
+                hard=hard,
+                compute_gradient=True,
             )
-            raise_for_failed_tool_output(output, "AF2 binder gradient")
-            if output.gradient is None:
-                raise RuntimeError("AF2 binder compute_gradient=True must populate output.gradient.")
-
-            gradients.append(np.array(output.gradient, dtype=np.float64))
-            losses.append(output.loss)
-            structures = af2_binder_structures(output.structure, self.config, len(self.inputs))
+            assert evaluation.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
+            gradients.append(evaluation.gradient)
+            losses.append(evaluation.loss)
+            structures = af2_binder_structures(evaluation.structure, self.config, len(self.inputs))
 
             for compiled in self.constraints:
-                score = _term_score(output.metrics, compiled.objective_key, output.loss)
+                score = _term_score(evaluation.metrics, compiled.objective_key, evaluation.loss)
                 metadata = af2_binder_constraint_output_metadata(
-                    output.metrics,
+                    evaluation.metrics,
                     output_loss=score,
-                    output_structure=output.structure,
+                    output_structure=evaluation.structure,
                     loss_key=compiled.objective_key,
-                    group_loss=output.loss,
+                    group_loss=evaluation.loss,
                 )
                 compiled.constraint._write_constraint_metadata(proposal_idx, score, metadata)
 
@@ -494,8 +455,7 @@ def can_group_scoring_constraint(
 def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask: list[bool]) -> list[float]:
     """Evaluate a compatible group of AF2 binder scoring constraints.
 
-    The AF2 binder tool returns the weighted sum of the requested loss terms for each
-    evaluated proposal. That grouped loss is returned to the optimizer's forward
+    Each evaluated proposal gets the weighted sum of the requested loss terms. That grouped loss is returned to the optimizer's forward
     scoring path, while per-term metadata is written back to every public
     constraint in ``compiled_constraints``. Skipped proposals preserve ``NaN``
     entries, matching the broader scoring-mask convention.
@@ -530,54 +490,25 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
         proposal_tuple = tuple(segment.proposal_sequences[proposal_idx] for segment in inputs)
         validate_af2_binder_inputs(proposal_tuple, config)
         binder_seq = proposal_tuple[config.binder_input_index]
-        evaluation_seed = next_af2_binder_seed(config)
-        output = run_alphafold2_gradient(
-            AlphaFold2GradientInput(
-                logits=one_hot_protein_matrix(binder_seq.sequence),
-                target_pdb=config.target_pdb,
-                target_chain=",".join(config.target_chains),
-                target_hotspot=config.target_hotspot,
-                binder_chain=config.binder_chain,
-                design_positions=config.design_positions,
-            ),
-            AlphaFold2GradientConfig(
-                include_pae_matrix=config.include_pae_matrix,
-                bias_redesign=config.bias_redesign,
-                omit_aas=config.omit_aas,
-                num_recycles=config.num_recycles,
-                recycle_mode=config.recycle_mode,
-                model_num=config.model_num,
-                sample_models=config.sample_models,
-                use_multimer=config.use_multimer,
-                rm_target_seq=config.rm_target_seq,
-                rm_target_sc=config.rm_target_sc,
-                rm_template_ic=config.rm_template_ic,
-                loss_weights={
-                    AF2_BINDER_TOOL_LOSS_ALIASES.get(key, key): weight for key, weight in loss_weights.items()
-                },
-                intra_contact_num=config.intra_contact_num,
-                intra_contact_cutoff=config.intra_contact_cutoff,
-                inter_contact_num=config.inter_contact_num,
-                inter_contact_cutoff=config.inter_contact_cutoff,
-                framework_contact_offset=config.framework_contact_offset,
-                backend=config.backend,
-                device=config.device,
-                seed=evaluation_seed,
-                soft=0.0,
-                hard=1.0,
-                compute_gradient=False,
-            ),
+        evaluation = run_af2_binder(
+            np.asarray(one_hot_protein_matrix(binder_seq.sequence)),
+            config,
+            loss_weights,
+            temperature=1.0,
+            soft=0.0,
+            hard=1.0,
+            compute_gradient=False,
         )
-        scores[proposal_idx] = output.loss
-        structures = af2_binder_structures(output.structure, config, len(inputs))
+        scores[proposal_idx] = evaluation.loss
+        structures = af2_binder_structures(evaluation.structure, config, len(inputs))
         for compiled in compiled_constraints:
-            term_score = _term_score(output.metrics, compiled.objective_key, output.loss)
+            term_score = _term_score(evaluation.metrics, compiled.objective_key, evaluation.loss)
             metadata = af2_binder_constraint_output_metadata(
-                output.metrics,
+                evaluation.metrics,
                 output_loss=term_score,
-                output_structure=output.structure,
+                output_structure=evaluation.structure,
                 loss_key=compiled.objective_key,
-                group_loss=output.loss,
+                group_loss=evaluation.loss,
             )
             compiled.constraint._write_constraint_metadata(proposal_idx, term_score, metadata)
 

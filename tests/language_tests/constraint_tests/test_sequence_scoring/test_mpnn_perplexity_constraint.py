@@ -27,17 +27,15 @@ def _seq_with_logits(logits: np.ndarray) -> Sequence:
 
 
 def _mock_gradient_output(*, gradient: list[list[float]] | None, loss: float = 0.5) -> SimpleNamespace:
-    """Build a mock ProteinMPNNGradientOutput-shaped object."""
-    return SimpleNamespace(
-        gradient=gradient,
-        loss=loss,
-        metrics={
-            "log_likelihood": -loss * 5.0,
-            "avg_log_likelihood": -loss,
-            "perplexity": float(np.exp(loss)),
-            "effective_sequence_length": 5.0,
-        },
-    )
+    """Build a mock ProteinMPNNGradientOutput-shaped object: one result holding one NLL term."""
+    metrics = {
+        "log_likelihood": -loss * 5.0,
+        "avg_log_likelihood": -loss,
+        "perplexity": float(np.exp(loss)),
+        "effective_sequence_length": 5.0,
+    }
+    term = SimpleNamespace(term_value=loss, gradient=gradient)
+    return SimpleNamespace(results=[SimpleNamespace(terms=[term], metrics=metrics)])
 
 
 class TestForward:
@@ -94,8 +92,8 @@ class TestBackward:
 
         tool_input, tool_config = mock_run.call_args[0]
         assert tool_input.temperature == 0.7
-        assert tool_input.chains_to_redesign.chains == ["A"]
-        assert tool_input.fixed_positions.chains == {"A": [1]}
+        assert tool_input.inputs[0].chains_to_redesign.chains == ["A"]
+        assert tool_input.inputs[0].fixed_positions.chains == {"A": [1]}
         assert tool_config.compute_gradient is True
         assert result.gradient[0].shape == (5, 20)
 
@@ -118,7 +116,7 @@ class TestBackward:
         # logit_scale=2.0 doubles raw_logits=1.0 → 2.0; sequence_bias adds +0.25 at the A column.
         # NLL-mode gradient is scaled by logit_scale: 0.5 * 2.0 = 1.0.
         tool_input = mock_run.call_args[0][0]
-        assert tool_input.logits[0][0] == 2.25
+        assert tool_input.inputs[0].logits.root[0][0] == 2.25
         assert result.gradient[0][0, 0] == pytest.approx(1.0)
 
     @patch(f"{_TOOL_MODULE}.run_proteinmpnn_gradient")

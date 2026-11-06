@@ -25,14 +25,16 @@ from proto_tools import (
     PARADE_CELL_TYPES,
     ParadeActivityConfig,
     ParadeActivityInput,
+    ParadeActivityTerm,
     ParadeCellType,
     ParadeConstructType,
     ParadeGradientConfig,
     ParadeGradientInput,
-    ParadeGradientLossTerm,
+    ParadeGradientResult,
     run_parade_activity,
     run_parade_gradient,
 )
+from proto_tools.utils import SigmoidGoal, compose_terms
 from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
@@ -120,6 +122,82 @@ class ParadeUTRActivityConfig(BaseConfig):
         return self
 
 
+def compose_parade_objective(
+    result: ParadeGradientResult,
+    objectives: list[tuple[str, Literal["max", "min"], float]],
+    *,
+    sigmoid_center: float,
+    sigmoid_scale: float,
+    label: str,
+    proposal_idx: int,
+) -> tuple[float, np.ndarray, dict[str, Any]]:
+    """Compose PARADE's raw per-cell activities into one weighted sigmoid objective.
+
+    Each ``(cell, direction, weight)`` contributes ``weight * (1 - sigmoid((a - c) / s))`` for
+    ``"max"`` or ``weight * sigmoid((a - c) / s)`` for ``"min"``, the objective the PARADE tool
+    computed internally before it began returning raw per-cell activities. The composed gradient
+    is the exact chain rule through those raw activity gradients.
+
+    Args:
+        result (ParadeGradientResult): One UTR's raw per-cell activity terms, in requested order.
+        objectives (list[tuple[str, Literal["max", "min"], float]]): One
+            ``(cell, direction, weight)`` per term, parallel to ``result.terms``.
+        sigmoid_center (float): Raw activity mapped to a sigmoid of 0.5.
+        sigmoid_scale (float): Positive sigmoid width in activity units.
+        label (str): Objective name used in error messages, e.g. ``"activity"``.
+        proposal_idx (int): Proposal index used in error messages.
+
+    Returns:
+        tuple[float, np.ndarray, dict[str, Any]]: The weighted loss, its ``(L, 4)`` gradient, and
+            the per-sample metrics: ``loss``, each cell's raw activity, and ``loss_terms``.
+
+    Raises:
+        ValueError: If an activity or its gradient is non-finite.
+    """
+    goals = []
+    for (cell, direction, _), answer in zip(objectives, result.terms, strict=True):
+        if not math.isfinite(answer.term_value):
+            raise ValueError(
+                f"PARADE returned non-finite gradient activity {answer.term_value!r} "
+                f"for cell {cell}, proposal {proposal_idx}."
+            )
+        if answer.gradient is None or not np.isfinite(np.asarray(answer.gradient, dtype=np.float64)).all():
+            raise ValueError(f"PARADE returned a non-finite {label} gradient for proposal {proposal_idx}.")
+        goals.append(
+            SigmoidGoal(
+                direction="maximize" if direction == "max" else "minimize",
+                center=sigmoid_center,
+                scale=sigmoid_scale,
+            )
+        )
+    objective = compose_terms(list(result.terms), goals=goals, weights=[weight for _, _, weight in objectives])
+
+    loss_terms = []
+    for (cell, direction, weight), answer, contribution in zip(
+        objectives, result.terms, objective.contributions, strict=True
+    ):
+        loss_terms.append(
+            {
+                "cell_type": cell,
+                "direction": direction,
+                "weight": weight,
+                "raw_score": answer.term_value,
+                "scaled_score": (answer.term_value - sigmoid_center) / sigmoid_scale,
+                "sigmoid_value": contribution.term_loss if direction == "min" else 1.0 - contribution.term_loss,
+                "score": contribution.term_loss,
+                "weighted_score": weight * contribution.term_loss,
+                "sigmoid_center": sigmoid_center,
+                "sigmoid_scale": sigmoid_scale,
+            }
+        )
+    sample_metrics: dict[str, Any] = {
+        "loss": objective.objective_loss,
+        **{cell: answer.term_value for (cell, _, _), answer in zip(objectives, result.terms, strict=True)},
+        "loss_terms": loss_terms,
+    }
+    return objective.objective_loss, np.asarray(objective.gradient, dtype=np.float64), sample_metrics
+
+
 def parade_utr_activity_gradient_backward(
     input_sequences: list[tuple[Sequence, ...]],
     *,
@@ -178,63 +256,43 @@ def parade_utr_activity_gradient_backward(
             batch = same_length_logits[start : start + config.batch_size]
             output = run_parade_gradient(
                 ParadeGradientInput(
-                    logits=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
+                    inputs=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
                 ),
                 ParadeGradientConfig(
                     construct_type=config.construct_type,
-                    loss_terms=[
-                        ParadeGradientLossTerm(
-                            cell_type=config.cell_type,
-                            direction=config.direction,
-                            sigmoid_center=config.sigmoid_center,
-                            sigmoid_scale=config.sigmoid_scale,
-                        )
-                    ],
+                    gradient_terms=[ParadeActivityTerm(cell_type=config.cell_type)],
                     compute_gradient=True,
                     device=config.device,
                     soft=soft,
                     hard=hard,
                 ),
             )
-            assert output.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
-            if len(output.gradient) != len(batch) or len(output.sample_metrics) != len(batch):
+            if len(output.results) != len(batch):
                 raise ValueError(
                     "PARADE gradient output cardinality mismatch: "
-                    f"expected {len(batch)}, got {len(output.gradient)} gradients and "
-                    f"{len(output.sample_metrics)} sample metrics."
+                    f"expected {len(batch)}, got {len(output.results)} results."
                 )
-            for (proposal_idx, proposal_logits), gradient, sample_metrics in zip(
-                batch, output.gradient, output.sample_metrics, strict=True
-            ):
-                sample_loss = float(sample_metrics["loss"])
-                gradient_array = np.asarray(gradient, dtype=np.float64)
+            for (proposal_idx, proposal_logits), result in zip(batch, output.results, strict=True):
+                sample_loss, gradient_array, sample_metrics = compose_parade_objective(
+                    result,
+                    [(config.cell_type, config.direction, 1.0)],
+                    sigmoid_center=config.sigmoid_center,
+                    sigmoid_scale=config.sigmoid_scale,
+                    label="activity",
+                    proposal_idx=proposal_idx,
+                )
                 expected_gradient_shape = (len(proposal_logits), 4)
                 if gradient_array.shape != expected_gradient_shape:
                     raise ValueError(
                         "PARADE returned an activity gradient with shape "
                         f"{gradient_array.shape} for proposal {proposal_idx}; expected {expected_gradient_shape}."
                     )
-                if not math.isfinite(sample_loss):
-                    raise ValueError(
-                        f"PARADE returned non-finite activity loss {sample_loss!r} for proposal {proposal_idx}."
-                    )
-                if not np.isfinite(gradient_array).all():
-                    raise ValueError(f"PARADE returned a non-finite activity gradient for proposal {proposal_idx}.")
                 activity = float(sample_metrics[config.cell_type])
-                if not math.isfinite(activity):
-                    raise ValueError(
-                        f"PARADE returned non-finite gradient activity {activity!r} "
-                        f"for cell {config.cell_type}, proposal {proposal_idx}."
-                    )
-                sample_data = dict(sample_metrics.items())
-                loss_terms = getattr(sample_metrics, "loss_terms", None)
-                if loss_terms:
-                    sample_data["loss_terms"] = loss_terms
                 results[proposal_idx] = GradientConstraintOutput(
                     gradient=(gradient_array,),
                     loss=sample_loss,
                     metrics={
-                        **sample_data,
+                        **sample_metrics,
                         "cell_type": config.cell_type,
                         "direction": config.direction,
                         "activity": activity,

@@ -510,7 +510,7 @@ class MPNNMutationGenerator(Generator):
         pair = SequenceStructurePair(
             sequence=full_sequence,
             structure=self._structure_for_scoring(struct_input.structure),
-            fixed_positions=fixed_positions,
+            excluded_positions=fixed_positions,
         )
         if self.model == "ligandmpnn":
             scoring_config: dict[str, Any] = {

@@ -39,7 +39,8 @@ def _mock_gradient_output(
         "avg_log_likelihood": avg_log_likelihood if avg_log_likelihood is not None else -loss,
         "perplexity": float(np.exp(loss)),
     }
-    return SimpleNamespace(gradient=gradient, loss=loss, metrics=metrics)
+    term = SimpleNamespace(term_value=loss, gradient=gradient)
+    return SimpleNamespace(results=[SimpleNamespace(terms=[term], metrics=metrics)])
 
 
 class TestVHHMode:
@@ -55,9 +56,9 @@ class TestVHHMode:
         )
 
         tool_input, tool_config = mock_run.call_args[0]
-        assert tool_input.antibody.heavy_chain is not None and tool_input.antibody.light_chain is None
+        assert tool_input.inputs[0].heavy_chain is not None and tool_input.inputs[0].light_chain is None
         assert tool_input.temperature == 0.8
-        assert tool_config.use_ste is False and tool_config.compute_gradient is True
+        assert tool_config.hard == 0.0 and tool_config.compute_gradient is True
         assert len(result.gradient) == 1 and result.gradient[0].shape == (5, 20)
 
 
@@ -97,7 +98,7 @@ class TestScFvMode:
             config=AbLangPerplexityConfig(temperature=0.6, device="cpu", heavy_slice=(0, 8), light_slice=(12, 20)),
         )
 
-        ab = mock_run.call_args[0][0].antibody
+        ab = mock_run.call_args[0][0].inputs[0]
         assert len(ab.heavy_chain) == vh_len and len(ab.light_chain) == vl_len
         full = result.gradient[0]
         assert full.shape == (total, 20)
@@ -146,7 +147,7 @@ class TestSequenceBias:
             ),
         )
 
-        heavy = np.array(mock_run.call_args[0][0].antibody.heavy_chain)
+        heavy = np.array(mock_run.call_args[0][0].inputs[0].heavy_chain.root)
         a_col = _AA_IDX["A"]
         np.testing.assert_allclose(heavy[:, a_col], 2.0)
         np.testing.assert_allclose(np.delete(heavy, a_col, axis=1), 0.0)
@@ -165,7 +166,7 @@ class TestSequenceBias:
             ),
         )
 
-        heavy = np.array(mock_run.call_args[0][0].antibody.heavy_chain)
+        heavy = np.array(mock_run.call_args[0][0].inputs[0].heavy_chain.root)
         c_col = _AA_IDX["C"]
         assert np.all(heavy[:, c_col] < -1e5)
         np.testing.assert_allclose(np.delete(heavy, c_col, axis=1), 0.0)
@@ -187,12 +188,12 @@ class TestSequenceBias:
             ),
         )
 
-        ab = mock_run.call_args[0][0].antibody
+        ab = mock_run.call_args[0][0].inputs[0]
         a_col = _AA_IDX["A"]
         # Bias is added to full-binder logits before slicing, so +3.0 at column A
         # appears in both VH and VL chains.
-        np.testing.assert_allclose(np.array(ab.heavy_chain)[:, a_col], 3.0)
-        np.testing.assert_allclose(np.array(ab.light_chain)[:, a_col], 3.0)
+        np.testing.assert_allclose(np.array(ab.heavy_chain.root)[:, a_col], 3.0)
+        np.testing.assert_allclose(np.array(ab.light_chain.root)[:, a_col], 3.0)
 
 
 class TestConfig:

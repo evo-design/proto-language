@@ -8,6 +8,7 @@ from typing import Union, get_args, get_origin
 import pytest
 from proto_tools import BaseToolInput, BaseToolOutput, ToolRegistry
 from proto_tools.utils import BaseConfig as ToolsBaseConfig
+from proto_tools.utils.tool_io import OUTPUT_METADATA_FIELDS
 
 from proto_language.constraint import ConstraintRegistry
 from proto_language.generator import GeneratorRegistry
@@ -186,17 +187,8 @@ def test_tool_input_and_output_consistency(tool_input: type, tool_output: type):
         "Ensure: Field(..., description='Brief explanation')"
     )
     missing_fields = _find_missing_fields_in_docstring(output_docstring, tool_output.model_fields.keys())
-    # Remove standardized output fields
-    standard_tool_output_fields = (
-        "tool_id",
-        "execution_time",
-        "timestamp",
-        "success",
-        "warnings",
-        "errors",
-        "metadata",
-    )
-    missing_fields = [field for field in missing_fields if field not in standard_tool_output_fields]
+    # Remove the standardized output fields the @tool decorator populates
+    missing_fields = [field for field in missing_fields if field not in OUTPUT_METADATA_FIELDS]
     assert len(missing_fields) == 0, (
         f"Tool output {tool_output.__name__} is missing the following fields in the docstring: {missing_fields}. "
         "Ensure: Field(..., description='Brief explanation')"

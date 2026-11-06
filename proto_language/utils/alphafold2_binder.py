@@ -14,11 +14,24 @@ proto-tools if the AF2 binder interface grows a predictor-shaped API.
 import string
 from typing import Any
 
+import numpy as np
 from proto_tools import Structure
 from proto_tools.tools.structure_prediction.alphafold2 import (
-    AlphaFold2GradientConfig,
-    AlphaFold2GradientInput,
-    run_alphafold2_gradient,
+    AlphaFold2BetaStrandTerm,
+    AlphaFold2BinderGradientCandidate,
+    AlphaFold2BinderGradientConfig,
+    AlphaFold2BinderGradientInput,
+    AlphaFold2ContactTerm,
+    AlphaFold2HelixTerm,
+    AlphaFold2InterfaceContactTerm,
+    AlphaFold2InterfacePaeTerm,
+    AlphaFold2InterfacePtmTerm,
+    AlphaFold2PaeTerm,
+    AlphaFold2PlddtTerm,
+    AlphaFold2RgTerm,
+    AlphaFold2Term,
+    AlphaFold2TerminiDistanceTerm,
+    run_alphafold2_binder_gradient,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -92,6 +105,178 @@ class AF2BinderPrediction(BaseModel):
     metrics: dict[str, Any]
     structure: Structure
     structures: tuple[Structure | None, ...]
+
+
+class AF2BinderEvaluation(BaseModel):
+    """One AF2 binder call composed back into the weighted ColabDesign objective."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    loss: float
+    gradient: np.ndarray | None
+    metrics: dict[str, Any]
+    structure: Structure
+
+
+#: Loss keys ColabDesign reports as ``1 - confidence``; the tool reports the confidence itself.
+_CONFIDENCE_LOSS_KEYS: frozenset[str] = frozenset({"plddt", "iptm"})
+
+#: Germinal fields that need the AF2 template-redesign gradient tool, with their inactive values.
+_TEMPLATE_REDESIGN_DEFAULTS: dict[str, Any] = {
+    "binder_chain": None,
+    "backend": "base",
+    "bias_redesign": None,
+    "design_positions": None,
+    "framework_contact_offset": 1.0,
+}
+
+
+def _af2_binder_term(loss_key: str, config: AlphaFold2BinderStructureConfig) -> AlphaFold2Term:
+    """Return the alphafold2-binder-gradient term computing one ColabDesign loss key."""
+    defaults = AlphaFold2BinderStructureConfig.model_fields
+    if loss_key == "con":
+        changed = config.intra_contact_num != defaults["intra_contact_num"].default or (
+            config.intra_contact_cutoff != defaults["intra_contact_cutoff"].default
+        )
+        return (
+            AlphaFold2ContactTerm(num_contacts=config.intra_contact_num, cutoff=config.intra_contact_cutoff)
+            if changed
+            else AlphaFold2ContactTerm()
+        )
+    if loss_key == "i_con":
+        changed = config.inter_contact_num != defaults["inter_contact_num"].default or (
+            config.inter_contact_cutoff != defaults["inter_contact_cutoff"].default
+        )
+        return (
+            AlphaFold2InterfaceContactTerm(num_contacts=config.inter_contact_num, cutoff=config.inter_contact_cutoff)
+            if changed
+            else AlphaFold2InterfaceContactTerm()
+        )
+    terms: dict[str, type[AlphaFold2Term]] = {
+        "plddt": AlphaFold2PlddtTerm,
+        "pae": AlphaFold2PaeTerm,
+        "ipae": AlphaFold2InterfacePaeTerm,
+        "iptm": AlphaFold2InterfacePtmTerm,
+        "rg": AlphaFold2RgTerm,
+        "helix": AlphaFold2HelixTerm,
+        "beta_strand": AlphaFold2BetaStrandTerm,
+        "NC": AlphaFold2TerminiDistanceTerm,
+    }
+    if loss_key == "dgram_cce":
+        raise ValueError(
+            "AF2 binder loss key 'dgram_cce' is supervised against a binder template; it is offered by "
+            "alphafold2-binder-redesign-gradient, which this constraint does not use yet (Germinal port)."
+        )
+    if loss_key not in terms:
+        raise ValueError(
+            f"AF2 binder loss key {loss_key!r} has no term on the AF2 gradient tools; interface pLDDT "
+            "would be 'plddt' restricted to interface positions, which this constraint does not expose yet."
+            if loss_key == "iplddt"
+            else f"AF2 binder loss key {loss_key!r} has no alphafold2-binder-gradient term."
+        )
+    return terms[loss_key]()
+
+
+def run_af2_binder(
+    binder_logits: np.ndarray,
+    config: AlphaFold2BinderStructureConfig,
+    loss_weights: dict[str, float],
+    *,
+    temperature: float,
+    soft: float,
+    hard: float,
+    compute_gradient: bool,
+) -> AF2BinderEvaluation:
+    """Run alphafold2-binder-gradient and compose its terms into the weighted ColabDesign loss.
+
+    The tool returns one raw value and gradient per term; this restores the previous contract of
+    one weighted loss, its gradient, and ColabDesign-convention per-term losses in the metrics
+    (``1 - confidence`` for pLDDT and ipTM). Three adjustments keep results equal to the
+    previous ``alphafold2-gradient`` tool:
+
+    - ``temperature`` is halved: that tool left ColabDesign's logit scale at 2.0, which this
+      tool pins to 1.0, and ``softmax(2x / T)`` equals ``softmax(x / (T / 2))``.
+    - ``omit_aas`` is passed as the tool's ``excluded_amino_acids``, the same softmax-only bias
+      as ColabDesign's ``rm_aa``, so the raw branch used at ``soft < 1`` sees the logits as given.
+    - Contact settings map to term selectors and are only sent when they differ from
+      ColabDesign's defaults.
+
+    Args:
+        binder_logits (np.ndarray): Binder ``(L, 20)`` logits in ``PROTEIN_AMINO_ACIDS`` order.
+        config (AlphaFold2BinderStructureConfig): AF2 binder configuration.
+        loss_weights (dict[str, float]): Weight per ColabDesign loss key; zero-weight keys are
+            still evaluated so their per-term losses reach the metrics.
+        temperature (float): Softmax temperature on the previous tool's scale.
+        soft (float): ColabDesign soft coefficient.
+        hard (float): ColabDesign hard coefficient.
+        compute_gradient (bool): Whether to differentiate the weighted loss.
+
+    Returns:
+        AF2BinderEvaluation: Weighted loss, its gradient when requested, metrics, and structure.
+
+    Raises:
+        ValueError: If ``config`` asks for template-based redesign or a loss key has no term.
+        RuntimeError: If the tool reports failure or omits a requested gradient.
+    """
+    redesign = [name for name, off in _TEMPLATE_REDESIGN_DEFAULTS.items() if getattr(config, name) != off]
+    if redesign:
+        raise ValueError(
+            f"AF2 binder settings {redesign} need template-based binder redesign, which "
+            "alphafold2-binder-gradient does not perform; it returns with the AF2 template-redesign "
+            "gradient tool in a follow-up. Set binder_chain=None for de novo design."
+        )
+    # The tool needs one term; a metric-only call (no weights) still reports pLDDT's loss.
+    keys = list(loss_weights) or ["plddt"]
+    logits = np.array(binder_logits, dtype=np.float64)
+    output = run_alphafold2_binder_gradient(
+        AlphaFold2BinderGradientInput(
+            inputs=[
+                AlphaFold2BinderGradientCandidate(
+                    logits=logits.tolist(),
+                    target_pdb=config.target_pdb,  # coerced from path or content
+                    target_chain=",".join(config.target_chains),
+                    target_hotspot=config.target_hotspot,
+                )
+            ],
+            temperature=temperature / 2,
+        ),
+        AlphaFold2BinderGradientConfig(
+            gradient_terms=[_af2_binder_term(key, config) for key in keys],
+            include_pae_matrix=config.include_pae_matrix,
+            num_recycles=config.num_recycles,
+            recycle_mode=config.recycle_mode,
+            model_num=config.model_num,
+            sample_models=config.sample_models,
+            use_multimer=config.use_multimer,
+            rm_target_seq=config.rm_target_seq,
+            rm_target_sc=config.rm_target_sc,
+            rm_template_ic=config.rm_template_ic,
+            excluded_amino_acids=config.omit_aas,
+            device=config.device,
+            seed=next_af2_binder_seed(config),
+            soft=soft,
+            hard=hard,
+            compute_gradient=compute_gradient,
+        ),
+    )
+    if getattr(output, "success", None) is False:
+        detail = "\n".join(str(error).strip() for error in output.errors or [] if str(error).strip())
+        raise RuntimeError(f"AF2 binder gradient failed: {detail or 'tool returned success=False'}")
+    (result,) = output.results
+    metrics = dict(result.metrics)
+    loss = 0.0
+    gradient = np.zeros_like(logits) if compute_gradient else None
+    for key, term in zip(keys, result.terms, strict=True):
+        sign = -1.0 if key in _CONFIDENCE_LOSS_KEYS else 1.0
+        term_loss = 1.0 - term.term_value if sign < 0 else term.term_value
+        metrics[AF2_BINDER_TOOL_LOSS_ALIASES.get(key, key)] = term_loss
+        weight = loss_weights.get(key, 0.0)
+        loss += weight * term_loss
+        if gradient is not None:
+            if term.gradient is None:
+                raise RuntimeError("AF2 binder compute_gradient=True must return a gradient for every term.")
+            gradient += weight * sign * np.asarray(term.gradient, dtype=np.float64)
+    return AF2BinderEvaluation(loss=loss, gradient=gradient, metrics=metrics, structure=result.structure)
 
 
 def next_af2_binder_seed(config: AlphaFold2BinderStructureConfig) -> int | None:
@@ -258,59 +443,25 @@ def evaluate_af2_binder_predictions(
     call shape, canonical loss-key translation, and per-chain structure split.
     """
     af2_config = config.alphafold2_binder_config
-    unsupported = sorted(set(loss_weights) - AF2_BINDER_LOSS_TERMS)
-    if unsupported:
-        raise ValueError(f"AF2 binder loss key(s) {unsupported!r} are not supported.")
-
     predictions: list[AF2BinderPrediction] = []
     for proposal_tuple in proposals:
         validate_af2_binder_inputs(proposal_tuple, af2_config)
         binder_seq = proposal_tuple[af2_config.binder_input_index]
-        evaluation_seed = next_af2_binder_seed(af2_config)
-        output = run_alphafold2_gradient(
-            AlphaFold2GradientInput(
-                logits=one_hot_protein_matrix(binder_seq.sequence),
-                target_pdb=af2_config.target_pdb,
-                target_chain=",".join(af2_config.target_chains),
-                target_hotspot=af2_config.target_hotspot,
-                binder_chain=af2_config.binder_chain,
-                design_positions=af2_config.design_positions,
-            ),
-            AlphaFold2GradientConfig(
-                include_pae_matrix=af2_config.include_pae_matrix,
-                bias_redesign=af2_config.bias_redesign,
-                omit_aas=af2_config.omit_aas,
-                num_recycles=af2_config.num_recycles,
-                recycle_mode=af2_config.recycle_mode,
-                model_num=af2_config.model_num,
-                sample_models=af2_config.sample_models,
-                use_multimer=af2_config.use_multimer,
-                rm_target_seq=af2_config.rm_target_seq,
-                rm_target_sc=af2_config.rm_target_sc,
-                rm_template_ic=af2_config.rm_template_ic,
-                loss_weights={
-                    AF2_BINDER_TOOL_LOSS_ALIASES.get(key, key): weight for key, weight in loss_weights.items()
-                },
-                intra_contact_num=af2_config.intra_contact_num,
-                intra_contact_cutoff=af2_config.intra_contact_cutoff,
-                inter_contact_num=af2_config.inter_contact_num,
-                inter_contact_cutoff=af2_config.inter_contact_cutoff,
-                framework_contact_offset=af2_config.framework_contact_offset,
-                backend=af2_config.backend,
-                device=af2_config.device,
-                seed=evaluation_seed,
-                soft=0.0,
-                hard=1.0,
-                compute_gradient=False,
-            ),
+        evaluation = run_af2_binder(
+            np.asarray(one_hot_protein_matrix(binder_seq.sequence)),
+            af2_config,
+            loss_weights,
+            temperature=1.0,
+            soft=0.0,
+            hard=1.0,
+            compute_gradient=False,
         )
-        metrics = canonical_af2_binder_metrics(output.metrics)
         predictions.append(
             AF2BinderPrediction(
-                loss=output.loss,
-                metrics=metrics,
-                structure=output.structure,
-                structures=af2_binder_structures(output.structure, af2_config, len(proposal_tuple)),
+                loss=evaluation.loss,
+                metrics=canonical_af2_binder_metrics(evaluation.metrics),
+                structure=evaluation.structure,
+                structures=af2_binder_structures(evaluation.structure, af2_config, len(proposal_tuple)),
             )
         )
     return predictions

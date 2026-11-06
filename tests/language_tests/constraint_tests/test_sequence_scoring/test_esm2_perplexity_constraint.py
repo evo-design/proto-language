@@ -29,16 +29,10 @@ def _seq_with_logits(logits: np.ndarray) -> Sequence:
 def _mock_gradient_output(
     *, gradient: list[list[float]] | None, loss: float = 0.5, log_likelihood: float = -2.5
 ) -> SimpleNamespace:
-    """Build a mock ESM2GradientOutput-shaped object."""
-    return SimpleNamespace(
-        gradient=gradient,
-        loss=loss,
-        metrics={
-            "log_likelihood": log_likelihood,
-            "avg_log_likelihood": -loss,
-            "perplexity": float(np.exp(loss)),
-        },
-    )
+    """Build a mock ESM2GradientOutput-shaped object: one result holding one masked-PLL term."""
+    metrics = {"log_likelihood": log_likelihood, "avg_log_likelihood": -loss, "perplexity": float(np.exp(loss))}
+    term = SimpleNamespace(term_value=loss, gradient=gradient)
+    return SimpleNamespace(results=[SimpleNamespace(terms=[term], metrics=metrics)])
 
 
 class TestBackward:
@@ -54,8 +48,8 @@ class TestBackward:
 
         tool_input, tool_config = mock_run.call_args[0]
         assert tool_input.temperature == 0.8
-        assert len(tool_input.logits) == 5 and len(tool_input.logits[0]) == 20
-        assert tool_config.use_ste is False and tool_config.compute_gradient is True
+        assert len(tool_input.inputs[0].root) == 5 and len(tool_input.inputs[0].root[0]) == 20
+        assert tool_config.hard == 0.0 and tool_config.compute_gradient is True
         assert tool_config.model_checkpoint == "esm2_t33_650M_UR50D"
         assert len(result.gradient) == 1 and result.gradient[0].shape == (5, 20)
 
@@ -76,7 +70,7 @@ class TestBackward:
 
         # logit_scale=2.0 doubles raw_logits=1.0 → 2.0; sequence_bias adds +0.25 at the A column.
         tool_input = mock_run.call_args[0][0]
-        assert tool_input.logits[0][0] == 2.25
+        assert tool_input.inputs[0].root[0][0] == 2.25
         assert result.gradient[0][0, 0] == pytest.approx(1.0)
 
     @patch(f"{_TOOL_MODULE}.run_esm2_gradient")

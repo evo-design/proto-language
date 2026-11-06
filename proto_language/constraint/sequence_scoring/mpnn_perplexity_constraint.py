@@ -11,6 +11,7 @@ from typing import Any, Literal
 import numpy as np
 from proto_tools import InverseFoldingStructureInput, Structure
 from proto_tools.tools.inverse_folding.proteinmpnn import (
+    ProteinMPNNGradientCandidate,
     ProteinMPNNGradientConfig,
     ProteinMPNNGradientInput,
     run_proteinmpnn_gradient,
@@ -166,26 +167,31 @@ def mpnn_perplexity_gradient_backward(
         assert raw_logits is not None  # noqa: S101 -- input slot validation guarantees logits
         logits = config.logit_scale * raw_logits + bias
 
-        output = run_proteinmpnn_gradient(
+        (result,) = run_proteinmpnn_gradient(
             ProteinMPNNGradientInput(
-                logits=logits.tolist(),
-                structure=structure_input.structure,
-                chains_to_redesign=structure_input.chains_to_redesign,
-                fixed_positions=structure_input.fixed_positions,
+                inputs=[
+                    ProteinMPNNGradientCandidate(
+                        logits=logits.tolist(),
+                        structure=structure_input.structure,
+                        chains_to_redesign=structure_input.chains_to_redesign,
+                        fixed_positions=structure_input.fixed_positions,
+                    )
+                ],
                 temperature=config.temperature,
             ),
             ProteinMPNNGradientConfig(
                 model_choice=config.model_choice,
-                use_ste=config.use_ste,
+                hard=1.0 if config.use_ste else 0.0,
                 compute_gradient=True,
                 device=config.device,
                 seed=config.seed,
             ),
-        )
-        assert output.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
-        grad = np.array(output.gradient, dtype=np.float64) * config.logit_scale
+        ).results
+        (term,) = result.terms
+        assert term.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
+        grad = np.array(term.gradient, dtype=np.float64) * config.logit_scale
 
-        nll = float(output.loss)
+        nll = term.term_value
         score = _score_from_nll(nll, config)
         if config.score_mode == "ppl":
             grad = grad * score
@@ -193,7 +199,7 @@ def mpnn_perplexity_gradient_backward(
             GradientConstraintOutput(
                 gradient=(grad,),
                 loss=score,
-                metrics=_metadata_from_nll(nll, config, dict(output.metrics)),
+                metrics=_metadata_from_nll(nll, config, dict(result.metrics)),
             )
         )
     return results
@@ -221,27 +227,31 @@ def mpnn_perplexity_constraint(
     structure_input = config.structure_input
     results = []
     for (binder_seq,) in input_sequences:
-        output = run_proteinmpnn_gradient(
+        (result,) = run_proteinmpnn_gradient(
             ProteinMPNNGradientInput(
-                logits=one_hot_protein_matrix(binder_seq.sequence),
-                structure=structure_input.structure,
-                chains_to_redesign=structure_input.chains_to_redesign,
-                fixed_positions=structure_input.fixed_positions,
+                inputs=[
+                    ProteinMPNNGradientCandidate(
+                        logits=one_hot_protein_matrix(binder_seq.sequence),
+                        structure=structure_input.structure,
+                        chains_to_redesign=structure_input.chains_to_redesign,
+                        fixed_positions=structure_input.fixed_positions,
+                    )
+                ],
                 temperature=config.temperature,
             ),
             ProteinMPNNGradientConfig(
                 model_choice=config.model_choice,
-                use_ste=config.use_ste,
+                hard=1.0 if config.use_ste else 0.0,
                 compute_gradient=False,
                 device=config.device,
                 seed=config.seed,
             ),
-        )
-        nll = float(output.loss)
+        ).results
+        nll = result.terms[0].term_value
         results.append(
             ConstraintOutput(
                 score=_score_from_nll(nll, config),
-                metadata=_metadata_from_nll(nll, config, dict(output.metrics)),
+                metadata=_metadata_from_nll(nll, config, dict(result.metrics)),
             )
         )
     return results

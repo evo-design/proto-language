@@ -15,6 +15,7 @@ import numpy as np
 from proto_tools import Complex, predict_structures
 from proto_tools.tools.structure_prediction.esmfold import (
     ESMFoldConfig,
+    ESMFoldGradientCandidate,
     ESMFoldGradientConfig,
     ESMFoldGradientInput,
     run_esmfold_gradient,
@@ -84,7 +85,7 @@ class ESMFoldGradientProvider(GradientProvider):
         step: int,
         effective_weight: EffectiveWeight,
     ) -> GradientProviderOutput:
-        """Run one weighted ESMFold backward pass per proposal."""
+        """Run one ESMFold pass per proposal and compose its terms into the weighted loss."""
         loss_weights = _sum_weights_by_objective_key(
             (compiled.objective_key, effective_weight(compiled.constraint, step)) for compiled in self.constraints
         )
@@ -103,40 +104,57 @@ class ESMFoldGradientProvider(GradientProvider):
                 continue
 
             chains = _proposal_chains(self.inputs, self.target_segment, proposal_idx)
+            active = [key for key, weight in loss_weights.items() if weight != 0.0]
             output = run_esmfold_gradient(
                 ESMFoldGradientInput(
-                    logits=target_seq.logits.tolist(),
+                    inputs=[
+                        ESMFoldGradientCandidate(
+                            logits=target_seq.logits.tolist(),
+                            chains=chains,
+                            target_chain_indices=target_chain_indices,
+                        )
+                    ],
                     temperature=temperature,
-                    chains=chains,
-                    target_chain_indices=target_chain_indices,
                 ),
                 ESMFoldGradientConfig(
                     **self.config.model_dump(),
-                    loss_weights=loss_weights,
+                    gradient_terms=active,
                     soft=soft,
                     hard=hard,
                     compute_gradient=True,
                 ),
             )
             raise_for_failed_tool_output(output, "ESMFold gradient")
-            if output.gradient is None:
-                raise RuntimeError("ESMFold compute_gradient=True must populate output.gradient.")
-
-            gradients.append(np.array(output.gradient, dtype=np.float64))
-            losses.append(output.loss)
+            (result,) = output.results
+            metrics = _metrics_with_losses(result.metrics)
+            # Score, loss and gradient all come from the term, so they agree and cannot go missing.
+            metrics.update(
+                {
+                    f"loss_{key}": _loss_value(key, term.term_value)
+                    for key, term in zip(active, result.terms, strict=True)
+                }
+            )
+            group_loss = sum(loss_weights[key] * metrics[f"loss_{key}"] for key in active)
+            gradient = np.zeros_like(target_seq.logits, dtype=np.float64)
+            for key, term in zip(active, result.terms, strict=True):
+                if term.gradient is None:
+                    raise RuntimeError("ESMFold compute_gradient=True must return a gradient for every term.")
+                gradient += loss_weights[key] * _loss_slope(key, term.term_value) * np.asarray(term.gradient)
+            gradients.append(gradient)
+            losses.append(group_loss)
 
             for compiled in self.constraints:
-                score = _term_score(output.metrics, compiled.objective_key, output.loss)
+                score = _term_score(metrics, compiled.objective_key, group_loss)
                 metadata = _constraint_metadata(
-                    output.metrics,
-                    output_structure=output.structure,
+                    metrics,
+                    output_structure=result.structure,
                     objective_key=compiled.objective_key,
                     output_loss=score,
-                    group_loss=output.loss,
+                    group_loss=group_loss,
                 )
                 compiled.constraint._write_constraint_metadata(proposal_idx, score, metadata)
 
-            self.target_segment.proposal_sequences[proposal_idx].structure = output.structure
+            self.target_segment.proposal_sequences[proposal_idx].structure = result.structure
 
         return GradientProviderOutput(label=self.label, gradients=gradients, losses=losses)
 
@@ -332,6 +350,30 @@ def _decode_logits(logits: np.ndarray, vocab: list[str]) -> str:
     """Decode logits to a hard sequence using the segment vocab."""
     indices = np.asarray(logits).argmax(axis=-1)
     return "".join(vocab[int(index)] for index in indices)
+
+
+def _metrics_with_losses(metrics: dict[str, Any]) -> dict[str, Any]:
+    """Add ESMFold's confidence losses (``1 - pLDDT``, ``1 - pTM``, clipped ``pAE / 31.75``)."""
+    losses = {
+        "loss_plddt": 1.0 - metrics["avg_plddt"],
+        "loss_ptm": None if metrics.get("ptm") is None else 1.0 - metrics["ptm"],
+        "loss_pae": None if metrics.get("avg_pae") is None else min(metrics["avg_pae"] / PAE_MAXIMUM, 1.0),
+    }
+    return {**metrics, **{key: value for key, value in losses.items() if value is not None}}
+
+
+def _loss_value(objective_key: str, term_value: float) -> float:
+    """An objective's loss from its raw ESMFold term value (``1 - confidence``, or clipped ``pAE / 31.75``)."""
+    if objective_key == "pae":
+        return min(term_value / PAE_MAXIMUM, 1.0)
+    return 1.0 - term_value
+
+
+def _loss_slope(objective_key: str, term_value: float) -> float:
+    """Derivative of an objective's loss with respect to its raw ESMFold term value."""
+    if objective_key == "pae":
+        return 1.0 / PAE_MAXIMUM if term_value < PAE_MAXIMUM else 0.0
+    return -1.0
 
 
 def _constraint_metadata(

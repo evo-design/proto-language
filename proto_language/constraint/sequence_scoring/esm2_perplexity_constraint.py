@@ -95,15 +95,16 @@ class ESM2PerplexityConfig(BaseConfig):
     )
 
 
-def _esm2_metadata(output: Any, config: ESM2PerplexityConfig, perplexity: float) -> dict[str, Any]:
+def _esm2_metadata(
+    nll: float, metrics: dict[str, Any], config: ESM2PerplexityConfig, perplexity: float
+) -> dict[str, Any]:
     """Return normalized ESM2 metadata while preserving backend metrics."""
-    metrics = output.metrics
     return {
         **metrics,
         "esm2_log_likelihood": metrics.get("log_likelihood"),
         "esm2_avg_log_likelihood": metrics.get("avg_log_likelihood"),
-        "esm2_loss": output.loss,
-        "esm2_nll": output.loss,
+        "esm2_loss": nll,
+        "esm2_nll": nll,
         "esm2_perplexity": perplexity,
         "esm2_score_mode": config.score_mode,
         "esm2_model_checkpoint": config.model_checkpoint,
@@ -128,25 +129,27 @@ def esm2_perplexity_gradient_backward(
         assert raw_logits is not None  # noqa: S101 -- input slot validation guarantees logits
         logits = config.logit_scale * raw_logits + bias
 
-        output = run_esm2_gradient(
-            ESM2GradientInput(logits=logits.tolist(), temperature=config.temperature),
+        (result,) = run_esm2_gradient(
+            ESM2GradientInput(inputs=[logits.tolist()], temperature=config.temperature),
             ESM2GradientConfig(
                 model_checkpoint=config.model_checkpoint,
-                use_ste=config.use_ste,
+                hard=1.0 if config.use_ste else 0.0,
                 compute_gradient=True,
                 batch_size=config.batch_size,
                 device=config.device,
             ),
-        )
-        assert output.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
-        grad = np.array(output.gradient, dtype=np.float64) * config.logit_scale
+        ).results
+        (term,) = result.terms
+        assert term.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
+        grad = np.array(term.gradient, dtype=np.float64) * config.logit_scale
 
-        perplexity = float(np.exp(output.loss))
-        score = output.loss if config.score_mode == "nll" else perplexity
+        nll = term.term_value
+        perplexity = float(np.exp(nll))
+        score = nll if config.score_mode == "nll" else perplexity
         if config.score_mode == "ppl":
             if not np.isfinite(perplexity):
                 raise ValueError(
-                    f"ESM2 perplexity {perplexity} is non-finite (mean NLL={output.loss}); "
+                    f"ESM2 perplexity {perplexity} is non-finite (mean NLL={nll}); "
                     "cannot scale gradient for score_mode='ppl'."
                 )
             grad = grad * perplexity
@@ -154,7 +157,7 @@ def esm2_perplexity_gradient_backward(
             GradientConstraintOutput(
                 gradient=(grad,),
                 loss=score,
-                metrics=_esm2_metadata(output, config, perplexity),
+                metrics=_esm2_metadata(nll, result.metrics, config, perplexity),
             )
         )
     return results
@@ -181,22 +184,23 @@ def esm2_perplexity_constraint(
     """Forward ESM2 protein scoring via masked pseudo-log-likelihood."""
     results: list[ConstraintOutput] = []
     for (binder_seq,) in input_sequences:
-        output = run_esm2_gradient(
-            ESM2GradientInput(logits=one_hot_protein_matrix(binder_seq.sequence), temperature=config.temperature),
+        (result,) = run_esm2_gradient(
+            ESM2GradientInput(inputs=[one_hot_protein_matrix(binder_seq.sequence)], temperature=config.temperature),
             ESM2GradientConfig(
                 model_checkpoint=config.model_checkpoint,
-                use_ste=config.use_ste,
+                hard=1.0 if config.use_ste else 0.0,
                 compute_gradient=False,
                 batch_size=config.batch_size,
                 device=config.device,
             ),
-        )
-        perplexity = float(np.exp(output.loss))
-        score = output.loss if config.score_mode == "nll" else perplexity
+        ).results
+        nll = result.terms[0].term_value
+        perplexity = float(np.exp(nll))
+        score = nll if config.score_mode == "nll" else perplexity
         results.append(
             ConstraintOutput(
                 score=score,
-                metadata=_esm2_metadata(output, config, perplexity),
+                metadata=_esm2_metadata(nll, result.metrics, config, perplexity),
             )
         )
     return results
