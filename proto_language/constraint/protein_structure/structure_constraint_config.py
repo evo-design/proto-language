@@ -120,7 +120,7 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
     design_positions: list[int] | None = ConfigField(
         default=None,
         title="Design Positions",
-        description="Binder positions used by focused losses (zero-based, ColabDesign convention).",
+        description="Binder positions Germinal designs (zero-based, e.g. the CDRs); its CDR-restricted losses and bias_redesign use them.",
     )
     omit_aas: list[AminoAcid] | None = ConfigField(
         default=None,
@@ -179,7 +179,7 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
     bias_redesign: float | None = ConfigField(
         default=None,
         title="Bias Redesign",
-        description="Bias strength toward template residues.",
+        description="Logit bias toward the template binder residue at positions outside design_positions.",
         gt=0.0,
     )
     sample_models: bool = ConfigField(
@@ -215,7 +215,7 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
     backend: Literal["base", "germinal"] = ConfigField(
         default="base",
         title="Backend",
-        description="AF2 backend: 'base' (default) or 'germinal' (Germinal VHH extensions).",
+        description="'germinal' gives iplddt, i_con, helix and beta_strand Germinal's definitions; 'base' keeps ColabDesign's.",
     )
     device: str = ConfigField(
         default="cuda",

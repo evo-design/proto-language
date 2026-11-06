@@ -336,24 +336,30 @@ class TestToolDispatching:
         assert result.metadata[f"loss_{expected_loss}"] == (0.25 if expected_loss == "plddt" else 0.5)
         assert len(result.structures) == 2
 
-    @pytest.mark.parametrize(
-        "constraint_fn,config_update,match",
-        [
-            (structure_plddt_constraint, {"binder_chain": "B"}, "template-based binder redesign"),
-            (structure_iplddt_constraint, {}, "no term on the AF2 gradient tools"),
-        ],
-    )
-    def test_af2_binder_rejects_what_needs_template_redesign(
-        self, protein_sequence, constraint_fn, config_update, match
-    ):
-        """Template redesign and its losses fail loudly until the redesign tool is wired in."""
-        config = _af2_binder_config(**config_update)
+    def test_af2_iplddt_needs_germinal_design_positions(self, protein_sequence):
+        """Interface pLDDT is pLDDT over the designed positions, which only Germinal configs name."""
         with (
             patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as mock_af2,
-            pytest.raises(ValueError, match=match),
+            pytest.raises(ValueError, match="backend='germinal'"),
         ):
-            constraint_fn([(Sequence("EVQLVESG", "protein"), protein_sequence)], config)
+            structure_iplddt_constraint([(Sequence("EVQLVESG", "protein"), protein_sequence)], _af2_binder_config())
         mock_af2.assert_not_called()
+
+    def test_af2_germinal_iplddt_is_plddt_over_design_positions(self, protein_sequence):
+        """Under redesign the score comes from the redesign tool's pLDDT restricted to the CDRs."""
+        config = _af2_binder_config(binder_chain="B", backend="germinal", design_positions=[2, 3, 4])
+        with (
+            patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as de_novo,
+            patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_redesign_gradient") as mock_af2,
+        ):
+            mock_af2.return_value = _af2_binder_output([0.8], {})
+            (result,) = structure_iplddt_constraint([(Sequence("EVQLVESG", "protein"), protein_sequence)], config)
+        de_novo.assert_not_called()
+        tool_input, tool_config = mock_af2.call_args[0]
+        assert tool_input.inputs[0].binder_chain == "B"
+        (term,) = tool_config.gradient_terms
+        assert (term.id, term.positions) == ("plddt", [3, 4, 5])
+        assert result.score == pytest.approx(0.2)
 
     def test_af2_ptm_forward_scores_metric(self, protein_sequence):
         """AF2 pTM is available for forward scoring even though it is not compiler-backed."""
