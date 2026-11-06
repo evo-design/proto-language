@@ -161,9 +161,12 @@ def structure_beta_strand_constraint(
     key="structure-distogram-cce",
     label="Structure Distogram CCE",
     config=StructureBasedConstraintConfig,
-    description="Evaluate AF2 distogram CCE loss.",
+    description=(
+        "Evaluate AF2 distogram CCE loss. Not yet available: it needs template-based binder redesign "
+        "(alphafold2-binder-redesign-gradient), which arrives with the Germinal port."
+    ),
     uses_gpu=True,
-    tools_called=["alphafold2-binder-gradient"],
+    tools_called=[],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,

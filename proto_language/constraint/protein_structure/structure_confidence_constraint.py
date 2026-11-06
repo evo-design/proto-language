@@ -520,9 +520,12 @@ def structure_pae_constraint(
     key="structure-iplddt",
     label="Structure Interface pLDDT",
     config=StructureBasedConstraintConfig,
-    description="Evaluate AF2 binder interface pLDDT confidence.",
+    description=(
+        "Evaluate AF2 binder interface pLDDT confidence. Not yet available: no AF2 gradient tool "
+        "computes interface pLDDT, so it raises until that is added."
+    ),
     uses_gpu=True,
-    tools_called=["alphafold2-binder-gradient"],
+    tools_called=[],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,
