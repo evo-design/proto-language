@@ -108,7 +108,7 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
         description="Target chain IDs in the template PDB.",
     )
     binder_chain: str | None = ConfigField(
-        default="H",
+        default=None,
         title="Binder Chain",
         description="Binder template chain to redesign; None designs the binder de novo (no template).",
     )

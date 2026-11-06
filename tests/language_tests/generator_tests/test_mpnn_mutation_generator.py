@@ -29,7 +29,7 @@ def test_ligandmpnn_mutation_uses_mutable_positions_and_logits(monkeypatch: pyte
     def fake_run_ligandmpnn_score(*, inputs, config):
         pair = inputs.sequence_structure_pairs[0]
         assert pair.sequence == "AGSVL"
-        assert pair.fixed_positions.chains == {"A": [1, 3, 4, 5]}
+        assert pair.excluded_positions.chains == {"A": [1, 3, 4, 5]}
         assert config.return_logits is True
         assert config.scoring_mode == "single_aa"
         return SimpleNamespace(scores=[FakeScore(logits=logits, vocab=vocab, perplexity=2.0)])

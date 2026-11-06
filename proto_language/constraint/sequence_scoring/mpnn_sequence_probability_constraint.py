@@ -386,7 +386,7 @@ def _run_score(
     pair = SequenceStructurePair(
         sequence=full_sequence,
         structure=struct_input.structure,
-        fixed_positions=fixed_positions,
+        excluded_positions=fixed_positions,
     )
     if config.model == "ligandmpnn":
         scoring_config: dict[str, Any] = {
