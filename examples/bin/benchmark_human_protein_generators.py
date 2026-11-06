@@ -144,7 +144,10 @@ def human_codon_optimize(aa_seqs: list[str]) -> list[str]:
     from CodonTransformer.CodonPrediction import predict_dna_sequence
     from transformers import AutoTokenizer, BigBirdForMaskedLM
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    # CPU only: this model runs in the script's own process, outside proto-tools' device management.
+    # On an Exclusive_Process GPU (e.g. Sherlock) that CUDA context would block the tool workers
+    # started afterwards, such as Evo 2. The model is small, so CPU is fast enough here.
+    device = torch.device("cpu")
     tokenizer = AutoTokenizer.from_pretrained("adibvafa/CodonTransformer")
     model = BigBirdForMaskedLM.from_pretrained("adibvafa/CodonTransformer").to(device)
 
