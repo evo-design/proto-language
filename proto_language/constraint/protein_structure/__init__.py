@@ -37,6 +37,11 @@ from proto_language.constraint.protein_structure.dna_phosphate_contact_constrain
     DNAPhosphateContactConfig,
     dna_phosphate_contact_constraint,
 )
+from proto_language.constraint.protein_structure.esmfold2_inversion_binder_constraint import (
+    ESMFold2InversionBinderConfig,
+    esmfold2_inversion_binder_constraint,
+    esmfold2_inversion_binder_gradient_backward,
+)
 from proto_language.constraint.protein_structure.gyration_radius_constraint import gyration_radius_constraint
 from proto_language.constraint.protein_structure.ipsae_constraint import (
     ProteinDNAIpsaeConfig,
@@ -126,6 +131,9 @@ __all__ = [
     "DNAMotifContactCountConfig",
     "dna_motif_contact_count_constraint",
     "DNAPhosphateContactConfig",
+    "ESMFold2InversionBinderConfig",
+    "esmfold2_inversion_binder_constraint",
+    "esmfold2_inversion_binder_gradient_backward",
     "dna_phosphate_contact_constraint",
     "ConsensusSpecificityConfig",
     "consensus_operator_specificity_constraint",
