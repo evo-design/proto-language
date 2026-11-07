@@ -394,7 +394,8 @@ def _cmd_compatible(args: argparse.Namespace) -> int:
             continue
         print(f"### {title} ({len(items)})")
         for k in items:
-            print(f"  {k}")
+            req = report.required_generators.get(k) if title == "Constraints" else None
+            print(f"  {k} (requires generator: {', '.join(req)})" if req else f"  {k}")
         print(f"  ({inspect_cmd} <key>)")
         print()
     return 0

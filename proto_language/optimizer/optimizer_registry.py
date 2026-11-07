@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from proto_language.constraint.constraint_registry import ConstraintSpec
 from proto_language.core import Optimizer
 from proto_language.utils.base import BaseRegistry, BaseSpec
 
@@ -51,6 +52,26 @@ class OptimizerSpec(BaseSpec):
         title="Optimizer Class",
         description="Concrete Optimizer subclass implementing this optimizer's algorithm.",
     )
+
+
+def constraint_incompatibility(optimizer: OptimizerSpec, constraint: ConstraintSpec) -> str | None:
+    """Return why a registered constraint cannot pair with a registered optimizer, or None if it can.
+
+    Args:
+        optimizer (OptimizerSpec): Optimizer spec.
+        constraint (ConstraintSpec): Constraint spec.
+
+    Returns:
+        str | None: Human-readable reason, or None when compatible.
+    """
+    mode = optimizer.required_constraint_mode
+    if mode is not None and constraint.mode not in (mode, "dual"):
+        return f"does not support {mode} evaluation, required by {optimizer.label}"
+    if optimizer.compatible_generators is not None:
+        excluded = [g for g in constraint.requires_generators or [] if g not in optimizer.compatible_generators]
+        if excluded:
+            return f"requires the {', '.join(excluded)} generator, which {optimizer.label} does not accept"
+    return None
 
 
 class OptimizerRegistry(BaseRegistry[OptimizerSpec]):

@@ -1232,6 +1232,32 @@ class TestComponentCompatibility:
             config=RejectionSamplingOptimizerConfig(num_results=1, num_samples=5),
         )
 
+    def test_required_generator_excluded_by_optimizer_raises(self, monkeypatch):
+        monkeypatch.setattr(OptimizerRegistry.get("rejection-sampling"), "compatible_generators", ["random-protein"])
+        seg = Segment(sequence="ACDEFG", sequence_type="protein")
+        gen = RandomProteinGenerator(RandomProteinGeneratorConfig())
+        gen.assign(seg)
+        con = ConstraintRegistry.create(
+            key="test-requires-proteinmpnn-generator", segments=[seg], config_dict={}, label="m", threshold=0.0
+        )
+        with pytest.raises(ValueError, match=r"requires the proteinmpnn generator, which .* does not accept"):
+            RejectionSamplingOptimizer(
+                constructs=[Construct([seg])],
+                generators=[gen],
+                constraints=[con],
+                config=RejectionSamplingOptimizerConfig(num_results=1, num_samples=5),
+            )
+
+    def test_compatible_excludes_constraint_with_excluded_required_generator(self):
+        from proto_language.utils.docs_api import get_compatibility
+
+        assert (
+            "test-requires-proteinmpnn-generator"
+            not in get_compatibility("optimizer", "beam-search").compatible_constraints
+        )
+        report = get_compatibility("optimizer", "mcmc")
+        assert report.required_generators["test-requires-proteinmpnn-generator"] == ["proteinmpnn"]
+
     def test_incompatible_generator_rejected(self):
         seg = Segment(sequence="ACDEFG", sequence_type="protein")
         gen = RandomProteinGenerator(RandomProteinGeneratorConfig())
