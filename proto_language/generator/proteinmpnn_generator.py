@@ -6,9 +6,13 @@ from proto_tools import (
     InverseFoldingInput,
     InverseFoldingStructureInput,
     ProteinMPNNDesign,
+    ProteinMPNNHomooligomerSampleConfig,
+    ProteinMPNNHomooligomerSampleInput,
+    ProteinMPNNHomooligomerStructureInput,
     ProteinMPNNSampleConfig,
     Structure,
     run_proteinmpnn_sample,
+    run_proteinmpnn_sample_homooligomer,
 )
 from pydantic import field_validator
 
@@ -29,10 +33,11 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
     existing proteins while maintaining structural compatibility.
 
     Attributes:
-        model_choice (Literal["proteinmpnn", "abmpnn", "soluble"]): Model weights to use.
-            ``"proteinmpnn"`` for the general-purpose model, ``"abmpnn"`` for
-            antibody-optimized weights, ``"soluble"`` for soluble-protein-trained
-            weights (same architecture, different training data).
+        model_choice (Literal["proteinmpnn", "v_48_002", "v_48_010", "v_48_030", "abmpnn", "soluble"]): Model
+            weights. ``"proteinmpnn"`` is the general-purpose ``v_48_020`` model (0.20 Å training
+            backbone noise); ``"v_48_002"`` / ``"v_48_010"`` / ``"v_48_030"`` are the same
+            architecture trained at 0.02 / 0.10 / 0.30 Å noise (more noise, more diverse designs).
+            ``"abmpnn"`` is antibody-optimized; ``"soluble"`` is soluble-protein-trained.
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) with per-structure
             design constraints. Each ``InverseFoldingStructureInput`` bundles a structure with optional
             ``chains_to_redesign`` and ``fixed_positions`` specific to that structure.
@@ -56,8 +61,11 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
             - A list of strings or ``InverseFoldingStructureInput`` objects
             - A list of dicts with ``structure``, ``chains_to_redesign``, ``fixed_positions`` keys
 
-            These fields do not tie chains to a shared sequence; for symmetric homo-oligomers, tie
-            ``Segment``s on the generator and add ``protein_symmetry_ring_constraint`` instead.
+            These fields do not tie chains to a shared sequence unless ``homooligomer`` is set.
+        homooligomer (bool): Sample with ProteinMPNN's homooligomer tool, tying corresponding
+            positions across the redesigned chains (at least two, equal length) so every protomer
+            gets one shared sequence. Fixed positions are merged across chains and applied to every
+            protomer. Default: ``False``.
         output_chain_id (str | None): For multi-chain sampling, write only this
             chain's generated sequence to the assigned segment. If unset, preserve
             ProteinMPNN's full output sequence.
@@ -131,10 +139,10 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
         ... )
     """
 
-    model_choice: Literal["proteinmpnn", "abmpnn", "soluble"] = ConfigField(
+    model_choice: Literal["proteinmpnn", "v_48_002", "v_48_010", "v_48_030", "abmpnn", "soluble"] = ConfigField(
         default="proteinmpnn",
         title="ProteinMPNN Weights",
-        description="ProteinMPNN weights: 'proteinmpnn' (general), 'abmpnn' (antibody), or 'soluble' (soluble proteins).",
+        description="Weights: proteinmpnn (=v_48_020), v_48_{002,010,030} noise variants, abmpnn, soluble.",
     )
 
     # Structure parameters - bundles structure, chains_to_redesign, and fixed_positions per structure.
@@ -147,6 +155,11 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
         default=None,
         title="Output Chain",
         description="When sampling a multi-chain structure, write only this chain's sequence to the target segment.",
+    )
+    homooligomer: bool = ConfigField(
+        default=False,
+        title="Homooligomer",
+        description="Tie positions across the redesigned chains so all protomers share one sequence.",
     )
 
     # Optional parameters.
@@ -204,13 +217,24 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
         return result
 
 
+def _to_homooligomer_input(struct_input: InverseFoldingStructureInput) -> ProteinMPNNHomooligomerStructureInput:
+    """Convert a per-chain structure input to a per-protomer homooligomer input."""
+    fixed = struct_input.fixed_positions
+    protomer_fixed = sorted({p for ps in fixed.chains.values() for p in ps}) if fixed is not None else None
+    return ProteinMPNNHomooligomerStructureInput(
+        structure=struct_input.structure,
+        protomer_chains=struct_input.chain_ids_to_redesign,
+        protomer_fixed_positions=protomer_fixed,
+    )
+
+
 @generator(
     key="proteinmpnn",
     label="ProteinMPNN Inverse Folding",
     config=ProteinMPNNGeneratorConfig,
     description="ProteinMPNN structure-conditioned protein sequence design",
     uses_gpu=True,
-    tools_called=["proteinmpnn-sample"],
+    tools_called=["proteinmpnn-sample", "proteinmpnn-sample-homooligomer"],
     supported_sequence_types=["protein"],
 )
 @final
@@ -259,6 +283,7 @@ class ProteinMPNNGenerator(Generator):
         self.model_choice = config.model_choice
         self.structure_inputs = config.structure_inputs
         self.output_chain_id = config.output_chain_id
+        self.homooligomer = config.homooligomer
         self.temperature = config.temperature
         self.excluded_amino_acids = config.excluded_amino_acids
         self.batch_size = config.batch_size
@@ -311,21 +336,29 @@ class ProteinMPNNGenerator(Generator):
             num_seqs = 1
             bs = 1
 
-        tool_config = ProteinMPNNSampleConfig(
-            num_sequences_per_structure=num_seqs,
-            batch_size=bs,
-            temperature=self.temperature,
-            excluded_amino_acids=self.excluded_amino_acids,
-            seed=self._next_seed(),
-            model_choice=self.model_choice,
-            device=self.device,
-            verbose=self.verbose,
-        )
+        tool_kwargs: dict[str, Any] = {
+            "num_sequences_per_structure": num_seqs,
+            "batch_size": bs,
+            "temperature": self.temperature,
+            "excluded_amino_acids": self.excluded_amino_acids,
+            "seed": self._next_seed(),
+            "model_choice": self.model_choice,
+            "device": self.device,
+            "verbose": self.verbose,
+        }
 
-        result = run_proteinmpnn_sample(
-            inputs=InverseFoldingInput(inputs=sampling_structure_inputs),
-            config=tool_config,
-        )
+        if self.homooligomer:
+            result = run_proteinmpnn_sample_homooligomer(
+                inputs=ProteinMPNNHomooligomerSampleInput(
+                    inputs=[_to_homooligomer_input(s) for s in sampling_structure_inputs]
+                ),
+                config=ProteinMPNNHomooligomerSampleConfig(**tool_kwargs),
+            )
+        else:
+            result = run_proteinmpnn_sample(
+                inputs=InverseFoldingInput(inputs=sampling_structure_inputs),
+                config=ProteinMPNNSampleConfig(**tool_kwargs),
+            )
         full_sequences: list[str] = []
         for design_set, struct_input in zip(result.design_sets, sampling_structure_inputs, strict=True):
             for design in design_set.complexes:
