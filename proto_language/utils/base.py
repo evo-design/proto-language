@@ -85,6 +85,11 @@ class BaseOptimizerConfig(BaseConfig):
             cost of larger histories.
         verbose (bool): Emit per-step debug information about proposals, scores,
             and acceptance through the logger.
+        plateau_patience (int | None): Stop a stage after this many completed
+            iterations without improving the best (lowest) result energy seen in
+            that stage. None disables the plateau stop.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts
+            as an improvement for ``plateau_patience``.
     """
 
     seed: int | None = ConfigField(
@@ -108,6 +113,18 @@ class BaseOptimizerConfig(BaseConfig):
         default=False,
         title="Verbose",
         description="Emit per-step debug information about proposals, scores, and acceptance through the logger.",
+    )
+    plateau_patience: int | None = ConfigField(
+        default=None,
+        ge=1,
+        title="Plateau Patience",
+        description="Stop after N completed iterations without improving the best energy. None disables.",
+    )
+    plateau_min_delta: float = ConfigField(
+        default=0.0,
+        ge=0.0,
+        title="Plateau Min Delta",
+        description="Minimum decrease of the best energy that counts as improvement for plateau_patience.",
     )
 
 

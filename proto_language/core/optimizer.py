@@ -186,6 +186,8 @@ class Optimizer(ABC):
         self._labels_deduplicated: bool = False
         self._stop_limit: tuple[float, str] | None = None  # (epoch seconds, reason), armed by Program
         self._stop_reason: str | None = None
+        self._plateau_best = math.inf  # Best (lowest) min energy this stage
+        self._plateau_wait = 0  # Completed iterations since the last improvement
 
         # Per-proposal tracking (set by score_energy / optimizer-specific logic)
         self._proposal_outcomes: list[str] = []
@@ -839,20 +841,36 @@ class Optimizer(ABC):
             limits.append((time.time() + stage_time_budget, "stage_time_budget"))
         self._stop_limit = min(limits) if limits else None
         self._stop_reason = None
+        self._plateau_best = math.inf
+        self._plateau_wait = 0
 
     def _should_stop(self) -> bool:
-        """Return True once the armed deadline or stage time budget has passed.
+        """Return True once a time limit has passed or the energy has plateaued.
 
         Optimizer loops call this after each completed iteration and break when it
-        returns True; the reason is kept in ``_stop_reason``.
+        returns True; the reason is kept in ``_stop_reason``. With
+        ``config.plateau_patience`` set, each call compares ``min(energy_scores)``
+        against the best value seen this stage (reset by ``_arm_stop``) and stops
+        with reason ``"plateau"`` after ``plateau_patience`` calls without a decrease
+        greater than ``config.plateau_min_delta``. This works without ``_arm_stop``.
 
         Returns:
             bool: Whether the current stage should stop early.
         """
-        if self._stop_limit is None or time.time() < self._stop_limit[0]:
-            return False
-        self._stop_reason = self._stop_limit[1]
-        return True
+        patience = self.config.plateau_patience
+        if patience is not None and self.energy_scores:
+            best = min(self.energy_scores)
+            if best < self._plateau_best - self.config.plateau_min_delta:
+                self._plateau_best, self._plateau_wait = best, 0
+            else:
+                self._plateau_wait += 1
+        if self._stop_limit is not None and time.time() >= self._stop_limit[0]:
+            self._stop_reason = self._stop_limit[1]
+            return True
+        if patience is not None and self._plateau_wait >= patience:
+            self._stop_reason = "plateau"
+            return True
+        return False
 
     def _save_progress_snapshot(
         self,

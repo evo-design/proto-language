@@ -1158,3 +1158,30 @@ class TestMCMCOptimizer:
             assert result.sequence == start
             assert result.metadata["constraints"]["start"]["score"] == 0.0
             assert result.metadata["constraints"]["start"]["data"]["checked"] == start
+
+
+@pytest.mark.parametrize(("patience", "expected_steps"), [(2, 3), (None, 6)])
+def test_plateau_patience_stops_flat_energy(patience, expected_steps):
+    """A flat energy stops after patience + 1 iterations; None runs all steps."""
+
+    def flat_scoring_func(input_sequences, config=None):
+        return [ConstraintOutput(score=1.0) for _ in input_sequences]
+
+    flat_scoring_func._constraint_config_class = EmptyConfig
+    flat_scoring_func._constraint_supported_sequence_types = ["dna"]
+
+    segment = Segment(sequence="A" * 10, sequence_type="dna")
+    generator = RandomNucleotideGenerator(
+        RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1))
+    )
+    generator.assign(segment)
+    optimizer = MCMCOptimizer(
+        constructs=[Construct([segment])],
+        generators=[generator],
+        constraints=[Constraint(inputs=[segment], function=flat_scoring_func, function_config=EmptyConfig())],
+        config=MCMCOptimizerConfig(num_results=1, num_steps=6, seed=0, plateau_patience=patience),
+    )
+    optimizer.run()
+
+    assert optimizer.history[-1]["time_step"] == expected_steps
+    assert optimizer._stop_reason == ("plateau" if patience else None)
