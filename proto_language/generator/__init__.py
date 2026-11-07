@@ -10,6 +10,10 @@ from proto_language.generator.evo2_generator import Evo2Generator, Evo2Generator
 from proto_language.generator.fampnn_generator import FAMPNNGenerator, FAMPNNGeneratorConfig
 from proto_language.generator.freebindcraft_generator import FreeBindCraftGenerator, FreeBindCraftGeneratorConfig
 from proto_language.generator.generator_registry import GeneratorRegistry, GeneratorSpec, generator
+from proto_language.generator.gradient_guided_mutation_generator import (
+    GradientGuidedMutationGenerator,
+    GradientGuidedMutationGeneratorConfig,
+)
 from proto_language.generator.ligandmpnn_generator import LigandMPNNGenerator, LigandMPNNGeneratorConfig
 from proto_language.generator.mpnn_mutation_generator import MPNNMutationGenerator, MPNNMutationGeneratorConfig
 from proto_language.generator.msa_generator import MSAGenerator, MSAGeneratorConfig
@@ -51,6 +55,8 @@ __all__ = [
     "ESM2GeneratorConfig",
     "ESM3Generator",
     "ESM3GeneratorConfig",
+    "GradientGuidedMutationGenerator",
+    "GradientGuidedMutationGeneratorConfig",
     "MPNNMutationGenerator",
     "MPNNMutationGeneratorConfig",
     "MSAGenerator",

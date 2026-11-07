@@ -1,0 +1,53 @@
+"""Tests for GradientGuidedMutationGenerator."""
+
+import numpy as np
+from pydantic import BaseModel
+
+from proto_language.core import Constraint, GradientConstraintOutput, Segment
+from proto_language.generator import GradientGuidedMutationGenerator, GradientGuidedMutationGeneratorConfig
+
+
+class _Cfg(BaseModel):
+    pass
+
+
+def _linear_constraint(segment: Segment, weights: np.ndarray) -> Constraint:
+    """Analytic energy ``sum(weights * logits)`` whose gradient is ``weights``."""
+
+    def backward(input_sequences, *, config, **kwargs):
+        return [
+            GradientConstraintOutput(gradient=(weights.copy(),), loss=float((weights * seq.logits).sum()))
+            for (seq,) in input_sequences
+        ]
+
+    return Constraint(inputs=[segment], backward=backward, backward_config=_Cfg(), label="linear")
+
+
+def _make(num_mutations: int = 1, fixed_positions: list[int] | None = None):
+    seg = Segment(sequence="AAAAA", sequence_type="protein")
+    weights = np.zeros((5, len(seg.ordered_vocab())))
+    weights[2, seg.ordered_vocab().index("W")] = -10.0  # best substitution: A3W
+    weights[0, seg.ordered_vocab().index("C")] = -5.0
+    cfg = GradientGuidedMutationGeneratorConfig(
+        num_mutations=num_mutations, temperature=0.01, fixed_positions=fixed_positions
+    )
+    gen = GradientGuidedMutationGenerator(cfg)
+    gen.assign(seg)
+    gen._bind_constraints([_linear_constraint(seg, weights)])
+    return seg, gen
+
+
+def test_prefers_largest_estimated_energy_drop() -> None:
+    seg, gen = _make()
+    gen.sample()
+    assert seg.proposal_sequences[0].sequence == "AAWAA"
+
+
+def test_fixed_positions_never_mutated() -> None:
+    seg, gen = _make(num_mutations=2, fixed_positions=[2])
+    for _ in range(20):
+        seg.proposal_sequences[0].sequence = "AAAAA"
+        gen.sample()
+        seq = seg.proposal_sequences[0].sequence
+        assert seq[2] == "A"
+        assert seq[0] == "C" and sum(a != "A" for a in seq) == 2
