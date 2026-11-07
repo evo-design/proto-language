@@ -379,7 +379,15 @@ class BeamSearchOptimizer(Optimizer):
         2. Generate K x N proposals (N per beam)
         3. Score all proposals using FULL accumulated sequence
         4. Select top K proposals and update beam states for next beam
+
+        Raises:
+            ValueError: If a program deadline or stage time budget applies to this stage.
         """
+        if self._stop_limit is not None:
+            raise ValueError(
+                "BeamSearchOptimizer does not support deadline/stage_time_budget: stopping between beams "
+                "would leave every beam shorter than the target segment, so no partial result is valid."
+            )
         with self._kv_cache_worker_context():
             try:
                 self._run_beam_search()

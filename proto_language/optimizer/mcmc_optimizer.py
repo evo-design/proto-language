@@ -326,8 +326,9 @@ class MCMCOptimizer(Optimizer):
             # 5. Metropolis-Hastings acceptance and update energy score, proposal_sequences, and result_sequences state
             self._select_topk_with_mcmc_acceptance(step, old_result_sequences)
 
-            # Save snapshot and log at tracking interval or final step
-            if step % self.tracking_interval == 0 or step == self.num_steps:
+            # Save snapshot and log at tracking interval, final step, or early stop
+            stop = self._should_stop()
+            if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_progress_snapshot(
                     time_step=step,
                     optimizer_metadata={
@@ -341,6 +342,8 @@ class MCMCOptimizer(Optimizer):
                     },
                 )
                 self._log_mcmc_progress(step)
+            if stop:
+                break
 
     def _save_sequence_state(self) -> list[tuple[dict[int, Sequence], float]]:
         """Save state of result sequences.

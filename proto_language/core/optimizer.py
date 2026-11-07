@@ -39,6 +39,7 @@ import copy
 import logging
 import math
 import random
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
@@ -183,6 +184,8 @@ class Optimizer(ABC):
         self.history: list[dict[str, Any]] = []
         self._initial_state: dict[str, Any] | None = None  # Captured on first run() for restart
         self._labels_deduplicated: bool = False
+        self._stop_limit: tuple[float, str] | None = None  # (epoch seconds, reason), armed by Program
+        self._stop_reason: str | None = None
 
         # Per-proposal tracking (set by score_energy / optimizer-specific logic)
         self._proposal_outcomes: list[str] = []
@@ -821,6 +824,35 @@ class Optimizer(ABC):
         self._proposal_energy_scores = []
         self._labels_deduplicated = False
         self.history = []
+
+    def _arm_stop(self, deadline: float | None, stage_time_budget: float | None) -> None:
+        """Arm the cooperative stop checked by ``_should_stop``.
+
+        Args:
+            deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds).
+            stage_time_budget (float | None): Seconds this stage may run, counted from now.
+        """
+        limits = []
+        if deadline is not None:
+            limits.append((deadline, "deadline"))
+        if stage_time_budget is not None:
+            limits.append((time.time() + stage_time_budget, "stage_time_budget"))
+        self._stop_limit = min(limits) if limits else None
+        self._stop_reason = None
+
+    def _should_stop(self) -> bool:
+        """Return True once the armed deadline or stage time budget has passed.
+
+        Optimizer loops call this after each completed iteration and break when it
+        returns True; the reason is kept in ``_stop_reason``.
+
+        Returns:
+            bool: Whether the current stage should stop early.
+        """
+        if self._stop_limit is None or time.time() < self._stop_limit[0]:
+            return False
+        self._stop_reason = self._stop_limit[1]
+        return True
 
     def _save_progress_snapshot(
         self,

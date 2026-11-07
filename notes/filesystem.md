@@ -118,6 +118,10 @@ Useful public helpers:
 - `Program.to_fasta(...)` for FASTA-only output.
 - `proto_language.utils.io.write_results_folder(...)` for the folder writer used by program and optimizer exports.
 
+## Checkpoints
+
+`Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences, that stage's energies, all stage results and histories so far, seed, and a fingerprint of stage count, optimizer classes, segment labels/lengths, and seed); `run(checkpoint_dir=..., resume=True)` loads the highest-numbered file and reruns from the next stage.
+
 ## Persistent Storage
 
 Persistent storage — model weights, tool environments, micromamba, databases, and package caches — is handled in the tools layer of the larger proto framework. The `proto-tools` submodule owns the `PROTO_*` environment variables that control these locations, and language generators/constraints inherit them through the tool calls they make.

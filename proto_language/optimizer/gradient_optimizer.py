@@ -766,7 +766,8 @@ class GradientOptimizer(Optimizer):
                         best_proposals[k] = pre_update_proposals[k]
 
             # 6. At tracked steps: discretize, sync proposals→results, snapshot
-            if step % self.tracking_interval == 0 or step == self.config.num_steps:
+            stop = self._should_stop()
+            if step % self.tracking_interval == 0 or step == self.config.num_steps or stop:
                 self.generator.sample()
                 self._sync_proposals_to_results()
                 self._save_progress_snapshot(
@@ -786,6 +787,8 @@ class GradientOptimizer(Optimizer):
                 self._log_progress(step, temp, lr)
 
             self._clear_tool_cache()
+            if stop:
+                break
 
         if self.config.save_best:
             for k in range(self.num_results):

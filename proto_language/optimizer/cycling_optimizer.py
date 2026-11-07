@@ -430,7 +430,8 @@ class CyclingOptimizer(Optimizer):
                 self._proposal_outcomes = ["accepted"] * self.num_proposals
                 self._proposal_energy_scores = [0] * self.num_proposals
 
-            if step % self.tracking_interval == 0 or step == self.num_steps:
+            stop = self._should_stop()
+            if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_progress_snapshot(
                     time_step=step,
                     optimizer_metadata={
@@ -444,6 +445,8 @@ class CyclingOptimizer(Optimizer):
                     },
                 )
                 self._log_step_progress(step)
+            if stop:
+                break
 
     def _validate_optimizer(self) -> None:
         """Validate target segment membership, callable conditioning_fn, and filter-only constraints."""
