@@ -86,13 +86,14 @@ class TestGCContentConfigValidation:
 
 
 class TestGCContentGradient:
-    def test_gradient_matches_finite_difference(self):
+    @pytest.mark.parametrize("soft", [1.0, 0.5])
+    def test_gradient_matches_finite_difference(self, soft):
         config = GCContentConfig(min_gc=60, max_gc=80)
         logits = np.random.default_rng(0).normal(size=(6, 4))
 
         def loss(x):
             seq = Sequence("ACGTAC", "dna", logits=x)
-            return gc_content_gradient_backward([(seq,)], config=config, temperature=0.7)[0]
+            return gc_content_gradient_backward([(seq,)], config=config, temperature=0.7, soft=soft)[0]
 
         grad = loss(logits).gradient[0]
         eps = 1e-6
