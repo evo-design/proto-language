@@ -20,6 +20,7 @@ from proto_language.utils.docs_api import (
     get_generator_doc,
     get_optimizer_doc,
     resolve_key,
+    search_specs,
 )
 
 # ----------------------------------------------------------------------------
@@ -91,6 +92,14 @@ def test_get_optimizer_doc_shape() -> None:
     assert doc.docstring
     assert isinstance(doc.spec_metadata, OptimizerSpecMetadata)
     assert doc.spec_metadata.required_constraint_mode in {None, "discrete", "gradient"}
+
+
+def test_search_specs_ranks_by_query_and_matches_called_tools() -> None:
+    """A natural-language query puts the matching component first; a model name finds its constraints."""
+    assert search_specs("keep gc content in range", kind="constraint")[0][1].key == "gc-content"
+    assert search_specs("genetic algorithm")[0][1].key == "genetic-algorithm"
+    assert "structure-composite" in {spec.key for _, spec in search_specs("protenix", limit=50)}
+    assert search_specs("the of") == []
 
 
 # ----------------------------------------------------------------------------

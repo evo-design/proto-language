@@ -32,6 +32,7 @@ from proto_language.utils.docs_api import (
     get_core_type_doc,
     list_categories,
     list_specs,
+    search_specs,
 )
 
 
@@ -269,6 +270,30 @@ def _cmd_list(args: argparse.Namespace) -> int:
             elif cats:
                 print(f"# no matches for --category {args.category!r}; available: {', '.join(cats)}")
     return 0
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    """``proto-language search <query> [--kind K] [--limit N]``."""
+    hits = search_specs(args.query, kind=args.kind_filter, limit=args.limit)
+    if args.json:
+        print(
+            _dump_json(
+                [{"kind": _kind_of(spec), "score": score, **spec.model_dump(mode="json")} for score, spec in hits]
+            )
+        )
+        return 0
+    for score, spec in hits:
+        print(f"{score:3d}  {_kind_of(spec):10s} {_spec_summary(spec)}")
+    if not hits:
+        print("# nothing matched; browse with `proto-language list --category <name>` or rephrase")
+    return 0
+
+
+def _kind_of(spec: BaseSpec) -> ComponentKind:
+    """Registry kind of a spec."""
+    if isinstance(spec, ConstraintSpec):
+        return "constraint"
+    return "generator" if isinstance(spec, GeneratorSpec) else "optimizer"
 
 
 def _cmd_categories(args: argparse.Namespace) -> int:
@@ -522,6 +547,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_all = sub.add_parser("list", help="List components across all three registries.")
     _add_list_filters(p_all, kind=None)
     p_all.set_defaults(func=_cmd_list, kind="all")
+
+    p_search = sub.add_parser("search", help="Find components by keyword across all registries, best match first.")
+    p_search.add_argument("query", help='Natural-language query, e.g. "keep gc content in range".')
+    p_search.add_argument("--kind", dest="kind_filter", choices=["constraint", "generator", "optimizer"])
+    p_search.add_argument("--limit", type=int, default=10, help="Maximum results (default: 10).")
+    p_search.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
+    p_search.set_defaults(func=_cmd_search)
 
     p_types = sub.add_parser(
         "types",

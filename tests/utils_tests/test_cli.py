@@ -222,6 +222,17 @@ def test_categories_text(capsys: pytest.CaptureFixture[str]) -> None:
     assert out.strip(), "constraint registry should have at least one category"
 
 
+def test_search_json_and_text(capsys: pytest.CaptureFixture[str]) -> None:
+    """``search`` returns scored hits tagged by kind, and says what to do when nothing matches."""
+    code, out, _ = _run(capsys, "search", "genetic algorithm", "--json")
+    assert code == 0
+    top = json.loads(out)[0]
+    assert (top["kind"], top["key"], top["score"]) == ("optimizer", "genetic-algorithm", 100)
+    code, out, _ = _run(capsys, "search", "zzzz", "--kind", "generator")
+    assert code == 0
+    assert "nothing matched" in out
+
+
 # ----------------------------------------------------------------------------
 # types
 # ----------------------------------------------------------------------------

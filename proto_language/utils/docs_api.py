@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -409,6 +410,40 @@ def list_categories(kind: ComponentKind) -> list[str]:
         if cat:
             cats.add(str(cat))
     return sorted(cats)
+
+
+def search_specs(query: str, kind: ComponentKind | None = None, limit: int = 10) -> list[tuple[int, BaseSpec]]:
+    """Rank components by keyword relevance to ``query``, best first.
+
+    Uses the scoring of ``proto-tools search``, so both CLIs answer a natural-language query the
+    same way. A component also matches on the proto-tools keys it calls, so naming a model
+    ("protenix") finds the constraints built on it.
+
+    Args:
+        query (str): Natural-language query, e.g. ``"keep gc content in range"``.
+        kind (ComponentKind | None): Restrict to one registry; ``None`` searches all three.
+        limit (int): Maximum results to return.
+
+    Returns:
+        list[tuple[int, BaseSpec]]: ``(score out of 100, spec)`` pairs with a nonzero score.
+
+    Examples:
+        >>> search_specs("gc content", kind="constraint")[0][1].key  # 'gc-content'
+    """
+    from proto_tools.mcp.tools import _STOPWORDS, _SYNONYMS, _stem, _tokens, _tool_score
+
+    terms = [_stem(t) for t in re.split(r"[^a-z0-9]+", query.lower()) if t not in _STOPWORDS and len(t) > 1]
+    forms = [{t, _stem(_SYNONYMS.get(t, t))} for t in terms]
+    kinds: list[ComponentKind] = [kind] if kind else ["constraint", "generator", "optimizer"]
+    scored = []
+    for spec in (spec for k in kinds for spec in list_specs(k)) if forms else ():
+        summary = " ".join([spec.label, spec.description, *(getattr(spec, "tools_called", None) or [])])
+        category = str(getattr(spec, "category", "") or "")
+        score = _tool_score(forms, _tokens(spec.key), _tokens(category), _tokens(summary))
+        if score:
+            scored.append((score, spec))
+    scored.sort(key=lambda pair: (-pair[0], pair[1].key))
+    return scored[:limit]
 
 
 # =============================================================================
