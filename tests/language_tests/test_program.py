@@ -17,6 +17,8 @@ from proto_language.core import (
     GeneratorInputType,
     Program,
     Segment,
+    Sequence,
+    StagePromotionConfig,
 )
 from proto_language.generator import (
     ESM2Generator,
@@ -1349,3 +1351,38 @@ class TestProgramCompute:
         with pytest.raises(RuntimeError, match="boom"):
             program.run()
         mock_pool.__exit__.assert_called_once()
+
+
+class TestStagePromotion:
+    """Tests for optional candidate-pool pruning between stages."""
+
+    @staticmethod
+    def _staged_program(seqs, energies, promotion):
+        program = _create_simple_program(num_stages=2)
+        program.promotion = promotion
+        segment = program.constructs[0].segments[0]
+        segment.result_sequences = [Sequence(sequence=s, sequence_type="dna") for s in seqs]
+        program.optimizers[0].energy_scores = energies
+        return program, segment
+
+    def test_top_k_pruning_between_stages(self):
+        seqs = ["AAAAAAAAAA", "CCCCCCCCCC", "GGGGGGGGGG", "TTTTTTTTTT"]
+        promotion = StagePromotionConfig(fraction=0.5, min_candidates=1)
+        program, segment = self._staged_program(seqs, [3.0, 1.0, 2.0, 0.5], promotion)
+        program._promote_candidates(0)
+        assert [str(s) for s in segment.result_sequences] == ["TTTTTTTTTT", "CCCCCCCCCC"]
+
+    def test_hamming_diversity_drops_near_duplicate(self):
+        seqs = ["AAAAAAAAAA", "AAAAAAAAAC", "GGGGGGGGGG"]
+        promotion = StagePromotionConfig(max_candidates=2, min_hamming=0.2)
+        program, segment = self._staged_program(seqs, [0.0, 0.1, 0.2], promotion)
+        program._promote_candidates(0)
+        assert [str(s) for s in segment.result_sequences] == ["AAAAAAAAAA", "GGGGGGGGGG"]
+
+    def test_default_leaves_pool_untouched(self):
+        program = _create_simple_program(num_stages=2, seed=0)
+        assert program.promotion is None
+        program.run_stage(0)
+        before = list(program.constructs[0].segments[0].result_sequences)
+        program._promote_candidates(0)
+        assert program.constructs[0].segments[0].result_sequences == before

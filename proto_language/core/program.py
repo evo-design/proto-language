@@ -56,6 +56,7 @@ from proto_tools.utils.tool_pool import ToolPool
 
 from proto_language.core.generator import GeneratorInputType
 from proto_language.core.optimizer import Optimizer, derive_seeds
+from proto_language.utils.base import BaseConfig, ConfigField
 from proto_language.utils.io import (
     build_results,
     flatten_table,
@@ -64,6 +65,74 @@ from proto_language.utils.io import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class StagePromotionConfig(BaseConfig):
+    """Pruning applied to the candidate pool handed from one stage to the next.
+
+    Candidates are ranked by the finished stage's energy (lower is better). The kept
+    count is ``ceil(fraction * pool)``, capped by ``max_candidates`` and floored by
+    ``min_candidates``; ``min_hamming`` then greedily skips near-duplicates.
+
+    Attributes:
+        fraction (float): Fraction of the ranked pool to keep.
+        max_candidates (int | None): Upper bound on kept candidates (None = no cap).
+        min_candidates (int): Floor on kept candidates (bounded by pool size).
+        min_hamming (float): Minimum normalized Hamming distance between kept candidates.
+
+    Examples:
+        Keep the best quarter (at least 4, at most 32), skipping near-duplicates:
+        >>> StagePromotionConfig(fraction=0.25, min_candidates=4, max_candidates=32, min_hamming=0.05)
+    """
+
+    fraction: float = ConfigField(
+        default=1.0, title="Fraction", description="Fraction of ranked pool to keep.", gt=0, le=1
+    )
+    max_candidates: int | None = ConfigField(
+        default=None, title="Max Candidates", description="Upper bound on kept candidates (None = no cap).", ge=1
+    )
+    min_candidates: int = ConfigField(
+        default=1, title="Min Candidates", description="Floor on kept candidates (bounded by pool size).", ge=1
+    )
+    min_hamming: float = ConfigField(
+        default=0.0,
+        title="Min Hamming",
+        description="Min normalized Hamming distance between kept candidates.",
+        ge=0,
+        le=1,
+    )
+
+
+def _normalized_hamming(a: str, b: str) -> float:
+    """Mismatch fraction over the longer string; length differences count as mismatches."""
+    n = max(len(a), len(b))
+    return (sum(x != y for x, y in zip(a, b, strict=False)) + abs(len(a) - len(b))) / n if n else 0.0
+
+
+def _select_promoted(keys: list[str], energies: list[float], config: StagePromotionConfig) -> list[int]:
+    """Return pool indices to promote, in energy order.
+
+    Args:
+        keys (list[str]): Per-candidate sequence key used for Hamming comparisons.
+        energies (list[float]): Per-candidate stage energies (lower is better).
+        config (StagePromotionConfig): Promotion settings.
+
+    Returns:
+        list[int]: Kept indices, best first.
+    """
+    pool = len(keys)
+    target = math.ceil(config.fraction * pool)
+    if config.max_candidates is not None:
+        target = min(target, config.max_candidates)
+    target = min(max(target, config.min_candidates), pool)
+    order = sorted(range(pool), key=lambda i: energies[i] if math.isfinite(energies[i]) else math.inf)
+    kept: list[int] = []
+    for i in order:
+        if len(kept) == target:
+            break
+        if all(_normalized_hamming(keys[i], keys[j]) >= config.min_hamming for j in kept):
+            kept.append(i)
+    return kept
 
 
 class Program:
@@ -145,6 +214,7 @@ class Program:
         verbose: bool = False,
         compute: ToolPool | None = None,
         seed: int | None = None,
+        promotion: StagePromotionConfig | None = None,
     ) -> None:
         """Initialize a Program with a list of optimizers to run sequentially.
 
@@ -163,6 +233,8 @@ class Program:
             seed (int | None): Random seed for fully reproducible optimization. When set,
                 derives unique optimizer config seeds, overriding optimizer-level
                 seeds. Same seed + same input = same output.
+            promotion (StagePromotionConfig | None): Prune each stage's result pool
+                before handing it to the next stage. None (default) hands off the full pool.
 
         Raises:
             ValueError: If optimizers list is empty or if optimizers don't share
@@ -180,6 +252,7 @@ class Program:
 
         self.optimizers = optimizers
         self.num_results = num_results
+        self.promotion = promotion
 
         # Flow num_results to optimizers that don't have it set. Optimizers can optionally override
         for opt in self.optimizers:
@@ -505,6 +578,9 @@ class Program:
                 for opt in self.optimizers[stage_index + 1 :]:
                     opt._initial_state = None
 
+            if stage_index > 0:
+                self._promote_candidates(stage_index - 1)
+
             optimizer = self.optimizers[stage_index]
             stage_label = f"Stage {stage_index + 1}/{len(self.optimizers)}"
             logger.info(f"{stage_label}: {optimizer.__class__.__name__}")
@@ -592,6 +668,30 @@ class Program:
         start = time.perf_counter()
         yield
         logger.info(f"{label} complete in {time.perf_counter() - start:.1f}s")
+
+    def _promote_candidates(self, prev_stage: int) -> None:
+        """Prune every segment's result pool by the same promoted indices.
+
+        Args:
+            prev_stage (int): Index of the finished stage whose pool is handed off.
+
+        Raises:
+            ValueError: If the pool size does not match the stage's energy count.
+        """
+        if self.promotion is None:
+            return
+        energies = list(self.optimizers[prev_stage].energy_scores)
+        segments = [seg for construct in self.constructs for seg in construct.segments]
+        pools = [seg.result_sequences for seg in segments]
+        if any(len(pool) != len(energies) for pool in pools):
+            raise ValueError(
+                f"Stage {prev_stage} pool sizes {[len(p) for p in pools]} != {len(energies)} energy scores"
+            )
+        keys = ["".join(str(pool[i]) for pool in pools) for i in range(len(energies))]
+        kept = _select_promoted(keys, energies, self.promotion)
+        logger.info(f"Promoting {len(kept)}/{len(energies)} candidates from stage {prev_stage + 1}")
+        for seg in segments:
+            seg.result_sequences = [seg.result_sequences[i] for i in kept]
 
     def get_stage_results(self, stage_index: int) -> dict[str, Any]:
         """Get results from a specific optimization stage."""
