@@ -1,13 +1,15 @@
 """tests/language_tests/constraint_tests/test_sequence_composition/test_gc_content_constraint.py."""
 
+import numpy as np
 import pytest
 from pydantic import ValidationError
 
 from proto_language.constraint import gc_content_constraint
 from proto_language.constraint.sequence_composition.gc_content_constraint import (
     GCContentConfig,
+    gc_content_gradient_backward,
 )
-from proto_language.core import Constraint, Segment
+from proto_language.core import Constraint, Segment, Sequence
 
 
 # Tests for gc_content_constraint
@@ -81,3 +83,30 @@ class TestGCContentConfigValidation:
         config = GCContentConfig(min_gc=50, max_gc=50)
         assert config.min_gc == 50
         assert config.max_gc == 50
+
+
+class TestGCContentGradient:
+    def test_gradient_matches_finite_difference(self):
+        config = GCContentConfig(min_gc=60, max_gc=80)
+        logits = np.random.default_rng(0).normal(size=(6, 4))
+
+        def loss(x):
+            seq = Sequence("ACGTAC", "dna", logits=x)
+            return gc_content_gradient_backward([(seq,)], config=config, temperature=0.7)[0]
+
+        grad = loss(logits).gradient[0]
+        eps = 1e-6
+        fd = np.zeros_like(logits)
+        for idx in np.ndindex(logits.shape):
+            bump = np.zeros_like(logits)
+            bump[idx] = eps
+            fd[idx] = (loss(logits + bump).loss - loss(logits - bump).loss) / (2 * eps)
+        assert np.abs(grad).max() > 0
+        np.testing.assert_allclose(grad, fd, atol=1e-6)
+
+    def test_one_hot_loss_matches_forward(self):
+        config = GCContentConfig(min_gc=40, max_gc=60)
+        seq = Sequence("GCATTATTAT", "dna")
+        seq.logits = 1e3 * np.eye(4)[["ACGT".index(nt) for nt in seq.sequence]]
+        (out,) = gc_content_gradient_backward([(seq,)], config=config)
+        assert out.loss == pytest.approx(gc_content_constraint([(seq,)], config=config)[0].score)
