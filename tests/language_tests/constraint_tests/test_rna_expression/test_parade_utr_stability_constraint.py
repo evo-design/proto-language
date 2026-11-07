@@ -3,11 +3,18 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import pytest
+from proto_tools import ParadeStabilityGradientOutput
 
-from proto_language import ParadeUTRStabilityConfig, parade_utr_stability_constraint
+from proto_language import (
+    ParadeUTRStabilityConfig,
+    parade_utr_stability_constraint,
+    parade_utr_stability_gradient_backward,
+)
 from proto_language.constraint.constraint_registry import ConstraintRegistry
 from proto_language.core import Constraint, Segment, Sequence
+from proto_language.utils import sigmoid_score
 
 _MODULE = "proto_language.constraint.rna_expression.parade_utr_stability_constraint"
 
@@ -103,12 +110,34 @@ class TestForward:
         assert data["log_ratio"] == 1.25
 
 
+class TestBackward:
+    def test_gradient_shape_and_loss_match_forward(self) -> None:
+        grad_LxC = [[0.1, 0.2, 0.3, 0.4]] * 5
+        seq = Sequence("ACGTA", "dna")
+        seq.logits = np.ones((5, 4)) / 4.0
+        payload = {"log_ratios": [1.0], "lengths": [5], "gradients": [grad_LxC]}
+        with patch(f"{_MODULE}.run_parade_stability_gradient") as mock_run:
+            mock_run.return_value = ParadeStabilityGradientOutput.from_batch(
+                payload, matrices=[seq.logits.tolist()], temperature=0.7
+            )
+            (result,) = parade_utr_stability_gradient_backward(
+                [(seq,)], config=ParadeUTRStabilityConfig(direction="max", temperature=0.7, device="cpu")
+            )
+        tool_input, tool_config = mock_run.call_args[0]
+        assert tool_input.temperature == 0.7 and tool_config.compute_gradient is True
+        # forward 'max' loss is 1 - sigmoid(log_ratio); gradient scales by -p (1 - p)
+        p = sigmoid_score(1.0, 0.0, slope=1.0)
+        assert len(result.gradient) == 1 and result.gradient[0].shape == (5, 4)
+        np.testing.assert_allclose(result.gradient[0], -p * (1.0 - p) * np.asarray(grad_LxC))
+        assert result.loss == pytest.approx(1.0 - p)
+        assert result.metrics["log_ratio"] == 1.0
+
+
 class TestRegistry:
-    def test_registers_forward_only(self) -> None:
+    def test_registers_backward(self) -> None:
         spec = ConstraintRegistry.get("parade-utr-stability")
-        assert spec.mode == "discrete"  # forward-only; parade-gradient is activity-only
         assert spec.function is parade_utr_stability_constraint
-        assert spec.backward is None
+        assert spec.backward is parade_utr_stability_gradient_backward
 
     @pytest.mark.parametrize("field", ["sigmoid_center", "sigmoid_scale"])
     def test_rejects_nonfinite_config(self, field: str) -> None:
