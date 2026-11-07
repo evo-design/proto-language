@@ -193,6 +193,9 @@ class TestProteinMPNNGeneratorValidation:
         assert calls[0][2].model_choice == "v_48_010"
         if homooligomer:
             assert calls[0][1].inputs[0].protomer_chain_ids == ["A", "B"]
+            mismatched = InverseFoldingStructureInput(structure=two_chain_pdb, fixed_positions={"A": [1], "B": [2]})
+            with pytest.raises(ValueError, match="identical fixed_positions"):
+                module._to_homooligomer_input(mismatched)
 
     @pytest.mark.parametrize("sequence_type", ["dna", "rna"])
     def test_rejects_non_protein_segment(self, temp_pdb_file, sequence_type):

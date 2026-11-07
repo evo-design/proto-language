@@ -64,8 +64,8 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
             These fields do not tie chains to a shared sequence unless ``homooligomer`` is set.
         homooligomer (bool): Sample with ProteinMPNN's homooligomer tool, tying corresponding
             positions across the redesigned chains (at least two, equal length) so every protomer
-            gets one shared sequence. Fixed positions are merged across chains and applied to every
-            protomer. Default: ``False``.
+            gets one shared sequence. Fixed positions must be identical across those chains.
+            Default: ``False``.
         output_chain_id (str | None): For multi-chain sampling, write only this
             chain's generated sequence to the assigned segment. If unset, preserve
             ProteinMPNN's full output sequence.
@@ -219,11 +219,15 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
 
 def _to_homooligomer_input(struct_input: InverseFoldingStructureInput) -> ProteinMPNNHomooligomerStructureInput:
     """Convert a per-chain structure input to a per-protomer homooligomer input."""
-    fixed = struct_input.fixed_positions
-    protomer_fixed = sorted({p for ps in fixed.chains.values() for p in ps}) if fixed is not None else None
+    chains = struct_input.chain_ids_to_redesign
+    fixed = struct_input.fixed_positions.chains if struct_input.fixed_positions is not None else {}
+    per_chain = {tuple(sorted(fixed.get(c, []))) for c in chains}
+    if len(per_chain) > 1:
+        raise ValueError(f"homooligomer requires identical fixed_positions across chains {chains}; got {fixed}")
+    protomer_fixed = list(per_chain.pop()) or None
     return ProteinMPNNHomooligomerStructureInput(
         structure=struct_input.structure,
-        protomer_chains=struct_input.chain_ids_to_redesign,
+        protomer_chains=chains,
         protomer_fixed_positions=protomer_fixed,
     )
 
