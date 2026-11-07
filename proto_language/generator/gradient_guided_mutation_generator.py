@@ -115,7 +115,9 @@ class GradientGuidedMutationGenerator(Generator):
         if self._providers is None:
             usable = [c for c in self._constraints if constraint_supports_compiled_gradient(c, self.segment)[0]]
             if not usable:
-                raise RuntimeError(f"{type(self).__name__} found no differentiable constraint for segment '{self.segment.label}'.")  # fmt: skip
+                raise RuntimeError(
+                    f"{type(self).__name__} found no differentiable constraint for segment '{self.segment.label}'."
+                )
             self._providers = compile_gradient_providers(usable, self.segment)
         outputs = [
             p.compute(temperature=1.0, soft=1.0, hard=1.0, step=0, effective_weight=lambda c, _s: c.weight)
