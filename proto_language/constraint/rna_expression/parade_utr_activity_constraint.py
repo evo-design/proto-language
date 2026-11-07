@@ -122,6 +122,45 @@ class ParadeUTRActivityConfig(BaseConfig):
         return self
 
 
+def batch_parade_logits(
+    input_sequences: list[tuple[Sequence, ...]], batch_size: int
+) -> list[list[tuple[int, list[list[float]]]]]:
+    """Validate PARADE relaxed logits and chunk them into same-length batches.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One single-segment tuple per proposal;
+            each segment carries ``L x 4`` logits in A,C,G,T/U order.
+        batch_size (int): Maximum proposals per batch.
+
+    Returns:
+        list[list[tuple[int, list[list[float]]]]]: Batches of ``(proposal_idx, logits)``; every
+            batch shares one sequence length.
+
+    Raises:
+        ValueError: If a segment's logits are not canonical ``(L, 4)`` A,C,G,T/U logits.
+    """
+    grouped_logits: dict[int, list[tuple[int, list[list[float]]]]] = {}
+    for proposal_idx, (seq,) in enumerate(input_sequences):
+        logits = seq.logits
+        assert logits is not None  # noqa: S101 -- the requires_logits input slot guarantees it
+        logits_array = np.asarray(logits, dtype=float)
+        expected_vocab = ["A", "C", "G", "T" if seq.sequence_type == "dna" else "U"]
+        actual_vocab = seq.ordered_vocab()
+        if actual_vocab != expected_vocab or logits_array.ndim != 2 or logits_array.shape != (len(seq.sequence), 4):
+            raise ValueError(
+                "PARADE requires canonical DNA/RNA logits with shape (L, 4), "
+                "where L matches the sequence length, in A,C,G,T/U order; "
+                f"got shape {logits_array.shape} with vocabulary {actual_vocab}."
+            )
+        grouped_logits.setdefault(logits_array.shape[0], []).append((proposal_idx, logits_array.tolist()))
+
+    return [
+        same_length_logits[start : start + batch_size]
+        for same_length_logits in grouped_logits.values()
+        for start in range(0, len(same_length_logits), batch_size)
+    ]
+
+
 def compose_parade_objective(
     result: ParadeGradientResult,
     objectives: list[tuple[str, Literal["max", "min"], float]],
@@ -235,70 +274,53 @@ def parade_utr_activity_gradient_backward(
             "PARADE gradient temperature must be finite and at least the smallest positive normal float32 value "
             f"({_MIN_FLOAT32_NORMAL}); got {effective_temperature!r}."
         )
-    grouped_logits: dict[int, list[tuple[int, list[list[float]]]]] = {}
-    for proposal_idx, (seq,) in enumerate(input_sequences):
-        logits = seq.logits
-        assert logits is not None  # noqa: S101 -- the requires_logits input slot guarantees it
-        logits_array = np.asarray(logits, dtype=float)
-        expected_vocab = ["A", "C", "G", "T" if seq.sequence_type == "dna" else "U"]
-        actual_vocab = seq.ordered_vocab()
-        if actual_vocab != expected_vocab or logits_array.ndim != 2 or logits_array.shape != (len(seq.sequence), 4):
-            raise ValueError(
-                "PARADE requires canonical DNA/RNA logits with shape (L, 4), "
-                "where L matches the sequence length, in A,C,G,T/U order; "
-                f"got shape {logits_array.shape} with vocabulary {actual_vocab}."
-            )
-        grouped_logits.setdefault(logits_array.shape[0], []).append((proposal_idx, logits_array.tolist()))
-
     results: list[GradientConstraintOutput | None] = [None] * len(input_sequences)
-    for same_length_logits in grouped_logits.values():
-        for start in range(0, len(same_length_logits), config.batch_size):
-            batch = same_length_logits[start : start + config.batch_size]
-            output = run_parade_gradient(
-                ParadeGradientInput(
-                    inputs=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
-                ),
-                ParadeGradientConfig(
-                    construct_type=config.construct_type,
-                    gradient_terms=[ParadeActivityTerm(cell_type=config.cell_type)],
-                    compute_gradient=True,
-                    device=config.device,
-                    soft=soft,
-                    hard=hard,
-                ),
+    for batch in batch_parade_logits(input_sequences, config.batch_size):
+        output = run_parade_gradient(
+            ParadeGradientInput(
+                inputs=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
+            ),
+            ParadeGradientConfig(
+                construct_type=config.construct_type,
+                gradient_terms=[ParadeActivityTerm(cell_type=config.cell_type)],
+                compute_gradient=True,
+                device=config.device,
+                soft=soft,
+                hard=hard,
+            ),
+        )
+        if len(output.results) != len(batch):
+            raise ValueError(
+                "PARADE gradient output cardinality mismatch: "
+                f"expected {len(batch)}, got {len(output.results)} results."
             )
-            if len(output.results) != len(batch):
+        for (proposal_idx, proposal_logits), result in zip(batch, output.results, strict=True):
+            sample_loss, gradient_array, sample_metrics = compose_parade_objective(
+                result,
+                [(config.cell_type, config.direction, 1.0)],
+                sigmoid_center=config.sigmoid_center,
+                sigmoid_scale=config.sigmoid_scale,
+                label="activity",
+                proposal_idx=proposal_idx,
+            )
+            expected_gradient_shape = (len(proposal_logits), 4)
+            if gradient_array.shape != expected_gradient_shape:
                 raise ValueError(
-                    "PARADE gradient output cardinality mismatch: "
-                    f"expected {len(batch)}, got {len(output.results)} results."
+                    "PARADE returned an activity gradient with shape "
+                    f"{gradient_array.shape} for proposal {proposal_idx}; expected {expected_gradient_shape}."
                 )
-            for (proposal_idx, proposal_logits), result in zip(batch, output.results, strict=True):
-                sample_loss, gradient_array, sample_metrics = compose_parade_objective(
-                    result,
-                    [(config.cell_type, config.direction, 1.0)],
-                    sigmoid_center=config.sigmoid_center,
-                    sigmoid_scale=config.sigmoid_scale,
-                    label="activity",
-                    proposal_idx=proposal_idx,
-                )
-                expected_gradient_shape = (len(proposal_logits), 4)
-                if gradient_array.shape != expected_gradient_shape:
-                    raise ValueError(
-                        "PARADE returned an activity gradient with shape "
-                        f"{gradient_array.shape} for proposal {proposal_idx}; expected {expected_gradient_shape}."
-                    )
-                activity = float(sample_metrics[config.cell_type])
-                results[proposal_idx] = GradientConstraintOutput(
-                    gradient=(gradient_array,),
-                    loss=sample_loss,
-                    metrics={
-                        **sample_metrics,
-                        "cell_type": config.cell_type,
-                        "direction": config.direction,
-                        "activity": activity,
-                        "parade_loss": sample_loss,
-                    },
-                )
+            activity = float(sample_metrics[config.cell_type])
+            results[proposal_idx] = GradientConstraintOutput(
+                gradient=(gradient_array,),
+                loss=sample_loss,
+                metrics={
+                    **sample_metrics,
+                    "cell_type": config.cell_type,
+                    "direction": config.direction,
+                    "activity": activity,
+                    "parade_loss": sample_loss,
+                },
+            )
 
     assert all(result is not None for result in results)  # noqa: S101 -- every prepared proposal is assigned above
     return [result for result in results if result is not None]

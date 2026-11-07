@@ -35,6 +35,7 @@ from proto_tools import (
 from proto_tools.utils import SigmoidGoal, compose_terms
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.rna_expression.parade_utr_activity_constraint import batch_parade_logits
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY, sigmoid_score
@@ -129,54 +130,40 @@ def parade_utr_stability_gradient_backward(
         return []
 
     effective_temperature = config.temperature if temperature is None else temperature
-    grouped_logits: dict[int, list[tuple[int, list[list[float]]]]] = {}
-    for proposal_idx, (seq,) in enumerate(input_sequences):
-        assert seq.logits is not None  # noqa: S101 -- the requires_logits input slot guarantees it
-        logits_array = np.asarray(seq.logits, dtype=float)
-        expected_vocab = ["A", "C", "G", "T" if seq.sequence_type == "dna" else "U"]
-        if seq.ordered_vocab() != expected_vocab or logits_array.shape != (len(seq.sequence), 4):
-            raise ValueError(
-                "PARADE requires canonical DNA/RNA logits with shape (L, 4) in A,C,G,T/U order; "
-                f"got shape {logits_array.shape} with vocabulary {seq.ordered_vocab()}."
-            )
-        grouped_logits.setdefault(logits_array.shape[0], []).append((proposal_idx, logits_array.tolist()))
-
     goal = SigmoidGoal(
         direction="maximize" if config.direction == "max" else "minimize",
         center=config.sigmoid_center,
         scale=config.sigmoid_scale,
     )
     results: list[GradientConstraintOutput | None] = [None] * len(input_sequences)
-    for same_length_logits in grouped_logits.values():
-        for start in range(0, len(same_length_logits), config.batch_size):
-            batch = same_length_logits[start : start + config.batch_size]
-            output = run_parade_stability_gradient(
-                ParadeStabilityGradientInput(
-                    inputs=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
-                ),
-                ParadeStabilityGradientConfig(compute_gradient=True, device=config.device, soft=soft, hard=hard),
+    for batch in batch_parade_logits(input_sequences, config.batch_size):
+        output = run_parade_stability_gradient(
+            ParadeStabilityGradientInput(
+                inputs=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
+            ),
+            ParadeStabilityGradientConfig(compute_gradient=True, device=config.device, soft=soft, hard=hard),
+        )
+        if len(output.results) != len(batch):
+            raise ValueError(
+                f"PARADE stability gradient returned {len(output.results)} results for {len(batch)} inputs."
             )
-            if len(output.results) != len(batch):
+        for (proposal_idx, proposal_logits), result in zip(batch, output.results, strict=True):
+            (term,) = result.terms
+            log_ratio = term.term_value
+            if not math.isfinite(log_ratio) or not np.isfinite(np.asarray(term.gradient, dtype=float)).all():
+                raise ValueError(f"PARADE returned a non-finite stability gradient for proposal {proposal_idx}.")
+            objective = compose_terms([term], goals=[goal])
+            gradient_array = np.asarray(objective.gradient, dtype=np.float64)
+            if gradient_array.shape != (len(proposal_logits), 4):
                 raise ValueError(
-                    f"PARADE stability gradient returned {len(output.results)} results for {len(batch)} inputs."
+                    f"PARADE returned a stability gradient with shape {gradient_array.shape} "
+                    f"for proposal {proposal_idx}; expected {(len(proposal_logits), 4)}."
                 )
-            for (proposal_idx, proposal_logits), result in zip(batch, output.results, strict=True):
-                (term,) = result.terms
-                log_ratio = term.term_value
-                if not math.isfinite(log_ratio) or not np.isfinite(np.asarray(term.gradient, dtype=float)).all():
-                    raise ValueError(f"PARADE returned a non-finite stability gradient for proposal {proposal_idx}.")
-                objective = compose_terms([term], goals=[goal])
-                gradient_array = np.asarray(objective.gradient, dtype=np.float64)
-                if gradient_array.shape != (len(proposal_logits), 4):
-                    raise ValueError(
-                        f"PARADE returned a stability gradient with shape {gradient_array.shape} "
-                        f"for proposal {proposal_idx}; expected {(len(proposal_logits), 4)}."
-                    )
-                results[proposal_idx] = GradientConstraintOutput(
-                    gradient=(gradient_array,),
-                    loss=objective.objective_loss,
-                    metrics={"direction": config.direction, "log_ratio": log_ratio, "loss": objective.objective_loss},
-                )
+            results[proposal_idx] = GradientConstraintOutput(
+                gradient=(gradient_array,),
+                loss=objective.objective_loss,
+                metrics={"direction": config.direction, "log_ratio": log_ratio, "loss": objective.objective_loss},
+            )
 
     assert all(result is not None for result in results)  # noqa: S101 -- every prepared proposal is assigned above
     return [result for result in results if result is not None]
