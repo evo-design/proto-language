@@ -253,18 +253,11 @@ def structure_filter(
         plddt = structure.metrics.get("avg_plddt")
         cache_entry["plddt"] = plddt
 
-        # Find PDB path
-        output_dir = Path(f"{proposal_dir}_af3_results")
-        pdb_file = output_dir / f"{af3_name}_0_af3.pdb"
-        if not pdb_file.exists():
-            # Try to find any PDB in the output directory
-            pdb_files = list(output_dir.glob("*.pdb")) if output_dir.exists() else []
-            if pdb_files:
-                pdb_file = pdb_files[0]
-            else:
-                logger.error("  structure_filter: PDB not found for proposal")
-                continue
-
+        # Keep the returned structure as a PDB at a known path; AF3's own output folder layout
+        # (e.g. a numbered suffix when the folder exists) is not part of its interface.
+        pdb_file = Path(f"{proposal_dir}.pdb")
+        pdb_file.parent.mkdir(parents=True, exist_ok=True)
+        pdb_file.write_text(structure.structure_pdb)
         cache_entry["pdb_path"] = str(pdb_file)
 
         # Structure metrics
@@ -275,7 +268,7 @@ def structure_filter(
         )
 
         metrics_result = run_structure_metrics(
-            StructureMetricsInput(pdb_paths=[str(pdb_file)]),
+            StructureMetricsInput(structures=[structure]),
             StructureMetricsConfig(),
         )
 

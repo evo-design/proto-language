@@ -280,6 +280,13 @@ class MCMCOptimizer(Optimizer):
         # run on empty design segments paired with a fixed target.
         if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
             self.score_energy()
+            # Proposals start as copies of the results (same hand-off cycling), so carry their
+            # scores over; a trajectory that rejects every proposal still reports its start.
+            for segment in self.segments:
+                for result, proposal in zip(
+                    segment.result_sequences, segment.proposal_sequences[: self.num_results], strict=True
+                ):
+                    result._constraints_metadata = copy.deepcopy(proposal._constraints_metadata)
         else:
             self.energy_scores = [float("inf")] * self.num_proposals
 
