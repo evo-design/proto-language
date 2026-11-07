@@ -4,9 +4,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from proto_tools.tools.sequence_scoring.borzoi import BORZOI_CONTEXT, BORZOI_OUTPUT_FLANK
+from proto_tools.tools.sequence_scoring.borzoi import BORZOI_CONTEXT, BORZOI_OUTPUT_FLANK, BorzoiTermGradient
+from proto_tools.utils import GradientMetadata
 
-from proto_language import borzoi_track_activity_constraint
+from proto_language import borzoi_track_activity_constraint, borzoi_track_activity_gradient_backward
 from proto_language.constraint import BorzoiTrackActivityConfig, BorzoiTrackInterval
 from proto_language.core import Sequence
 
@@ -94,3 +95,46 @@ def test_borzoi_track_activity_rejects_out_of_range_interval(monkeypatch):
             [(Sequence("AA", "dna"), Sequence("CG", "dna"), Sequence("TT", "dna"))],
             config,
         )
+
+
+@pytest.mark.parametrize("direction", ["maximize", "minimize"])
+def test_borzoi_track_activity_backward_matches_forward(monkeypatch, direction):
+    config = BorzoiTrackActivityConfig(borzoi_output_tracks=[2, 4], direction=direction, activity_threshold=10.0)
+    activities = {2: 3.0, 4: 5.0}
+
+    def fake_run_borzoi_ensemble(tool_input, tool_config):
+        preds = np.stack([np.full(BORZOI_CONTEXT, activities[t], dtype=np.float32) for t in tool_config.output_tracks])
+        return SimpleNamespace(
+            results=[SimpleNamespace(predictions=preds[None], output_resolution=32, output_start=BORZOI_OUTPUT_FLANK)]
+        )
+
+    def fake_run_borzoi_gradient(tool_input, tool_config):
+        (item,) = tool_input.inputs
+        basis = GradientMetadata.from_input(
+            item.logits.root, vocab=list("ACGT"), temperature=1.0, positions=item.positions
+        )
+        terms = [
+            BorzoiTermGradient(
+                term=term,
+                term_value=activities[term.track],
+                gradient=np.ones((len(item.positions), 4)).tolist(),
+                metadata=basis,
+            )
+            for term in tool_config.gradient_terms
+        ]
+        return SimpleNamespace(results=[SimpleNamespace(terms=terms)])
+
+    globals_ = borzoi_track_activity_constraint.__globals__
+    monkeypatch.setitem(globals_, "run_borzoi_ensemble", fake_run_borzoi_ensemble)
+    monkeypatch.setitem(globals_, "run_borzoi_gradient", fake_run_borzoi_gradient)
+
+    target = Sequence("ACGTA", "dna")
+    target.logits = np.eye(4)[[0, 1, 2, 3, 0]]
+    candidate = (Sequence("AA", "dna"), target, Sequence("TT", "dna"))
+    (forward,) = borzoi_track_activity_constraint([candidate], config)
+    (backward,) = borzoi_track_activity_gradient_backward([candidate], config=config)
+
+    assert backward.loss == pytest.approx(forward.score)
+    assert backward.gradient[1].shape == (5, 4)
+    sign = -1.0 if direction == "maximize" else 1.0
+    assert np.all(np.sign(backward.gradient[1]) == sign)
