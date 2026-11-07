@@ -64,7 +64,8 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
         target_chains (list[str]): Target chain IDs in the template PDB.
         binder_chain (str | None): Binder template chain to redesign; None designs the binder de novo.
         target_hotspot (str | None): Comma-separated target hotspot residue IDs.
-        design_positions (list[int] | None): Binder positions used by focused losses.
+        design_positions (list[int] | None): Zero-based binder positions being designed; restricts
+            ``iplddt``, ``ipae`` and ``i_con`` to them and ``dgram_cce`` to the rest.
         omit_aas (list[AminoAcid] | None): Amino acids omitted during AF2 optimization.
         num_recycles (int): Number of AF2 recycle iterations.
         recycle_mode (Literal["last", "sample", "average", "first"]): Recycle output mode.
@@ -73,15 +74,19 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
         intra_contact_cutoff (float): Intra-chain contact cutoff in Angstroms.
         inter_contact_num (int): Inter-chain contacts per residue.
         inter_contact_cutoff (float): Inter-chain contact cutoff in Angstroms.
-        framework_contact_offset (float): Germinal framework contact penalty offset.
-        bias_redesign (float | None): Bias strength toward template residues.
+        framework_contact_offset (float | None): Offset of the framework contact penalty
+            ``i_con**2 / max(fw_i_con - offset, 1e-8)``, which replaces ``i_con`` when set.
+        bias_redesign (float | None): Logit bias toward the template residue outside
+            ``design_positions``.
+        pae_pair_with_all (bool): Pair the binder with every residue in ``pae``, not only itself.
+        penalize_design_secondary_structure (bool): Make ``helix`` and ``beta_strand`` penalize
+            those structures within ``design_positions`` (the whole binder when unset).
         sample_models (bool): Whether to sample AF2 model parameters.
         use_multimer (bool): Whether to use multimer model parameters.
         rm_target_seq (bool): Whether to mask the target template sequence.
         rm_target_sc (bool): Whether to mask target template side chains.
         rm_template_ic (bool): Whether to mask inter-chain template contacts.
         include_pae_matrix (bool): Whether to return the full PAE matrix.
-        backend (Literal["base", "germinal"]): AF2 backend implementation.
         device (str): Device for AF2 execution.
         seed (int | None): Base seed for deterministic AF2 evaluations.
     """
@@ -120,7 +125,7 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
     design_positions: list[int] | None = ConfigField(
         default=None,
         title="Design Positions",
-        description="Zero-based binder positions Germinal designs (e.g. CDRs); its focused losses and bias use them.",
+        description="Zero-based binder positions being designed; restricts interface and template losses.",
     )
     omit_aas: list[AminoAcid] | None = ConfigField(
         default=None,
@@ -170,10 +175,10 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
         description="Inter-chain contact distance cutoff in Ångströms.",
         gt=0.0,
     )
-    framework_contact_offset: float = ConfigField(
-        default=1.0,
+    framework_contact_offset: float | None = ConfigField(
+        default=None,
         title="Framework Offset",
-        description="Germinal framework contact penalty offset.",
+        description="Offset of the framework contact penalty that replaces i_con; None keeps i_con.",
         gt=0.0,
     )
     bias_redesign: float | None = ConfigField(
@@ -181,6 +186,16 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
         title="Bias Redesign",
         description="Logit bias toward the template binder residue at positions outside design_positions.",
         gt=0.0,
+    )
+    pae_pair_with_all: bool = ConfigField(
+        default=False,
+        title="PAE With All",
+        description="Pair the binder with every residue in pae, not only itself.",
+    )
+    penalize_design_secondary_structure: bool = ConfigField(
+        default=False,
+        title="Penalize Design SS",
+        description="Make helix and beta_strand penalize those structures within design_positions.",
     )
     sample_models: bool = ConfigField(
         default=False,
@@ -211,11 +226,6 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
         default=False,
         title="Include PAE",
         description="Whether to return the full PAE matrix.",
-    )
-    backend: Literal["base", "germinal"] = ConfigField(
-        default="base",
-        title="Backend",
-        description="'germinal' uses Germinal's iplddt, i_con, helix and beta_strand; 'base' uses ColabDesign's.",
     )
     device: str = ConfigField(
         default="cuda",
@@ -274,27 +284,15 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
                 "target_chains must map to target_input_indices one-to-one, or all target chains "
                 "may share a single target input slot (de-novo concatenated target)."
             )
-        if self.backend == "germinal":
-            return self
-        offenders = [
-            name
-            for name, value in (
-                ("bias_redesign", self.bias_redesign),
-                ("design_positions", self.design_positions),
-            )
-            if value is not None
-        ]
-        if self.framework_contact_offset != 1.0:
-            offenders.append("framework_contact_offset")
-        if offenders:
-            raise ValueError(f"{offenders} require backend='germinal'; got {self.backend!r}.")
+        if self.bias_redesign is not None and self.binder_chain is None:
+            raise ValueError("bias_redesign biases toward a template binder; set binder_chain.")
         return self
 
     @classmethod
     def germinal_vhh_preset(
         cls, target_pdb: str, binder_chain: str = "H", target_chains: list[str] | str = "A"
     ) -> "AlphaFold2BinderStructureConfig":
-        """Create the Germinal VHH AF2 binder config.
+        """Create the AF2 binder config for Germinal's VHH redesign.
 
         Args:
             target_pdb (str): Target+binder template PDB content or path.
@@ -312,8 +310,9 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
             inter_contact_num=10,
             inter_contact_cutoff=20.0,
             framework_contact_offset=1.0,
+            pae_pair_with_all=True,
+            penalize_design_secondary_structure=True,
             sample_models=True,
-            backend="germinal",
         )
 
 

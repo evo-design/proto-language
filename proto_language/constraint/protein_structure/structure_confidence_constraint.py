@@ -520,10 +520,7 @@ def structure_pae_constraint(
     key="structure-iplddt",
     label="Structure Interface pLDDT",
     config=StructureBasedConstraintConfig,
-    description=(
-        "Evaluate AF2 binder pLDDT over design_positions (Germinal's interface pLDDT; requires "
-        "backend='germinal' with binder_chain)."
-    ),
+    description="Evaluate AF2 binder pLDDT over design_positions (requires design_positions).",
     uses_gpu=True,
     tools_called=["alphafold2-binder-redesign-gradient"],
     category="protein_structure",

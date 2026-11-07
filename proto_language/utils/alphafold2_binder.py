@@ -127,14 +127,14 @@ class AF2BinderEvaluation(BaseModel):
 #: Loss keys ColabDesign reports as ``1 - confidence``; the tool reports the confidence itself.
 _CONFIDENCE_LOSS_KEYS: frozenset[str] = frozenset({"plddt", "iplddt", "iptm"})
 
-#: Floor on Germinal's framework-penalty denominator, as in Germinal.
+#: Floor on the framework-penalty denominator.
 _FRAMEWORK_PENALTY_FLOOR: float = 1e-8
 
 
-def _germinal_design_positions(config: AlphaFold2BinderStructureConfig, binder_len: int) -> list[int]:
-    """Return Germinal's designed (CDR) positions, 1-indexed; the whole binder when unset."""
+def _design_positions(config: AlphaFold2BinderStructureConfig, binder_len: int) -> list[int] | None:
+    """Return ``design_positions`` 1-indexed, or ``None`` when unset."""
     if config.design_positions is None:
-        return list(range(1, binder_len + 1))
+        return None
     out_of_range = [p for p in config.design_positions if not 0 <= p < binder_len]
     if out_of_range:
         raise ValueError(f"AF2 binder design_positions {out_of_range} fall outside the {binder_len}-residue binder.")
@@ -144,51 +144,35 @@ def _germinal_design_positions(config: AlphaFold2BinderStructureConfig, binder_l
 def _af2_binder_terms(loss_key: str, config: AlphaFold2BinderStructureConfig, binder_len: int) -> list[AlphaFold2Term]:
     """Return the AF2 gradient-tool terms that compute one ColabDesign loss key.
 
-    Most keys need one term. Under ``backend="germinal"`` the keys take Germinal's definitions:
-    ``iplddt`` and ``ipae`` are restricted to the designed positions, ``pae`` also pairs the
-    binder with the target, ``dgram_cce`` covers the framework, ``helix`` and ``beta_strand``
-    penalize those structures in the designed positions (strands over their neighbours), and
-    ``i_con`` is the framework penalty, which needs the designed positions' ``i_con`` and the
-    framework's ``fw_i_con``.
+    ``design_positions`` restricts ``iplddt``, ``ipae`` and ``i_con`` to the designed residues and
+    ``dgram_cce`` to the rest. ``framework_contact_offset`` replaces ``i_con`` with the framework
+    contact penalty, which also needs ``fw_i_con``. ``pae_pair_with_all`` and
+    ``penalize_design_secondary_structure`` select the ``pae`` and ``helix``/``beta_strand``
+    variants; strands are scored over the neighbours of the designed positions.
     """
-    redesign = config.binder_chain is not None
-    if loss_key == "dgram_cce" and not redesign:
+    if loss_key == "dgram_cce" and config.binder_chain is None:
         raise ValueError(
             "AF2 binder loss key 'dgram_cce' measures agreement with a binder template; set binder_chain "
             "to the template chain being redesigned."
         )
-    if config.backend == "germinal":
-        positions = _germinal_design_positions(config, binder_len)
-        designed = set(positions)
-        framework = [q for q in range(1, binder_len + 1) if q not in designed] or None
-        if loss_key == "iplddt":
-            return [AlphaFold2PlddtTerm(positions=positions)]
+    designed = _design_positions(config, binder_len)
+    framework = None if designed is None else [q for q in range(1, binder_len + 1) if q not in designed] or None
+    if loss_key == "iplddt":
+        if designed is None:
+            raise ValueError("AF2 binder loss key 'iplddt' is pLDDT over the designed positions; set design_positions.")
+        return [AlphaFold2PlddtTerm(positions=designed)]
+    if loss_key == "ipae":
+        return [AlphaFold2InterfacePaeTerm(positions=designed)]
+    if loss_key == "pae" and config.pae_pair_with_all:
+        return [AlphaFold2PaeTerm(pair_with_all=True)]
+    if loss_key == "dgram_cce":
+        return [AlphaFold2DgramCCETerm(positions=framework)]
+    if config.penalize_design_secondary_structure and loss_key in ("helix", "beta_strand"):
+        positions = designed or list(range(1, binder_len + 1))
         if loss_key == "helix":
             return [AlphaFold2HelixTerm(positions=positions, form="out_of_range")]
-        if loss_key == "beta_strand":
-            neighbours = sorted({q for p in positions for q in (p - 1, p + 1) if 1 <= q <= binder_len})
-            return [
-                AlphaFold2BetaStrandTerm(positions=neighbours, form="out_of_range", top_k=max(len(positions) // 3, 1))
-            ]
-        if loss_key == "pae":
-            return [AlphaFold2PaeTerm(pair_with_all=True)]
-        if loss_key == "ipae":
-            return [AlphaFold2InterfacePaeTerm(positions=positions)]
-        if loss_key == "dgram_cce" and config.binder_chain is not None:
-            return [AlphaFold2DgramCCETerm(positions=framework)]
-        if loss_key == "i_con":
-            contacts = {"num_contacts": config.inter_contact_num, "cutoff": config.inter_contact_cutoff}
-            cdr_contacts = AlphaFold2InterfaceContactTerm(positions=positions, **contacts)
-            if not framework:
-                return [cdr_contacts]
-            return [cdr_contacts, AlphaFold2FrameworkContactTerm(framework_positions=framework, **contacts)]
-    elif loss_key == "iplddt":
-        raise ValueError(
-            "AF2 binder loss key 'iplddt' is pLDDT over the designed positions; it needs backend='germinal' "
-            "with binder_chain and design_positions."
-        )
-    if loss_key == "dgram_cce":
-        return [AlphaFold2DgramCCETerm()]
+        neighbours = sorted({q for p in positions for q in (p - 1, p + 1) if 1 <= q <= binder_len})
+        return [AlphaFold2BetaStrandTerm(positions=neighbours, form="out_of_range", top_k=max(len(positions) // 3, 1))]
     defaults = AlphaFold2BinderStructureConfig.model_fields
     if loss_key == "con":
         changed = config.intra_contact_num != defaults["intra_contact_num"].default or (
@@ -203,11 +187,14 @@ def _af2_binder_terms(loss_key: str, config: AlphaFold2BinderStructureConfig, bi
         changed = config.inter_contact_num != defaults["inter_contact_num"].default or (
             config.inter_contact_cutoff != defaults["inter_contact_cutoff"].default
         )
-        return [
-            AlphaFold2InterfaceContactTerm(num_contacts=config.inter_contact_num, cutoff=config.inter_contact_cutoff)
-            if changed
-            else AlphaFold2InterfaceContactTerm()
-        ]
+        contacts = {"num_contacts": config.inter_contact_num, "cutoff": config.inter_contact_cutoff} if changed else {}
+        interface = AlphaFold2InterfaceContactTerm(positions=designed, **contacts)
+        if config.framework_contact_offset is None:
+            return [interface]
+        framework_positions = list(range(1, binder_len + 1)) if designed is None else framework
+        if not framework_positions:
+            return [interface]
+        return [interface, AlphaFold2FrameworkContactTerm(framework_positions=framework_positions, **contacts)]
     terms: dict[str, type[AlphaFold2Term]] = {
         "plddt": AlphaFold2PlddtTerm,
         "pae": AlphaFold2PaeTerm,
@@ -226,7 +213,7 @@ def _af2_binder_terms(loss_key: str, config: AlphaFold2BinderStructureConfig, bi
 def _framework_penalty(
     i_con: float, fw_i_con: float, offset: float, i_con_grad: np.ndarray | None, fw_grad: np.ndarray | None
 ) -> tuple[float, np.ndarray | None]:
-    """Germinal's framework penalty ``i_con**2 / max(fw_i_con - offset, 1e-8)`` and its gradient."""
+    """The framework contact penalty ``i_con**2 / max(fw_i_con - offset, 1e-8)`` and its gradient."""
     denominator = fw_i_con - offset
     floored = denominator <= _FRAMEWORK_PENALTY_FLOOR
     denominator = _FRAMEWORK_PENALTY_FLOOR if floored else denominator
@@ -252,9 +239,9 @@ def run_af2_binder(
     """Run the AF2 binder gradient tool and compose its terms into the weighted ColabDesign loss.
 
     De novo design (``binder_chain=None``) calls ``alphafold2-binder-gradient``; template
-    redesign calls ``alphafold2-binder-redesign-gradient``, where ``backend="germinal"`` gives
-    the loss keys Germinal's definitions (see :func:`_af2_binder_terms`) and ``bias_redesign``
-    biases the logits outside ``design_positions`` toward the template binder.
+    redesign calls ``alphafold2-binder-redesign-gradient``, where ``bias_redesign`` biases the
+    logits outside ``design_positions`` toward the template binder. See :func:`_af2_binder_terms`
+    for how the config selects each loss key's terms.
 
     The tool returns one raw value and gradient per term; this restores the previous contract of
     one weighted loss, its gradient, and ColabDesign-convention per-term losses in the metrics
@@ -339,15 +326,15 @@ def run_af2_binder(
             target_hotspot=config.target_hotspot,
         )
         if config.bias_redesign is not None:
-            # Germinal biases the framework toward the template; with ColabDesign's logit scale
-            # pinned to 1, a bias on the logits is the same offset and leaves the gradient unchanged.
+            # With ColabDesign's logit scale pinned to 1, a bias on the logits is the same offset as
+            # ColabDesign's own bias and leaves the gradient unchanged.
             template = candidate.template_pdb.get_chain_sequence(config.binder_chain)
             if len(template) != binder_len:
                 raise ValueError(
                     f"AF2 binder template chain {config.binder_chain!r} has {len(template)} residues; "
                     f"the binder has {binder_len}."
                 )
-            designed = set(_germinal_design_positions(config, binder_len))
+            designed = set(_design_positions(config, binder_len) or range(1, binder_len + 1))
             bias = config.bias_redesign * np.asarray(one_hot_protein_matrix(template), dtype=np.float64)
             for position in designed:
                 bias[position - 1] = 0.0
@@ -376,7 +363,8 @@ def run_af2_binder(
         values = [next(returned) for _ in group]
         grads = [np.asarray(v.gradient, dtype=np.float64) if v.gradient is not None else None for v in values]
         term_grad: np.ndarray | None
-        if len(values) == 2:  # Germinal's framework penalty
+        if len(values) == 2:  # framework contact penalty
+            assert config.framework_contact_offset is not None  # noqa: S101 -- mypy type narrowing
             metrics["fw_i_con"] = values[1].term_value
             term_loss, term_grad = _framework_penalty(
                 values[0].term_value, values[1].term_value, config.framework_contact_offset, grads[0], grads[1]

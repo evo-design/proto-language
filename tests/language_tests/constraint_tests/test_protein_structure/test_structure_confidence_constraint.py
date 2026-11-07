@@ -336,18 +336,18 @@ class TestToolDispatching:
         assert result.metadata[f"loss_{expected_loss}"] == (0.25 if expected_loss == "plddt" else 0.5)
         assert len(result.structures) == 2
 
-    def test_af2_iplddt_needs_germinal_design_positions(self, protein_sequence):
-        """Interface pLDDT is pLDDT over the designed positions, which only Germinal configs name."""
+    def test_af2_iplddt_needs_design_positions(self, protein_sequence):
+        """Interface pLDDT is pLDDT over the designed positions, so it needs them."""
         with (
             patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as mock_af2,
-            pytest.raises(ValueError, match="backend='germinal'"),
+            pytest.raises(ValueError, match="set design_positions"),
         ):
             structure_iplddt_constraint([(Sequence("EVQLVESG", "protein"), protein_sequence)], _af2_binder_config())
         mock_af2.assert_not_called()
 
-    def test_af2_germinal_iplddt_is_plddt_over_design_positions(self, protein_sequence):
+    def test_af2_redesign_iplddt_is_plddt_over_design_positions(self, protein_sequence):
         """Under redesign the score comes from the redesign tool's pLDDT restricted to the CDRs."""
-        config = _af2_binder_config(binder_chain="B", backend="germinal", design_positions=[2, 3, 4])
+        config = _af2_binder_config(binder_chain="B", design_positions=[2, 3, 4])
         with (
             patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as de_novo,
             patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_redesign_gradient") as mock_af2,

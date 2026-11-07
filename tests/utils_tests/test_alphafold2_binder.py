@@ -1,4 +1,4 @@
-"""Tests for the AF2 binder adapter's template-redesign and Germinal loss mapping."""
+"""Tests for the AF2 binder adapter's template redesign and design-position loss mapping."""
 
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,13 +13,15 @@ from proto_language.utils.sequence_matrices import one_hot_protein_matrix
 from tests.helpers.mock_structure import PDL1_PDB
 
 
-def _germinal(**update: object) -> AlphaFold2BinderStructureConfig:
+def _redesign(**update: object) -> AlphaFold2BinderStructureConfig:
     fields: dict[str, object] = {
         "target_pdb": PDL1_PDB.read_text(),
         "target_chains": ["A"],
         "binder_chain": "B",
-        "backend": "germinal",
         "design_positions": [1, 2, 3],
+        "framework_contact_offset": 1.0,
+        "pae_pair_with_all": True,
+        "penalize_design_secondary_structure": True,
         "inter_contact_num": 10,
         "inter_contact_cutoff": 20.0,
         **update,
@@ -34,9 +36,9 @@ def _output(values: list[float], length: int, gradients: list[np.ndarray] | None
     return SimpleNamespace(results=[SimpleNamespace(terms=terms, metrics={}, structure=structure)])
 
 
-def test_germinal_terms_follow_germinal_definitions() -> None:
-    """CDR-restricted pLDDT, out-of-range helix/strand, and i_con split into CDR and framework."""
-    config = _germinal()
+def test_design_options_select_their_terms() -> None:
+    """Designed-position pLDDT, out-of-range helix/strand, and i_con split into designed and framework."""
+    config = _redesign()
     (iplddt,) = _af2_binder_terms("iplddt", config, 6)
     assert (iplddt.id, iplddt.positions) == ("plddt", [2, 3, 4])
     (helix,) = _af2_binder_terms("helix", config, 6)
@@ -54,7 +56,7 @@ def test_germinal_terms_follow_germinal_definitions() -> None:
 def test_dgram_cce_needs_a_template() -> None:
     """Distogram CCE compares against the binder template, so de novo design rejects it."""
     with pytest.raises(ValueError, match="binder_chain"):
-        _af2_binder_terms("dgram_cce", _germinal(binder_chain=None, backend="base", design_positions=None), 6)
+        _af2_binder_terms("dgram_cce", _redesign(binder_chain=None, design_positions=None), 6)
 
 
 @pytest.mark.parametrize("fw_i_con", [3.0, 0.5])
@@ -72,9 +74,9 @@ def test_framework_penalty_gradient_matches_finite_differences(fw_i_con: float) 
     assert float((gradient * direction).sum()) == pytest.approx((up - down) / (2 * step), rel=1e-4)
 
 
-def test_germinal_redesign_composes_the_framework_penalty_and_biases_the_framework() -> None:
+def test_redesign_composes_the_framework_penalty_and_biases_the_framework() -> None:
     """One redesign call; i_con comes back as the penalty and the framework logits carry the bias."""
-    config = _germinal(bias_redesign=10.0)
+    config = _redesign(bias_redesign=10.0)
     template = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb").get_chain_sequence("B")
     length = len(template)
     logits = np.zeros((length, 20))
