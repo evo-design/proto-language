@@ -81,6 +81,11 @@ class MGDAMerger(GradientMerger):
     def merge(self, gradients: list[np.ndarray]) -> np.ndarray:
         """Merge gradients via Pareto-optimal convex combination."""
         shape, flattened = self._flatten_inputs(gradients)
+        # An all-zero gradient (e.g. zeroed by align_norms) would be the min-norm point and cancel the rest.
+        active = flattened[np.any(flattened != 0, axis=1)]
+        if active.shape[0] == 0:
+            return np.zeros(shape, dtype=float)
+        flattened = active
         if flattened.shape[0] == 1:
             return np.asarray(flattened[0].reshape(shape), dtype=float)
 
