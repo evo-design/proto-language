@@ -787,6 +787,7 @@ class Optimizer(ABC):
                 "num_results must be set. Set it via the optimizer config or use Program(num_results=...)."
             )
         self._reset_seed_state()
+        self._plateau_best, self._plateau_wait = math.inf, 0
         if self._initial_state is None:
             self._capture_initial_state()
         else:
