@@ -18,20 +18,40 @@ def dominates(objective_a: list[float], objective_b: list[float]) -> bool:
     return strictly_better
 
 
-def non_dominated_sort(objective_vectors: list[list[float]]) -> list[list[int]]:
-    """Partition objective vectors into Pareto fronts with lower values preferred."""
+def constrained_dominates(
+    objective_a: list[float], objective_b: list[float], violation_a: float, violation_b: float
+) -> bool:
+    """Return whether a constrained-dominates b (Deb): feasibility, then lower violation, then Pareto."""
+    if violation_a <= 0 and violation_b <= 0:
+        return dominates(objective_a, objective_b)
+    return violation_a < violation_b
+
+
+def non_dominated_sort(objective_vectors: list[list[float]], violations: list[float] | None = None) -> list[list[int]]:
+    """Partition objective vectors into Pareto fronts with lower values preferred.
+
+    Args:
+        objective_vectors (list[list[float]]): Lower-is-better objectives per candidate.
+        violations (list[float] | None): Optional total constraint violation per candidate
+            (0 = feasible); enables Deb constrained domination. None uses plain Pareto dominance.
+
+    Returns:
+        list[list[int]]: Candidate indices grouped by front, best first.
+    """
     n = len(objective_vectors)
     if n == 0:
         return []
+    if violations is None:
+        violations = [0.0] * n
 
     domination_counts = [0] * n
     dominated_by: list[list[int]] = [[] for _ in range(n)]
     for i in range(n):
         for j in range(i + 1, n):
-            if dominates(objective_vectors[i], objective_vectors[j]):
+            if constrained_dominates(objective_vectors[i], objective_vectors[j], violations[i], violations[j]):
                 dominated_by[i].append(j)
                 domination_counts[j] += 1
-            elif dominates(objective_vectors[j], objective_vectors[i]):
+            elif constrained_dominates(objective_vectors[j], objective_vectors[i], violations[j], violations[i]):
                 dominated_by[j].append(i)
                 domination_counts[i] += 1
 
@@ -74,10 +94,21 @@ def crowding_distance(objective_vectors: list[list[float]], front: list[int]) ->
     return distances
 
 
-def nsga2_select_survivors(objective_vectors: list[list[float]], population_size: int) -> list[int]:
-    """Select survivor indices by non-dominated sort and crowding distance."""
+def nsga2_select_survivors(
+    objective_vectors: list[list[float]], population_size: int, violations: list[float] | None = None
+) -> list[int]:
+    """Select survivor indices by non-dominated sort and crowding distance.
+
+    Args:
+        objective_vectors (list[list[float]]): Lower-is-better objectives per candidate.
+        population_size (int): Number of survivors to keep.
+        violations (list[float] | None): Optional per-candidate violation for constrained domination.
+
+    Returns:
+        list[int]: Selected candidate indices.
+    """
     selected: list[int] = []
-    for front in non_dominated_sort(objective_vectors):
+    for front in non_dominated_sort(objective_vectors, violations):
         remaining = population_size - len(selected)
         if remaining <= 0:
             break
@@ -90,10 +121,21 @@ def nsga2_select_survivors(objective_vectors: list[list[float]], population_size
     return selected
 
 
-def nsga2_ranked_indices(objective_vectors: list[list[float]], energies: list[float]) -> list[int]:
-    """Return all indices ordered by Pareto front, crowding distance, then scalar energy."""
+def nsga2_ranked_indices(
+    objective_vectors: list[list[float]], energies: list[float], violations: list[float] | None = None
+) -> list[int]:
+    """Return all indices ordered by Pareto front, crowding distance, then scalar energy.
+
+    Args:
+        objective_vectors (list[list[float]]): Lower-is-better objectives per candidate.
+        energies (list[float]): Scalar energies used as the final tie-breaker.
+        violations (list[float] | None): Optional per-candidate violation for constrained domination.
+
+    Returns:
+        list[int]: All candidate indices, best first.
+    """
     ranked: list[int] = []
-    for front in non_dominated_sort(objective_vectors):
+    for front in non_dominated_sort(objective_vectors, violations):
         distances = crowding_distance(objective_vectors, front)
         ranked.extend(
             sorted(

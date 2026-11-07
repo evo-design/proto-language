@@ -58,6 +58,8 @@ class GeneticAlgorithmOptimizerConfig(BaseOptimizerConfig):
             reciprocal children with the same crossover mask.
         replacement (Literal["elitist", "generational"]): Policy for forming the next population.
         survivor_selection (Literal["energy", "nsga2"]): Survivor selection criterion.
+        constrained_dominance (bool): With NSGA-II, rank candidates passing all filters ahead of failing
+            ones, and failing ones by total filter threshold miss (sum of ``max(0, score - threshold)``).
         crossover_positions (dict[str, list[int]] | None):
             Optional zero-based crossover positions, keyed by segment label.
         crossover_excluded_positions (dict[str, list[int]] | None):
@@ -153,6 +155,11 @@ class GeneticAlgorithmOptimizerConfig(BaseOptimizerConfig):
         title="Survivor Selection",
         description="Select survivors by scalar energy or NSGA-II Pareto rank over scoring constraints.",
     )
+    constrained_dominance: bool = ConfigField(
+        default=False,
+        title="Constrained Dominance",
+        description="With NSGA-II, rank filter-passing candidates first, then others by total threshold miss.",
+    )
     crossover_positions: dict[str, list[int]] | None = ConfigField(
         default=None,
         title="Crossover Positions",
@@ -237,6 +244,7 @@ class GeneticAlgorithmOptimizer(Optimizer):
         self.num_steps = config.num_generations
         self._population_energies: list[float] = []
         self._population_objectives: list[list[float]] = []
+        self._population_violations: list[float] | None = None
         self._population_nsga2_ranks: list[float] = []
         self._population_nsga2_crowding: list[float] = []
 
@@ -335,7 +343,9 @@ class GeneticAlgorithmOptimizer(Optimizer):
         self._score_current_proposals()
         self._population_energies = list(self.energy_scores)
         if self.config.survivor_selection == "nsga2":
-            self._population_objectives = self._extract_objective_vectors(self._copy_current_population())
+            population = self._copy_current_population()
+            self._population_objectives = self._extract_objective_vectors(population)
+            self._population_violations = self._extract_violations(population)
             self._update_nsga2_population_state()
 
     def _score_current_proposals(self) -> None:
@@ -736,7 +746,8 @@ class GeneticAlgorithmOptimizer(Optimizer):
         ]
         combined_energies = [float(energy) for energy in parent_energies + child_energies]
         objective_vectors = self._extract_objective_vectors(combined_by_segment)
-        selected_indices = nsga2_select_survivors(objective_vectors, self.population_size)
+        violations = self._extract_violations(combined_by_segment)
+        selected_indices = nsga2_select_survivors(objective_vectors, self.population_size, violations)
 
         next_by_segment: list[list[Sequence]] = [[] for _ in self.segments]
         next_energies: list[float] = []
@@ -750,6 +761,7 @@ class GeneticAlgorithmOptimizer(Optimizer):
         self._set_proposal_population(next_by_segment)
         self._population_energies = next_energies
         self._population_objectives = next_objectives
+        self._population_violations = None if violations is None else [violations[idx] for idx in selected_indices]
         self._update_nsga2_population_state()
         self._proposal_outcomes = ["accepted"] * len(next_energies)
         self._proposal_energy_scores = list(next_energies)
@@ -796,6 +808,28 @@ class GeneticAlgorithmOptimizer(Optimizer):
             objective_vectors.append(objective_vector)
         return objective_vectors
 
+    def _extract_violations(self, population: list[list[Sequence]]) -> list[float] | None:
+        """Return per-proposal total filter threshold miss, or None when constrained dominance is off."""
+        if not self.config.constrained_dominance or not population:
+            return None
+        violations: list[float] = []
+        for proposal_idx in range(len(population[0])):
+            total = 0.0
+            for constraint in self.constraints:
+                if constraint.threshold is None:
+                    continue
+                sequence = self._metadata_sequence_for_constraint(population, constraint, proposal_idx)
+                score = sequence._constraints_metadata.get(constraint.label, {}).get("score")
+                # Unevaluated or non-finite filters count as maximally infeasible.
+                miss = (
+                    math.inf
+                    if score is None or not math.isfinite(float(score))
+                    else float(score) - constraint.threshold
+                )
+                total += max(0.0, miss)
+            violations.append(total)
+        return violations
+
     def _metadata_sequence_for_constraint(
         self,
         population: list[list[Sequence]],
@@ -810,7 +844,7 @@ class GeneticAlgorithmOptimizer(Optimizer):
         return population[0][proposal_idx]
 
     def _update_nsga2_population_state(self) -> None:
-        fronts = non_dominated_sort(self._population_objectives)
+        fronts = non_dominated_sort(self._population_objectives, self._population_violations)
         rank_by_index: dict[int, int] = {}
         crowding_by_index: dict[int, float] = {}
         for rank, front in enumerate(fronts):
@@ -827,7 +861,9 @@ class GeneticAlgorithmOptimizer(Optimizer):
         if self.num_results is None:
             raise RuntimeError("num_results must be resolved before writing GA results.")
         if self.config.survivor_selection == "nsga2" and self._population_objectives:
-            ranked = nsga2_ranked_indices(self._population_objectives, self._population_energies)
+            ranked = nsga2_ranked_indices(
+                self._population_objectives, self._population_energies, self._population_violations
+            )
         else:
             ranked = sorted(
                 range(len(self._population_energies)), key=lambda idx: energy_sort_key(self._population_energies[idx])
