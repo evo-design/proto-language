@@ -1,0 +1,85 @@
+"""Unit tests for the Enformer track activity constraint."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from proto_tools.tools.sequence_scoring.enformer import ENFORMER_OUTPUT, EnformerTermGradient
+
+from proto_language import enformer_track_activity_constraint, enformer_track_activity_gradient_backward
+from proto_language.constraint import BorzoiTrackInterval, EnformerTrackActivityConfig
+from proto_language.core import Sequence
+
+# Per-bin activity is the bin index; track 3 is twice track 1.
+_BINS = np.arange(ENFORMER_OUTPUT, dtype=float)
+_TRACK_SCALE = {1: 1.0, 3: 2.0}
+
+
+def _config() -> EnformerTrackActivityConfig:
+    return EnformerTrackActivityConfig(
+        enformer_output_tracks=[1, 3],
+        score_intervals=[BorzoiTrackInterval(start_bp=0, end_bp=256), BorzoiTrackInterval(start_bp=384, end_bp=400)],
+        activity_threshold=10.0,
+    )
+
+
+def _candidate(target: str) -> tuple[Sequence, ...]:
+    onehot = np.eye(4)[["ACGT".index(base) for base in target]]
+    return (Sequence("AA", "dna"), Sequence(target, "dna", logits=onehot), Sequence("TT", "dna"))
+
+
+def _fake_run_enformer(tool_input, tool_config):
+    preds = np.stack([_BINS * _TRACK_SCALE[t] for t in tool_config.output_tracks], axis=1)
+    return SimpleNamespace(
+        results=[
+            SimpleNamespace(prediction=preds.tolist(), output_start=w.target_range.start, output_resolution=128)
+            for w in tool_input.sequences
+        ]
+    )
+
+
+def _fake_run_enformer_gradient(tool_input, tool_config):
+    (candidate,) = tool_input.inputs
+    terms = [
+        EnformerTermGradient(
+            term=term,
+            term_value=float(_BINS[term.bin_start - 1 : term.bin_end].mean() * _TRACK_SCALE[term.track]),
+            gradient=np.full((len(candidate.positions), 4), 0.01 * term.track).tolist(),
+            metadata={
+                "vocab": ["A", "C", "G", "T"],
+                "coordinate_space": "logits",
+                "length": len(candidate.positions),
+                "input_fingerprint": "x",
+            },
+        )
+        for term in tool_config.gradient_terms
+    ]
+    return SimpleNamespace(results=[SimpleNamespace(terms=terms)])
+
+
+def test_forward_scores_configured_tracks_and_intervals(monkeypatch):
+    monkeypatch.setitem(enformer_track_activity_constraint.__globals__, "run_enformer", _fake_run_enformer)
+    (output,) = enformer_track_activity_constraint([_candidate("ACGT" * 100)], _config())
+    # Bins 0, 1, 3 averaged, then tracks scaled 1x and 2x: mean(4/3, 8/3) = 2.
+    assert output.metadata["enformer_track_activity"] == pytest.approx(2.0)
+    assert output.score == pytest.approx(0.8)
+
+
+def test_backward_loss_matches_forward_score(monkeypatch):
+    monkeypatch.setitem(enformer_track_activity_constraint.__globals__, "run_enformer", _fake_run_enformer)
+    monkeypatch.setitem(
+        enformer_track_activity_gradient_backward.__globals__, "run_enformer_gradient", _fake_run_enformer_gradient
+    )
+    candidate = _candidate("ACGT" * 100)
+    (forward,) = enformer_track_activity_constraint([candidate], _config())
+    (backward,) = enformer_track_activity_gradient_backward([candidate], config=_config())
+
+    assert backward.loss == pytest.approx(forward.score)
+    assert backward.gradient[1].shape == (400, 4)
+    assert backward.gradient[0].shape == (2, 4)
+    assert np.all(backward.gradient[1] < 0)
+
+
+def test_invalid_track_raises():
+    with pytest.raises(ValueError, match="tracks must be in"):
+        EnformerTrackActivityConfig(organism="mouse", enformer_output_tracks=[1643])

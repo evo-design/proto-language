@@ -17,6 +17,11 @@ from proto_language.constraint.sequence_annotation.enformer_chromatin_accessibil
     EnformerChromatinAccessibilityMorseConfig,
     enformer_chromatin_accessibility_morse_constraint,
 )
+from proto_language.constraint.sequence_annotation.enformer_track_activity_constraint import (
+    EnformerTrackActivityConfig,
+    enformer_track_activity_constraint,
+    enformer_track_activity_gradient_backward,
+)
 from proto_language.constraint.sequence_annotation.malinois_activity_constraint import (
     MalinoisActivityCellType,
     MalinoisActivityConfig,
@@ -60,6 +65,9 @@ __all__ = [
     "borzoi_track_activity_constraint",
     "EnformerChromatinAccessibilityMorseConfig",
     "enformer_chromatin_accessibility_morse_constraint",
+    "EnformerTrackActivityConfig",
+    "enformer_track_activity_constraint",
+    "enformer_track_activity_gradient_backward",
     "crispr_array_constraint",
     "crispr_tracr_rna_constraint",
     "longest_orf_length_constraint",
