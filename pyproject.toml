@@ -43,7 +43,7 @@ dependencies = [
     "proto_tools @ git+https://github.com/proto-bio/proto-tools-dev.git@main",
 
     # Core framework
-    "pydantic>=2.0",
+    "pydantic>=2.12",
 
     # Scientific computing
     "numpy>=1.20",
