@@ -17,11 +17,11 @@ from proto_language.core import (
 )
 from proto_language.generator import ESM2Generator, ESM2GeneratorConfig
 from proto_language.optimizer import GeneticAlgorithmOptimizer, GeneticAlgorithmOptimizerConfig
-from proto_language.optimizer.genetic_algorithm_optimizer import (
-    _crowding_distance,
-    _dominates,
-    _non_dominated_sort,
-    _nsga2_select_survivors,
+from proto_language.utils.pareto import (
+    crowding_distance,
+    dominates,
+    non_dominated_sort,
+    nsga2_select_survivors,
 )
 
 
@@ -453,10 +453,10 @@ def test_genetic_algorithm_rejects_out_of_bounds_crossover_positions(monkeypatch
 
 
 def test_nsga2_helper_functions_rank_pareto_fronts() -> None:
-    assert _dominates([0.1, 0.2], [0.2, 0.3])
-    assert _dominates([0.1, 0.2], [0.1, 0.3])
-    assert not _dominates([0.1, 0.4], [0.2, 0.3])
-    assert not _dominates([0.1, 0.2], [0.1, 0.2])
+    assert dominates([0.1, 0.2], [0.2, 0.3])
+    assert dominates([0.1, 0.2], [0.1, 0.3])
+    assert not dominates([0.1, 0.4], [0.2, 0.3])
+    assert not dominates([0.1, 0.2], [0.1, 0.2])
 
     objectives = [
         [0.1, 0.8],
@@ -464,14 +464,14 @@ def test_nsga2_helper_functions_rank_pareto_fronts() -> None:
         [0.5, 0.5],
         [0.9, 0.9],
     ]
-    fronts = _non_dominated_sort(objectives)
+    fronts = non_dominated_sort(objectives)
     assert set(fronts[0]) == {0, 1, 2}
     assert fronts[1] == [3]
 
-    distances = _crowding_distance(objectives, fronts[0])
+    distances = crowding_distance(objectives, fronts[0])
     assert distances[0] == float("inf")
     assert distances[1] == float("inf")
     assert distances[2] > 0.0
 
-    survivors = _nsga2_select_survivors(objectives, population_size=2)
+    survivors = nsga2_select_survivors(objectives, population_size=2)
     assert set(survivors).issubset({0, 1, 2})

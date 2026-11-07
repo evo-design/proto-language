@@ -46,6 +46,7 @@ from proto_language.core import (
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
 from proto_language.utils.io import build_proposal_results
+from proto_language.utils.pareto import nsga2_ranked_indices, nsga2_select_survivors
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,10 @@ class RejectionSamplingOptimizerConfig(BaseOptimizerConfig):
             best proposals have energy below this threshold. Default: ``None``
             (no early stopping).
 
+        survivor_selection (Literal["energy", "nsga2"]): Retain candidates by scalar
+            energy or by NSGA-II Pareto rank over scoring constraints. ``"nsga2"``
+            is incompatible with ``energy_threshold``.
+
         verbose (bool): Print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
@@ -159,9 +164,17 @@ class RejectionSamplingOptimizerConfig(BaseOptimizerConfig):
         description="Optional early-stop (lower energy = better); stops once every retained candidate is below this.",
     )
 
+    survivor_selection: Literal["energy", "nsga2"] = ConfigField(
+        default="energy",
+        title="Survivor Selection",
+        description="Retain candidates by scalar energy or NSGA-II Pareto rank over scoring constraints.",
+    )
+
     @model_validator(mode="after")
     def validate_params(self) -> "RejectionSamplingOptimizerConfig":
         """Validate parameter relationships."""
+        if self.survivor_selection == "nsga2" and self.energy_threshold is not None:
+            raise ValueError("energy_threshold is not supported with survivor_selection='nsga2'.")
         if self.num_results is not None and self.num_results > self.num_samples:
             raise ValueError(
                 f"num_results ({self.num_results}) cannot exceed num_samples ({self.num_samples}). Cannot keep more sequences than scored."
@@ -290,6 +303,8 @@ class RejectionSamplingOptimizer(Optimizer):
         # Sorted list of energies for result_sequences (ascending order,
         # parallel to result_sequences; index i matches segment.result_sequences[i])
         self._result_energies: list[float] = []
+        # Per-scoring-constraint objectives parallel to _result_energies (nsga2 only)
+        self._result_objectives: list[list[float]] = []
 
     @staticmethod
     def _read_batch_size(value: Any) -> int | None:
@@ -337,6 +352,8 @@ class RejectionSamplingOptimizer(Optimizer):
             raise ValueError(
                 "RejectionSamplingOptimizer with proposal_source='existing_results' scores existing sequences and does not accept generators."
             )
+        if self.config.survivor_selection == "nsga2" and all(c.threshold is not None for c in self.constraints):
+            raise ValueError("RejectionSamplingOptimizer survivor_selection='nsga2' requires scoring constraints.")
 
     def _initialize_sequence_pools(self) -> None:
         """Initialize proposal pools, preserving all upstream candidates when requested."""
@@ -407,6 +424,37 @@ class RejectionSamplingOptimizer(Optimizer):
         for segment in self.segments:
             segment.result_sequences.pop()
 
+    def _objective_vector(self, proposal_idx: int) -> list[float]:
+        """Return lower-is-better per-scoring-constraint scores for one proposal."""
+        vector: list[float] = []
+        for constraint in self.constraints:
+            if constraint.threshold is not None:
+                continue
+            seg_idx = next((i for i, seg in enumerate(self.segments) if seg is constraint.inputs[0]), 0)
+            metadata = self.segments[seg_idx].proposal_sequences[proposal_idx]._constraints_metadata[constraint.label]
+            vector.append(float(metadata.get("weighted_score", metadata["score"])))
+        return vector
+
+    def _update_results_nsga2(self, batch_size: int) -> None:
+        """Retain the top ``num_results`` of current results plus accepted proposals by NSGA-II rank."""
+        assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
+        accepted = [i for i in range(batch_size) if self._proposal_outcomes[i] == "accepted"]
+        pools = [
+            [*segment.result_sequences, *(copy.deepcopy(segment.proposal_sequences[i]) for i in accepted)]
+            for segment in self.segments
+        ]
+        energies = [*self._result_energies, *(self.energy_scores[i] for i in accepted)]
+        objectives = [*self._result_objectives, *(self._objective_vector(i) for i in accepted)]
+        survivors = set(nsga2_select_survivors(objectives, self.num_results))
+        ranked = [idx for idx in nsga2_ranked_indices(objectives, energies) if idx in survivors]
+        for pool_idx, proposal_idx in enumerate(accepted, start=len(self._result_energies)):
+            if pool_idx not in survivors:
+                self._proposal_outcomes[proposal_idx] = DID_NOT_ENTER_TOP_K
+        self._result_energies = [energies[i] for i in ranked]
+        self._result_objectives = [objectives[i] for i in ranked]
+        for segment, pool in zip(self.segments, pools, strict=True):
+            segment.result_sequences = [pool[i] for i in ranked]
+
     def _run_proposal_batch(self, batch_num: int, first_proposal_number: int, batch_size: int) -> int:
         """Execute a single proposal batch and return the last processed proposal number.
 
@@ -438,26 +486,23 @@ class RejectionSamplingOptimizer(Optimizer):
         self.score_energy()
 
         # 4. Update the sorted results list and classify outcomes
+        use_energy = self.config.survivor_selection == "energy"
+        if not use_energy:
+            self._update_results_nsga2(batch_size)
         last_proposal_number = first_proposal_number - 1
         for proposal_idx in range(batch_size):
             proposal_number = first_proposal_number + proposal_idx
-            if self._proposal_outcomes[proposal_idx] != "accepted":
-                if self._should_save_proposal(proposal_number):
-                    self._save_proposal_snapshot(proposal_number, batch_num, proposal_idx)
-                last_proposal_number = proposal_number
-                continue
-
-            energy = self.energy_scores[proposal_idx]
-
-            if len(self._result_energies) < self.num_results:
-                pos = bisect.bisect_left(self._result_energies, energy)
-                self._insert_into_results(pos, proposal_idx, energy)
-            elif energy < self._result_energies[-1]:
-                self._remove_worst_result()
-                pos = bisect.bisect_left(self._result_energies, energy)
-                self._insert_into_results(pos, proposal_idx, energy)
-            else:
-                self._proposal_outcomes[proposal_idx] = DID_NOT_ENTER_TOP_K
+            if use_energy and self._proposal_outcomes[proposal_idx] == "accepted":
+                energy = self.energy_scores[proposal_idx]
+                if len(self._result_energies) < self.num_results:
+                    pos = bisect.bisect_left(self._result_energies, energy)
+                    self._insert_into_results(pos, proposal_idx, energy)
+                elif energy < self._result_energies[-1]:
+                    self._remove_worst_result()
+                    pos = bisect.bisect_left(self._result_energies, energy)
+                    self._insert_into_results(pos, proposal_idx, energy)
+                else:
+                    self._proposal_outcomes[proposal_idx] = DID_NOT_ENTER_TOP_K
 
             if self._should_save_proposal(proposal_number):
                 self._save_proposal_snapshot(proposal_number, batch_num, proposal_idx)
@@ -470,6 +515,7 @@ class RejectionSamplingOptimizer(Optimizer):
         super()._capture_initial_state()
         self._result_energies = []
         self.energy_scores = []
+        self._result_objectives = []
         self._last_saved_proposal_number = None
         # Builds result_sequences dynamically via sorted insertion
         for segment in self.segments:
@@ -480,6 +526,7 @@ class RejectionSamplingOptimizer(Optimizer):
         super()._restore_initial_state()
         self._result_energies = []
         self.energy_scores = []
+        self._result_objectives = []
         self._last_saved_proposal_number = None
         # Builds result_sequences dynamically via sorted insertion
         for segment in self.segments:

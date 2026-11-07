@@ -76,6 +76,23 @@ _echo_sequence_constraint._constraint_supported_sequence_types = ["dna"]
 _echo_sequence_constraint._constraint_num_input_sequences_per_tuple = 1
 
 
+# Per-proposal (objective_x, objective_y): idx 1 is dominated by idx 0 but beats idx 2 on summed energy.
+_PARETO_SCORES = {"AAAAAAAA": (0.3, 0.3), "CAAAAAAA": (0.35, 0.35), "ACAAAAAA": (0.0, 0.9)}
+
+
+def _pareto_x_constraint(input_sequences, config):
+    return [ConstraintOutput(score=_PARETO_SCORES[seq.sequence][0]) for (seq,) in input_sequences]
+
+
+def _pareto_y_constraint(input_sequences, config):
+    return [ConstraintOutput(score=_PARETO_SCORES[seq.sequence][1]) for (seq,) in input_sequences]
+
+
+for _fn in (_pareto_x_constraint, _pareto_y_constraint):
+    _fn._constraint_supported_sequence_types = ["dna"]
+    _fn._constraint_num_input_sequences_per_tuple = 1
+
+
 def _make_noop_generator(segment):
     """Create a no-op generator assigned to a segment, with registry mocking."""
     gen = _NoOpGenerator()
@@ -625,6 +642,28 @@ class TestRejectionSamplingOptimizerThresholdMode:
         assert len(optimizer.energy_scores) == 3
 
 
+class TestRejectionSamplingNsga2Selection:
+    """Test NSGA-II survivor selection."""
+
+    @pytest.mark.parametrize(("survivor_selection", "expected"), [("energy", 1), ("nsga2", 2)])
+    def test_nsga2_keeps_non_dominated_candidate(self, survivor_selection, expected):
+        """Test that nsga2 retains a non-dominated proposal that summed energy drops."""
+        segment = Segment(sequence="AAAAAAAA", sequence_type="dna")
+        constraints = [Constraint(inputs=[segment], function=fn) for fn in (_pareto_x_constraint, _pareto_y_constraint)]
+        config = RejectionSamplingOptimizerConfig(
+            num_samples=3, num_results=2, proposal_batch_size=3, survivor_selection=survivor_selection
+        )
+        optimizer = RejectionSamplingOptimizer(
+            constructs=[Construct([segment])],
+            generators=[_make_indexed_dna_generator(segment)],
+            constraints=constraints,
+            config=config,
+        )
+        optimizer.run()
+        sequences = [seq.sequence for seq in segment.result_sequences]
+        assert sequences == ["AAAAAAAA", list(_PARETO_SCORES)[expected]]
+
+
 class TestRejectionSamplingOptimizerValidation:
     """Test RejectionSamplingOptimizer config validation."""
 
@@ -635,6 +674,11 @@ class TestRejectionSamplingOptimizerValidation:
                 num_samples=10,
                 num_results=100,
             )
+
+    def test_nsga2_rejects_energy_threshold(self):
+        """Test that nsga2 survivor selection cannot be combined with energy_threshold."""
+        with pytest.raises(ValueError, match="energy_threshold is not supported"):
+            RejectionSamplingOptimizerConfig(num_samples=10, survivor_selection="nsga2", energy_threshold=0.5)
 
     def test_default_is_standard_mode(self):
         """Test that default (no energy_threshold) is standard mode."""
