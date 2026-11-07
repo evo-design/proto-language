@@ -1117,3 +1117,44 @@ class TestMCMCOptimizer:
         optimizer, _, _, _ = _setup_mcmc_components()
         alpha = optimizer._compute_mcmc_alpha(float("-inf"), 0.5, 1)
         assert alpha == 1.0
+
+    @pytest.mark.parametrize("handoff", [False, True])
+    def test_results_keep_constraint_metadata_when_every_proposal_is_rejected(self, handoff):
+        """A trajectory that never accepts still reports how its starting sequence scored.
+
+        The starting sequence is scored before the loop; with every proposal rejected the
+        result is that starting sequence, so its constraint metadata must be on it. With a
+        hand-off, the starting results come from an earlier stage that wrote no metadata
+        (as a gradient stage does).
+        """
+        start = "A" * 12
+        segment = Segment(sequence=start, sequence_type="dna")
+        generator = RandomNucleotideGenerator(
+            RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1))
+        )
+        generator.assign(segment)
+
+        def only_the_start(input_sequences, config=None):
+            return [
+                ConstraintOutput(score=0.0 if seq.sequence == start else 1.0, metadata={"checked": seq.sequence})
+                for (seq,) in input_sequences
+            ]
+
+        only_the_start._constraint_config_class = EmptyConfig
+        only_the_start._constraint_supported_sequence_types = ["dna"]
+        constraint = Constraint(inputs=[segment], function=only_the_start, function_config=EmptyConfig(), label="start")
+        if handoff:
+            segment.result_sequences = [copy.deepcopy(segment.original_sequence) for _ in range(2)]
+        optimizer = MCMCOptimizer(
+            constructs=[Construct([segment])],
+            generators=[generator],
+            constraints=[constraint],
+            config=MCMCOptimizerConfig(num_results=2, num_steps=3, max_temperature=2e-6, min_temperature=1e-6),
+        )
+
+        optimizer.run()
+
+        for result in segment.result_sequences:
+            assert result.sequence == start
+            assert result.metadata["constraints"]["start"]["score"] == 0.0
+            assert result.metadata["constraints"]["start"]["data"]["checked"] == start
