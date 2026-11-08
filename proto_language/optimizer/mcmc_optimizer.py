@@ -95,6 +95,10 @@ class MCMCOptimizerConfig(BaseOptimizerConfig):
 
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
 
+        plateau_patience (int | None): Completed iterations without improvement before stopping; None disables it.
+
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
+
     Note:
         - The field default is ``None`` (inherits the program-level ``num_results``).
         - When ``num_results=1``, behaves like standard single-chain MCMC.

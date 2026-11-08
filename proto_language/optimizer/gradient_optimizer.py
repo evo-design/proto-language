@@ -146,6 +146,8 @@ class GradientOptimizerConfig(BaseOptimizerConfig):
         min_lr_scale (float): Floor for effective LR scale.
         tracking_interval (int): Steps between progress snapshots.
         track_proposals (bool): Record per-proposal results in history.
+        plateau_patience (int | None): Completed iterations without improvement before stopping; None disables it.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
         save_best (bool): Return the lowest-loss result instead of the last iteration.
         constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label
             weight schedules that override ``Constraint.weight`` each step.

@@ -121,6 +121,10 @@ class RejectionSamplingOptimizerConfig(BaseOptimizerConfig):
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
 
+        plateau_patience (int | None): Completed iterations without improvement before stopping; None disables it.
+
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
+
     Note:
         If filter constraints reject many proposals (returning inf/nan energies),
         the optimizer may return fewer than ``num_results`` valid results.

@@ -185,6 +185,10 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
 
+        plateau_patience (int | None): Completed iterations without improvement before stopping; None disables it.
+
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
+
     Note:
         - Pipeline-specific constraints:
           - ``protein-hunter`` requires an inverse_folding generator
