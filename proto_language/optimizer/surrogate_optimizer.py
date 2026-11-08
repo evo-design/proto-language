@@ -79,6 +79,8 @@ class SurrogateOptimizerConfig(BaseOptimizerConfig):
         beta (float): Exploration weight in the lower confidence bound ``mean - beta * std``.
         ensemble_size (int): Number of bootstrapped ridge models in the surrogate.
         ridge_alpha (float): L2 regularization strength of each ridge model.
+        tracking_interval (int): Number of steps between progress snapshots.
+        track_proposals (bool): Whether to record proposal sequences alongside accepted results.
     """
 
     num_rounds: int = ConfigField(
