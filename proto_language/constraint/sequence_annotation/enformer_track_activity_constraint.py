@@ -218,7 +218,7 @@ def enformer_track_activity_gradient_backward(
     config=EnformerTrackActivityConfig,
     description="Score DNA target activity on selected Enformer output tracks.",
     uses_gpu=True,
-    tools_called=["enformer", "enformer-gradient"],
+    tools_called=["enformer-prediction", "enformer-gradient"],
     category="sequence_annotation",
     supported_sequence_types=["dna"],
     input_labels=["Left Flank", InputSlot(label="Target", requires_logits=True), "Right Flank"],
