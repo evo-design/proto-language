@@ -52,6 +52,8 @@ class CMAESOptimizerConfig(BaseOptimizerConfig):
         num_results (int | None): Independent trajectories; each yields its best decoded sequence.
         population_size (int): Logit samples per trajectory per generation (lambda).
         mu (int | None): Parents used for recombination; defaults to ``population_size // 2``.
+        tracking_interval (int): Number of steps between progress snapshots.
+        track_proposals (bool): Whether to record proposal sequences alongside accepted results.
         sigma0 (float): Initial global step size in logit units.
     """
 
