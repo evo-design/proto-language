@@ -70,29 +70,22 @@ logger = logging.getLogger(__name__)
 class StagePromotionConfig(BaseConfig):
     """Pruning applied to the candidate pool handed from one stage to the next.
 
-    Candidates are ranked by the finished stage's energy (lower is better). The kept
-    count is ``ceil(fraction * pool)``, capped by ``max_candidates`` and floored by
-    ``min_candidates``; ``min_hamming`` then greedily skips near-duplicates.
+    Candidates are ranked by the finished stage's energy (lower is better); the best
+    ``max_candidates`` are kept, greedily skipping any within ``min_hamming`` of an
+    already-kept candidate. The next optimizer re-expands the promoted pool to its
+    ``num_results`` by cycling copies, so pruning concentrates rather than shrinks it.
 
     Attributes:
-        fraction (float): Fraction of the ranked pool to keep.
-        max_candidates (int | None): Upper bound on kept candidates (None = no cap).
-        min_candidates (int): Floor on kept candidates (bounded by pool size).
+        max_candidates (int | None): Keep at most this many top candidates (None = no cap).
         min_hamming (float): Minimum normalized Hamming distance between kept candidates.
 
     Examples:
-        Keep the best quarter (at least 4, at most 32), skipping near-duplicates:
-        >>> StagePromotionConfig(fraction=0.25, min_candidates=4, max_candidates=32, min_hamming=0.05)
+        Keep the best 32 candidates, skipping near-duplicates:
+        >>> StagePromotionConfig(max_candidates=32, min_hamming=0.05)
     """
 
-    fraction: float = ConfigField(
-        default=1.0, title="Fraction", description="Fraction of ranked pool to keep.", gt=0, le=1
-    )
     max_candidates: int | None = ConfigField(
-        default=None, title="Max Candidates", description="Upper bound on kept candidates (None = no cap).", ge=1
-    )
-    min_candidates: int = ConfigField(
-        default=1, title="Min Candidates", description="Floor on kept candidates (bounded by pool size).", ge=1
+        default=None, title="Max Candidates", description="Keep at most this many top candidates (None = no cap).", ge=1
     )
     min_hamming: float = ConfigField(
         default=0.0,
@@ -121,10 +114,7 @@ def _select_promoted(keys: list[str], energies: list[float], config: StagePromot
         list[int]: Kept indices, best first.
     """
     pool = len(keys)
-    target = math.ceil(config.fraction * pool)
-    if config.max_candidates is not None:
-        target = min(target, config.max_candidates)
-    target = min(max(target, config.min_candidates), pool)
+    target = pool if config.max_candidates is None else min(config.max_candidates, pool)
     order = sorted(range(pool), key=lambda i: energies[i] if math.isfinite(energies[i]) else math.inf)
     kept: list[int] = []
     for i in order:
@@ -234,7 +224,8 @@ class Program:
                 derives unique optimizer config seeds, overriding optimizer-level
                 seeds. Same seed + same input = same output.
             promotion (StagePromotionConfig | None): Prune each stage's result pool
-                before handing it to the next stage. None (default) hands off the full pool.
+                before handing it to the next stage, which re-expands it to its
+                num_results by cycling copies. None (default) hands off the full pool.
 
         Raises:
             ValueError: If optimizers list is empty or if optimizers don't share

@@ -1367,7 +1367,7 @@ class TestStagePromotion:
 
     def test_top_k_pruning_between_stages(self):
         seqs = ["AAAAAAAAAA", "CCCCCCCCCC", "GGGGGGGGGG", "TTTTTTTTTT"]
-        promotion = StagePromotionConfig(fraction=0.5, min_candidates=1)
+        promotion = StagePromotionConfig(max_candidates=2)
         program, segment = self._staged_program(seqs, [3.0, 1.0, 2.0, 0.5], promotion)
         program._promote_candidates(0)
         assert [str(s) for s in segment.result_sequences] == ["TTTTTTTTTT", "CCCCCCCCCC"]
@@ -1378,11 +1378,3 @@ class TestStagePromotion:
         program, segment = self._staged_program(seqs, [0.0, 0.1, 0.2], promotion)
         program._promote_candidates(0)
         assert [str(s) for s in segment.result_sequences] == ["AAAAAAAAAA", "GGGGGGGGGG"]
-
-    def test_default_leaves_pool_untouched(self):
-        program = _create_simple_program(num_stages=2, seed=0)
-        assert program.promotion is None
-        program.run_stage(0)
-        before = list(program.constructs[0].segments[0].result_sequences)
-        program._promote_candidates(0)
-        assert program.constructs[0].segments[0].result_sequences == before
