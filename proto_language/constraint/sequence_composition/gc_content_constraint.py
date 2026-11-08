@@ -10,6 +10,7 @@ from proto_language.core import ConstraintOutput, GradientConstraintOutput, Sequ
 from proto_language.utils import (
     MAX_ENERGY,
     calculate_percentage_range_deviation,
+    softmax,
 )
 from proto_language.utils.base import BaseConfig, ConfigField
 
@@ -86,9 +87,7 @@ def gc_content_gradient_backward(
         if logits.shape[0] == 0:
             results.append(GradientConstraintOutput(gradient=(logits,), loss=MAX_ENERGY, metrics={"gc_content": 0.0}))
             continue
-        z = logits / temperature
-        probs = np.exp(z - z.max(axis=-1, keepdims=True))
-        probs /= probs.sum(axis=-1, keepdims=True)
+        probs = softmax(logits / temperature)
         relaxed = (1.0 - soft) * logits + soft * probs
         if hard > 0.0:
             one_hot = np.eye(probs.shape[-1])[probs.argmax(axis=-1)]
