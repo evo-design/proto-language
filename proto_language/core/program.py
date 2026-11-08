@@ -54,7 +54,7 @@ from typing import Any, Literal
 import pandas as pd
 from proto_tools.utils.tool_pool import ToolPool
 
-from proto_language.core.generator import GeneratorInputType
+from proto_language.core.generator import Generator, GeneratorInputType
 from proto_language.core.optimizer import Optimizer, derive_seeds
 from proto_language.utils.io import (
     build_results,
@@ -340,6 +340,8 @@ class Program:
     def _check_logits_handoff(stage_idx: int, optimizer: Optimizer, logits_segments: set[int]) -> None:
         """Raise if a logits-reading generator has none to read; update ``logits_segments`` for later stages.
 
+        A generator reads logits iff it keeps them (``_preserve_logits_after_sample()``).
+
         Args:
             stage_idx (int): Index of the stage being checked.
             optimizer (Optimizer): The stage's optimizer.
@@ -349,13 +351,13 @@ class Program:
             ValueError: If a generator that reads logits has none on its segment, or another generator on
                 that segment in the same stage clears them.
         """
-        by_segment: dict[int, list[Any]] = {}
+        by_segment: dict[int, list[Generator]] = {}
         for generator in optimizer.generators:
             if generator.is_assigned:
                 for segment in generator.segments:
                     by_segment.setdefault(id(segment), []).append(generator)
         for generator in optimizer.generators:
-            if not (generator.is_assigned and generator._requires_logits()):
+            if not (generator.is_assigned and generator._preserve_logits_after_sample()):
                 continue
             primary = generator.segments[0]
             name, label = generator.__class__.__name__, primary.label or "unlabeled"
