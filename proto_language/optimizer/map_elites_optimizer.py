@@ -35,6 +35,8 @@ class MAPElitesOptimizerConfig(BaseOptimizerConfig):
         bins_per_descriptor (int): Number of bins per descriptor over the [0, 1] score range.
         batch_size (int): Number of children mutated from random elites per iteration.
         num_results (int | None): Number of elites to return; overrides program count.
+        tracking_interval (int): Number of steps between progress snapshots.
+        track_proposals (bool): Whether to record proposal sequences alongside accepted results.
     """
 
     num_iterations: int = ConfigField(
