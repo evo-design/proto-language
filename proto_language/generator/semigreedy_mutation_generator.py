@@ -201,6 +201,10 @@ class SemigreedyMutationGenerator(Generator):
         """Keep upstream gradient logits available for subsequent semigreedy MCMC proposals."""
         return not self.clear_logits
 
+    def _requires_logits(self) -> bool:
+        """Sample from ``proposal.logits`` unless ``clear_logits`` is set."""
+        return not self.clear_logits
+
     def _sample(self) -> None:
         """Introduce one single-point mutation per proposal.
 

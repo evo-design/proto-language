@@ -285,6 +285,10 @@ class Generator(ABC):
         """Return whether proposal logits remain valid after ``_sample()`` mutates proposals."""
         return self.input_type == GeneratorInputType.LOGITS
 
+    def _requires_logits(self) -> bool:
+        """Return whether ``_sample()`` reads ``proposal.logits`` (checked by ``Program`` before running)."""
+        return self.input_type == GeneratorInputType.LOGITS
+
     def _preserve_structure_after_sample(self) -> bool:
         """Return whether proposal structures remain valid after ``_sample()`` mutates proposals."""
         return self.input_type == GeneratorInputType.STRUCTURE
