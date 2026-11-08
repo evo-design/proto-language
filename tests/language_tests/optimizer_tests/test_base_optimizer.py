@@ -1255,8 +1255,6 @@ class TestComponentCompatibility:
             "test-requires-proteinmpnn-generator"
             not in get_compatibility("optimizer", "beam-search").compatible_constraints
         )
-        report = get_compatibility("optimizer", "mcmc")
-        assert report.required_generators["test-requires-proteinmpnn-generator"] == ["proteinmpnn"]
 
     def test_incompatible_generator_rejected(self):
         seg = Segment(sequence="ACDEFG", sequence_type="protein")

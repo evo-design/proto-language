@@ -425,10 +425,6 @@ class CompatibilityReport(BaseModel):
         default_factory=list,
         description="Compatible constraint keys (populated only when the target is an optimizer).",
     )
-    required_generators: dict[str, list[str]] = Field(
-        default_factory=dict,
-        description="Generator keys each listed constraint requires in the same stage (only constraints with requirements).",
-    )
     compatible_generators: list[str] = Field(
         default_factory=list,
         description="Compatible generator keys (populated only when the target is an optimizer).",
@@ -443,13 +439,10 @@ def _compatible_for_optimizer(key: str) -> CompatibilityReport:
     """For an optimizer, list the constraints and generators it accepts."""
     spec = OptimizerRegistry.get(key)
     constraints: list[str] = []
-    required: dict[str, list[str]] = {}
     for c in list_specs("constraint"):
         c_spec: ConstraintSpec = c  # type: ignore[assignment]
         if constraint_incompatibility(spec, c_spec) is None:
             constraints.append(c_spec.key)
-            if c_spec.requires_generators:
-                required[c_spec.key] = list(c_spec.requires_generators)
 
     if spec.compatible_generators is None:
         generators = [g.key for g in list_specs("generator")]
@@ -460,7 +453,6 @@ def _compatible_for_optimizer(key: str) -> CompatibilityReport:
         kind="optimizer",
         key=key,
         compatible_constraints=sorted(constraints),
-        required_generators=required,
         compatible_generators=sorted(generators),
     )
 
