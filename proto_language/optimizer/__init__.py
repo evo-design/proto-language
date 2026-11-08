@@ -24,6 +24,7 @@ from proto_language.optimizer.rejection_sampling_optimizer import (
     RejectionSamplingOptimizer,
     RejectionSamplingOptimizerConfig,
 )
+from proto_language.optimizer.surrogate_optimizer import SurrogateOptimizer, SurrogateOptimizerConfig
 from proto_language.utils.base import BaseOptimizerConfig
 
 __all__ = [
@@ -45,6 +46,9 @@ __all__ = [
     # Rejection Sampling Optimizer
     "RejectionSamplingOptimizer",
     "RejectionSamplingOptimizerConfig",
+    # Surrogate Optimizer
+    "SurrogateOptimizer",
+    "SurrogateOptimizerConfig",
     # Cycling Optimizer
     "CyclingOptimizer",
     "CyclingOptimizerConfig",
