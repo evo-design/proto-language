@@ -788,6 +788,23 @@ class GradientOptimizer(Optimizer):
             self._clear_tool_cache()
 
         if self.config.save_best:
+            # Energies are pre-update, so the final update was never scored; score it once.
+            final_outputs = [
+                provider.compute(
+                    temperature=temp,
+                    soft=soft,
+                    hard=hard,
+                    step=self.config.num_steps,
+                    effective_weight=self._effective_weight,
+                )
+                for provider in self._gradient_providers
+            ]
+            self._clear_tool_cache()
+            for k in range(self.num_results):
+                final_energy = sum(output.losses[k] for output in final_outputs)
+                if final_energy < best_energies[k]:
+                    best_energies[k] = final_energy
+                    best_proposals[k] = copy.deepcopy(self.target_segment.proposal_sequences[k])
             for k in range(self.num_results):
                 self.target_segment.proposal_sequences[k] = best_proposals[k]
             self.energy_scores = best_energies
