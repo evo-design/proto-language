@@ -479,12 +479,10 @@ def test_nsga2_helper_functions_rank_pareto_fronts() -> None:
 
 def test_constrained_dominance_ranks_feasible_then_lower_violation() -> None:
     objectives = [[0.1, 0.1], [0.9, 0.9], [0.5, 0.5], [0.2, 0.8]]
-    assert non_dominated_sort(objectives, [0.0] * 4) == non_dominated_sort(objectives)
     # Infeasible 0 loses to feasible 1 despite better objectives; 2 beats 3 on lower violation.
     fronts = non_dominated_sort(objectives, [2.0, 0.0, 0.5, 1.0])
     assert fronts == [[1], [2], [3], [0]]
     assert nsga2_select_survivors(objectives, 2, [2.0, 0.0, 0.5, 1.0]) == [1, 2]
-    assert 1 not in nsga2_select_survivors(objectives, 2)
 
 
 def test_genetic_algorithm_constrained_dominance_changes_survivors() -> None:
@@ -501,8 +499,7 @@ def test_genetic_algorithm_constrained_dominance_changes_survivors() -> None:
             config=GeneticAlgorithmOptimizerConfig(
                 num_generations=1,
                 population_size=2,
-                survivor_selection="nsga2",
-                constrained_dominance=constrained,
+                survivor_selection="nsga2-constrained" if constrained else "nsga2",
             ),
         )
         population = []

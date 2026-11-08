@@ -33,14 +33,6 @@ from proto_language.utils.ml_optimizers import (
     MLOptimizer,
     MLOptimizerType,
 )
-from proto_language.utils.pareto import (
-    crowding_distance,
-    dominates,
-    energy_sort_key,
-    non_dominated_sort,
-    nsga2_ranked_indices,
-    nsga2_select_survivors,
-)
 from proto_language.utils.scheduling import (
     SCHEDULES,
     Schedule,
@@ -134,13 +126,6 @@ __all__ = [
     "Adam",
     "AdamConfig",
     "ML_OPTIMIZERS",
-    # Pareto ranking
-    "dominates",
-    "non_dominated_sort",
-    "crowding_distance",
-    "nsga2_select_survivors",
-    "nsga2_ranked_indices",
-    "energy_sort_key",
     # Scheduling
     "Schedule",
     "Scheduler",

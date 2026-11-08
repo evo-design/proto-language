@@ -2,6 +2,8 @@
 
 import math
 
+from proto_language.core import Constraint, Segment, Sequence
+
 
 def energy_sort_key(energy: float) -> tuple[int, float]:
     """Return a sort key ordering finite energies ascending before non-finite ones."""
@@ -147,3 +149,82 @@ def nsga2_ranked_indices(
             )
         )
     return ranked
+
+
+def metadata_sequence_for_constraint(
+    population: list[list[Sequence]], segments: list[Segment], constraint: Constraint, proposal_idx: int
+) -> Sequence:
+    """Return the proposal sequence carrying a constraint's metadata.
+
+    Args:
+        population (list[list[Sequence]]): Proposals per segment, parallel to ``segments``.
+        segments (list[Segment]): Optimizer segments.
+        constraint (Constraint): Constraint whose metadata is needed.
+        proposal_idx (int): Proposal index within each segment's list.
+
+    Returns:
+        Sequence: The proposal for the first constraint input found in ``segments``.
+
+    Raises:
+        ValueError: If no constraint input is among ``segments``.
+    """
+    for constraint_segment in constraint.inputs:
+        for seg_idx, segment in enumerate(segments):
+            if segment is constraint_segment:
+                return population[seg_idx][proposal_idx]
+    raise ValueError(f"Constraint {constraint.label!r} has no input among the optimizer segments.")
+
+
+def extract_objective_vectors(
+    population: list[list[Sequence]], segments: list[Segment], constraints: list[Constraint], owner: str
+) -> list[list[float]]:
+    """Extract lower-is-better objective vectors over scoring (threshold-free) constraints.
+
+    Args:
+        population (list[list[Sequence]]): Proposals per segment, parallel to ``segments``.
+        segments (list[Segment]): Optimizer segments.
+        constraints (list[Constraint]): Optimizer constraints; only scoring constraints are used.
+        owner (str): Optimizer name used in error messages.
+
+    Returns:
+        list[list[float]]: One objective vector per proposal.
+
+    Raises:
+        ValueError: If there are no scoring constraints, or metadata is missing, fallback, or non-finite.
+    """
+    scoring_constraints = [constraint for constraint in constraints if constraint.threshold is None]
+    if not scoring_constraints:
+        raise ValueError(f"{owner} NSGA-II survivor selection requires scoring constraints.")
+    if not population:
+        return []
+
+    objective_vectors: list[list[float]] = []
+    for proposal_idx in range(len(population[0])):
+        objective_vector: list[float] = []
+        for constraint in scoring_constraints:
+            sequence = metadata_sequence_for_constraint(population, segments, constraint, proposal_idx)
+            metadata = sequence._constraints_metadata.get(constraint.label)
+            if metadata is None:
+                raise ValueError(
+                    f"{owner} NSGA-II survivor selection requires per-constraint metadata, "
+                    f"but proposal {proposal_idx} is missing metadata for constraint {constraint.label!r}."
+                )
+            data = metadata.get("data", {})
+            if data.get("fallback_used", metadata.get("fallback_used", False)):
+                backend = data.get("structure_tool", metadata.get("structure_tool", "unknown"))
+                raise ValueError(
+                    f"{owner} NSGA-II survivor selection requires true per-objective scores, "
+                    f"but constraint {constraint.label!r} returned fallback metadata from {backend}."
+                )
+            score = metadata.get("weighted_score", metadata.get("score"))
+            if score is None:
+                raise ValueError(f"Constraint metadata for {constraint.label!r} does not contain score information.")
+            score_float = float(score)
+            if not math.isfinite(score_float):
+                raise ValueError(
+                    f"Constraint {constraint.label!r} has non-finite NSGA-II objective {score_float} "
+                    f"for proposal {proposal_idx}."
+                )
+            objective_vector.append(score_float)
+        objective_vectors.append(objective_vector)
+    return objective_vectors

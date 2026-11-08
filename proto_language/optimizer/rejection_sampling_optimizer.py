@@ -46,7 +46,7 @@ from proto_language.core import (
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
 from proto_language.utils.io import build_proposal_results
-from proto_language.utils.pareto import nsga2_ranked_indices, nsga2_select_survivors
+from proto_language.utils.pareto import extract_objective_vectors, nsga2_ranked_indices, nsga2_select_survivors
 
 logger = logging.getLogger(__name__)
 
@@ -424,17 +424,6 @@ class RejectionSamplingOptimizer(Optimizer):
         for segment in self.segments:
             segment.result_sequences.pop()
 
-    def _objective_vector(self, proposal_idx: int) -> list[float]:
-        """Return lower-is-better per-scoring-constraint scores for one proposal."""
-        vector: list[float] = []
-        for constraint in self.constraints:
-            if constraint.threshold is not None:
-                continue
-            seg_idx = next((i for i, seg in enumerate(self.segments) if seg is constraint.inputs[0]), 0)
-            metadata = self.segments[seg_idx].proposal_sequences[proposal_idx]._constraints_metadata[constraint.label]
-            vector.append(float(metadata.get("weighted_score", metadata["score"])))
-        return vector
-
     def _update_results_nsga2(self, batch_size: int) -> None:
         """Retain the top ``num_results`` of current results plus accepted proposals by NSGA-II rank."""
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
@@ -444,7 +433,13 @@ class RejectionSamplingOptimizer(Optimizer):
             for segment in self.segments
         ]
         energies = [*self._result_energies, *(self.energy_scores[i] for i in accepted)]
-        objectives = [*self._result_objectives, *(self._objective_vector(i) for i in accepted)]
+        accepted_population = [[segment.proposal_sequences[i] for i in accepted] for segment in self.segments]
+        objectives = [
+            *self._result_objectives,
+            *extract_objective_vectors(
+                accepted_population, list(self.segments), self.constraints, "RejectionSamplingOptimizer"
+            ),
+        ]
         survivors = set(nsga2_select_survivors(objectives, self.num_results))
         ranked = [idx for idx in nsga2_ranked_indices(objectives, energies) if idx in survivors]
         for pool_idx, proposal_idx in enumerate(accepted, start=len(self._result_energies)):
