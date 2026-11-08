@@ -146,7 +146,7 @@ class GradientOptimizerConfig(BaseOptimizerConfig):
         min_lr_scale (float): Floor for effective LR scale.
         tracking_interval (int): Steps between progress snapshots.
         track_proposals (bool): Record per-proposal results in history.
-        save_best (bool): Return the lowest-loss result instead of the last iteration.
+        save_best (bool): Return the lowest-loss result instead of the last iteration; costs one extra evaluation per stage.
         constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label
             weight schedules that override ``Constraint.weight`` each step.
         gumbel_logit_init (bool): If True, add Gumbel(0,1) noise to default-init logits so
@@ -293,7 +293,7 @@ class GradientOptimizerConfig(BaseOptimizerConfig):
     save_best: bool = ConfigField(
         default=True,
         title="Save Best",
-        description="Return the lowest-loss result instead of the last iteration.",
+        description="Return the lowest-loss result instead of the last iteration; costs one extra evaluation per stage.",
     )
     constraint_weight_schedules: list[ConstraintWeightSchedule] | None = ConfigField(
         default=None,
