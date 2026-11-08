@@ -6,8 +6,8 @@ surrogate (a bootstrapped ensemble of ridge regressions on one-hot features of t
 segment sequences) predicts each candidate's energy with uncertainty, and only the
 ``evaluations_per_round`` candidates with the lowest lower confidence bound
 (``mean - beta * std``) are scored with the real constraints. The surrogate is refit on
-all scored data and the top ``num_results`` by real energy are kept. The first round has
-no data, so it scores a random subset.
+all scored data (including the starting results, scored once up front) and the top ``num_results`` by real energy are kept. The first round has
+no surrogate data if the starting results could not be scored, so it scores a random subset.
 
 Examples:
     >>> from proto_language.constraint import gc_content_constraint
@@ -204,6 +204,14 @@ class SurrogateOptimizer(Optimizer):
         scored_seqs: list[str] = []
         scored_energies: list[float] = []
         result_energies = [float("inf")] * self.num_results
+        # Score the starting results once so handed-over designs keep their real energy.
+        if all(seq.sequence for segment in self.segments for seq in segment.result_sequences):
+            for segment in self.segments:
+                segment.proposal_sequences = segment.result_sequences
+            self.score_energy()
+            scored_seqs = self._joined_proposals()
+            scored_energies = list(self.energy_scores)
+            result_energies = list(self.energy_scores)
         self.energy_scores = list(result_energies)
         self._save_progress_snapshot(time_step=0, optimizer_metadata=self._metadata(0))
 

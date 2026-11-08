@@ -43,7 +43,7 @@ def test_surrogate_improves_with_limited_evaluations():
 
     opt.run()
 
-    assert CALLS == [5] * 6
+    assert CALLS == [2] + [5] * 6
     assert len(segment.result_sequences) == 2
     energies = [min(r["energy_score"] for r in snap["results"]) for snap in opt.history[1:]]
     assert energies == sorted(energies, reverse=True)
