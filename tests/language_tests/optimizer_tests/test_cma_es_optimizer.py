@@ -46,6 +46,7 @@ def test_energy_improves() -> None:
     gen = PositionWeightGenerator(PositionWeightGeneratorConfig(sampling_mode="argmax"))
     opt, seg = _build(gen, num_results=2, num_steps=40, population_size=16, seed=0)
     opt.run()
+    assert opt.history[0]["time_step"] == 0
     first = opt.history[0]["results"][0]["energy_score"]
     assert opt.history[-1]["results"][0]["energy_score"] < first
     for seq, energy in zip(seg.result_sequences, opt.energy_scores, strict=True):

@@ -36,7 +36,7 @@ from typing import Any, final
 import numpy as np
 from pydantic import model_validator
 
-from proto_language.core import Constraint, Construct, Generator, Optimizer, Segment
+from proto_language.core import Constraint, Construct, Generator, Optimizer, Segment, Sequence
 from proto_language.generator import PositionWeightGenerator
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
@@ -225,12 +225,19 @@ class CMAESOptimizer(Optimizer):
         cov = np.ones((K, n))
         sigma = np.full(K, self.config.sigma0)
         p_s, p_c = np.zeros((K, n)), np.zeros((K, n))
-        best_energies = [float("inf")] * K
-        best = [copy.deepcopy(seq) for seq in target.result_sequences]
         # Non-target segments: each trajectory's lam proposals copy its result.
         for seg in self.segments:
             if seg is not target:
                 seg.proposal_sequences = [copy.deepcopy(seg.result_sequences[i // lam]) for i in range(K * lam)]
+
+        # Step 0: decode and score each trajectory's starting mean.
+        for i, seq in enumerate(target.proposal_sequences):
+            seq.logits = mean[i // lam].reshape(shape).copy()
+        self.generator.sample()
+        self.score_energy()
+        best_energies = [float(self.energy_scores[k * lam]) for k in range(K)]
+        best = [copy.deepcopy(target.proposal_sequences[k * lam]) for k in range(K)]
+        self._snapshot(0, best, best_energies, sigma)
 
         for step in range(1, self.config.num_steps + 1):
             z = rng.standard_normal((K, lam, n))
@@ -257,19 +264,23 @@ class CMAESOptimizer(Optimizer):
                 sigma[k] *= math.exp(c_s / d_s * (ps_norm / chi_n - 1))
 
             if step % self.tracking_interval == 0 or step == self.config.num_steps:
-                target.result_sequences = [copy.deepcopy(seq) for seq in best]
-                self.energy_scores = list(best_energies)
-                self._save_progress_snapshot(
-                    time_step=step,
-                    optimizer_metadata={
-                        "type": "cma-es",
-                        "num_steps": self.config.num_steps,
-                        "num_results": K,
-                        "population_size": lam,
-                        "sigma": sigma.tolist(),
-                        "proposal_count": len(self._proposal_outcomes),
-                        "accepted_proposal_count": self._proposal_outcomes.count("accepted"),
-                    },
-                )
+                self._snapshot(step, best, best_energies, sigma)
                 logger.info(f"CMAESOptimizer step {step}: best energy {min(best_energies):.4f}")
             self._clear_tool_cache()
+
+    def _snapshot(self, step: int, best: list[Sequence], best_energies: list[float], sigma: np.ndarray) -> None:
+        """Sync best-so-far sequences to results and save a progress snapshot."""
+        self.target_segment.result_sequences = [copy.deepcopy(seq) for seq in best]
+        self.energy_scores = list(best_energies)
+        self._save_progress_snapshot(
+            time_step=step,
+            optimizer_metadata={
+                "type": "cma-es",
+                "num_steps": self.config.num_steps,
+                "num_results": self.num_results,
+                "population_size": self.config.population_size,
+                "sigma": sigma.tolist(),
+                "proposal_count": len(self._proposal_outcomes),
+                "accepted_proposal_count": self._proposal_outcomes.count("accepted"),
+            },
+        )
