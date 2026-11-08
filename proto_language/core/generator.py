@@ -335,7 +335,7 @@ class Generator(ABC):
                 segment.label or "unlabeled",
             )
             for sequence in segment.proposal_sequences:
-                sequence._sequence = unknown_sequence  # a placeholder, so skip the alphabet check
+                sequence._sequence = unknown_sequence  # placeholder; skip alphabet check
 
         logger.debug(
             "Generator validated: %s, input_type=%s, segments=%d",
