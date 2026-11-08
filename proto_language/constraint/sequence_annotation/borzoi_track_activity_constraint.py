@@ -20,44 +20,29 @@ from proto_tools.tools.sequence_scoring.borzoi import (
     run_borzoi_gradient,
 )
 from proto_tools.tools.sequence_scoring.shared_data_models import SequenceTargetRange, SequenceWindow
-from proto_tools.utils import ClippedLinearGoal, MinimizeGoal, NucleotideSequenceLogits, compose_terms
+from proto_tools.utils import MinimizeGoal, NucleotideSequenceLogits, compose_terms
 from pydantic import field_validator, model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.sequence_annotation.chromatin_accessibility_morse_utils import (
+    ActivityDirection,
     ReduceMethod,
+    TrackInterval,
+    activity_goal,
+    activity_signal_for_intervals,
+    activity_terms,
     prepare_context_padded_candidate,
     reduce_2d_by_method,
-    slice_signal,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils.base import BaseConfig, ConfigField
 
 _Organism = Literal["human", "mouse"]
-_Direction = Literal["maximize", "minimize"]
 
 
-class BorzoiTrackInterval(BaseConfig):
-    """Target-relative interval scored from Borzoi output."""
-
-    start_bp: int = ConfigField(
-        title="Start (bp)",
-        description="0-based inclusive interval start relative to the target segment.",
-        ge=0,
-    )
-    end_bp: int = ConfigField(
-        title="End (bp)",
-        description="0-based exclusive interval end relative to the target segment.",
-        ge=0,
-    )
-
-    @model_validator(mode="after")
-    def validate_interval(self) -> BorzoiTrackInterval:
-        """Validate interval coordinates."""
-        if self.end_bp <= self.start_bp:
-            raise ValueError("end_bp must be greater than start_bp.")
-        return self
+BorzoiTrackInterval = TrackInterval
+"""Backward-compatible alias for :class:`TrackInterval`."""
 
 
 class BorzoiTrackActivityConfig(BaseConfig):
@@ -66,8 +51,8 @@ class BorzoiTrackActivityConfig(BaseConfig):
     Attributes:
         organism (_Organism): Borzoi species head to use.
         borzoi_output_tracks (list[int]): Output track IDs to score.
-        score_intervals (list[BorzoiTrackInterval] | None): Target-relative intervals to score.
-        direction (_Direction): Whether high or low activity is preferred.
+        score_intervals (list[TrackInterval] | None): Target-relative intervals to score.
+        direction (ActivityDirection): Whether high or low activity is preferred.
         activity_threshold (float): Activity treated as saturating success.
         borzoi_ensemble_reduce_method (ReduceMethod): How to combine replicate signals.
         device (str): Device for Borzoi inference.
@@ -85,12 +70,12 @@ class BorzoiTrackActivityConfig(BaseConfig):
         title="Borzoi Output Tracks",
         description="Borzoi output track IDs to average before scoring.",
     )
-    score_intervals: list[BorzoiTrackInterval] | None = ConfigField(
+    score_intervals: list[TrackInterval] | None = ConfigField(
         default=None,
         title="Score Intervals",
         description="Optional target-relative intervals to score. If omitted, scores the full target segment.",
     )
-    direction: _Direction = ConfigField(
+    direction: ActivityDirection = ConfigField(
         default="maximize",
         title="Direction",
         description="Whether high activity or low activity is preferred.",
@@ -140,79 +125,19 @@ class BorzoiTrackActivityConfig(BaseConfig):
         return self
 
 
-def _score_activity(activity: float, config: BorzoiTrackActivityConfig) -> float:
-    """Convert raw activity to a 0-1 energy where lower is better."""
-    bounded_fraction = min(max(activity, 0.0), config.activity_threshold) / config.activity_threshold
-    if config.direction == "maximize":
-        return 1.0 - bounded_fraction
-    return bounded_fraction
-
-
-def _activity_signal_for_intervals(
-    signal: np.ndarray,
-    *,
-    target_start: int,
-    target_end: int,
-    output_start: int,
-    output_resolution: float,
-    intervals: list[BorzoiTrackInterval] | None,
-) -> np.ndarray:
-    """Return Borzoi signal bins for configured target-relative intervals."""
-    target_length = target_end - target_start
-    selected = intervals or [BorzoiTrackInterval(start_bp=0, end_bp=target_length)]
-    slices = []
-    for interval in selected:
-        if interval.end_bp > target_length:
-            raise ValueError(
-                f"Borzoi score interval {interval.start_bp}:{interval.end_bp} exceeds target length {target_length}."
-            )
-        sliced = slice_signal(
-            signal,
-            target_start + interval.start_bp,
-            target_start + interval.end_bp,
-            output_start,
-            output_resolution,
-        )
-        if sliced.size:
-            slices.append(sliced)
-    if not slices:
-        raise ValueError("Borzoi track activity found no output bins for the configured score intervals.")
-    return np.concatenate(slices)
-
-
-def _activity_goal(config: BorzoiTrackActivityConfig) -> ClippedLinearGoal:
-    """Return the goal mapping mean activity to the forward ``_score_activity`` energy."""
-    scale = 1.0 / config.activity_threshold
-    if config.direction == "maximize":
-        return ClippedLinearGoal(scale=-scale, offset=1.0, floor=0.0, ceiling=1.0)
-    return ClippedLinearGoal(scale=scale, floor=0.0, ceiling=1.0)
-
-
 def _activity_terms(
     config: BorzoiTrackActivityConfig, target_length: int
 ) -> tuple[list[BorzoiActivityTerm], list[float]]:
     """Return per-track, per-interval terms whose weighted sum is the forward mean activity."""
-    # The prepared context places the first output bin at the target start.
-    bin_ids = np.arange(BORZOI_OUTPUT)
-    spans = [
-        _activity_signal_for_intervals(
-            bin_ids,
-            target_start=0,
-            target_end=target_length,
-            output_start=0,
-            output_resolution=float(BORZOI_OUTPUT_RESOLUTION),
-            intervals=[interval],
-        )
-        for interval in config.score_intervals or [BorzoiTrackInterval(start_bp=0, end_bp=target_length)]
-    ]
-    total_bins = sum(len(span) for span in spans) * len(config.borzoi_output_tracks)
-    weights: dict[tuple[int, int, int], float] = {}
-    for track in config.borzoi_output_tracks:
-        for span in spans:
-            key = (track, int(span[0]) + 1, int(span[-1]) + 1)
-            weights[key] = weights.get(key, 0.0) + len(span) / total_bins
-    terms = [BorzoiActivityTerm(track=t, bin_start=b0, bin_end=b1) for t, b0, b1 in weights]
-    return terms, list(weights.values())
+    keys, weights = activity_terms(
+        tracks=config.borzoi_output_tracks,
+        intervals=config.score_intervals,
+        target_length=target_length,
+        output_bins=BORZOI_OUTPUT,
+        output_resolution=BORZOI_OUTPUT_RESOLUTION,
+        model_name="Borzoi",
+    )
+    return [BorzoiActivityTerm(track=t, bin_start=b0, bin_end=b1) for t, b0, b1 in keys], weights
 
 
 def borzoi_track_activity_gradient_backward(
@@ -241,7 +166,7 @@ def borzoi_track_activity_gradient_backward(
     """
     if not input_sequences:
         return []
-    goal = _activity_goal(config)
+    goal = activity_goal(config.direction, config.activity_threshold)
     outputs: list[GradientConstraintOutput] = []
     for candidate in input_sequences:
         target = candidate[1]
@@ -301,7 +226,6 @@ def borzoi_track_activity_gradient_backward(
     supported_sequence_types=["dna"],
     input_labels=["Left Flank", InputSlot(label="Target", requires_logits=True), "Right Flank"],
     backward=borzoi_track_activity_gradient_backward,
-    backward_config=BorzoiTrackActivityConfig,
 )
 def borzoi_track_activity_constraint(
     input_sequences: list[tuple[Sequence, ...]],
@@ -341,6 +265,7 @@ def borzoi_track_activity_constraint(
         ),
     )
 
+    goal = activity_goal(config.direction, config.activity_threshold)
     outputs: list[ConstraintOutput] = []
     for (_, target_start, target_end), prediction_result in zip(prepared_candidates, result.results, strict=True):
         preds = np.asarray(prediction_result.predictions, dtype=np.float32)
@@ -348,16 +273,17 @@ def borzoi_track_activity_constraint(
             raise ValueError(f"Unexpected Borzoi ensemble prediction shape: {preds.shape}")
         replicate_signals = preds.mean(axis=1)
         signal = reduce_2d_by_method(replicate_signals, axis=0, method=config.borzoi_ensemble_reduce_method)
-        activity_signal = _activity_signal_for_intervals(
+        activity_signal = activity_signal_for_intervals(
             signal,
             target_start=target_start,
             target_end=target_end,
             output_start=prediction_result.output_start,
             output_resolution=float(prediction_result.output_resolution),
             intervals=config.score_intervals,
+            model_name="Borzoi",
         )
         activity = float(np.mean(activity_signal))
-        score = _score_activity(activity, config)
+        score = goal.loss(activity)
         outputs.append(
             ConstraintOutput(
                 score=score,

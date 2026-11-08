@@ -7,7 +7,7 @@ import pytest
 from proto_tools.tools.sequence_scoring.enformer import ENFORMER_OUTPUT, EnformerTermGradient
 
 from proto_language import enformer_track_activity_constraint, enformer_track_activity_gradient_backward
-from proto_language.constraint import BorzoiTrackInterval, EnformerTrackActivityConfig
+from proto_language.constraint import EnformerTrackActivityConfig, TrackInterval
 from proto_language.core import Sequence
 
 # Per-bin activity is the bin index; track 3 is twice track 1.
@@ -18,7 +18,7 @@ _TRACK_SCALE = {1: 1.0, 3: 2.0}
 def _config() -> EnformerTrackActivityConfig:
     return EnformerTrackActivityConfig(
         enformer_output_tracks=[1, 3],
-        score_intervals=[BorzoiTrackInterval(start_bp=0, end_bp=256), BorzoiTrackInterval(start_bp=384, end_bp=400)],
+        score_intervals=[TrackInterval(start_bp=0, end_bp=256), TrackInterval(start_bp=384, end_bp=400)],
         activity_threshold=10.0,
     )
 

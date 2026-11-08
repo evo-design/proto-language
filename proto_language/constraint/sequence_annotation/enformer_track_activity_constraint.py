@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any, Literal
 
 import numpy as np
@@ -22,22 +21,22 @@ from proto_tools.tools.sequence_scoring.enformer import (
     run_enformer,
     run_enformer_gradient,
 )
-from proto_tools.utils import ClippedLinearGoal, MinimizeGoal, NucleotideSequenceLogits, compose_terms
+from proto_tools.utils import MinimizeGoal, NucleotideSequenceLogits, compose_terms
 from pydantic import field_validator, model_validator
 
-from proto_language.constraint.constraint_registry import constraint
-from proto_language.constraint.sequence_annotation.borzoi_track_activity_constraint import (
-    BorzoiTrackInterval,
-    _activity_signal_for_intervals,
-)
+from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.sequence_annotation.chromatin_accessibility_morse_utils import (
+    ActivityDirection,
+    TrackInterval,
+    activity_goal,
+    activity_signal_for_intervals,
+    activity_terms,
     prepare_context_padded_candidate,
 )
-from proto_language.core import ConstraintOutput, GradientConstraintOutput, InputSlot, Sequence
+from proto_language.core import ConstraintOutput, GradientConstraintOutput, Sequence
 from proto_language.utils.base import BaseConfig, ConfigField
 
 _Organism = Literal["human", "mouse"]
-_Direction = Literal["maximize", "minimize"]
 _NUM_TRACKS = {"human": 5313, "mouse": 1643}
 
 
@@ -47,8 +46,8 @@ class EnformerTrackActivityConfig(BaseConfig):
     Attributes:
         organism (_Organism): Enformer species head to use.
         enformer_output_tracks (list[int]): Output track IDs to average before scoring.
-        score_intervals (list[BorzoiTrackInterval] | None): Target-relative intervals to score.
-        direction (_Direction): Whether high or low activity is preferred.
+        score_intervals (list[TrackInterval] | None): Target-relative intervals to score.
+        direction (ActivityDirection): Whether high or low activity is preferred.
         activity_threshold (float): Activity treated as saturating success.
         device (str): Device for Enformer inference.
         batch_size (int): Candidate sequences per batch.
@@ -61,12 +60,12 @@ class EnformerTrackActivityConfig(BaseConfig):
     enformer_output_tracks: list[int] = ConfigField(
         default=[0], title="Enformer Output Tracks", description="Enformer output track IDs to average before scoring."
     )
-    score_intervals: list[BorzoiTrackInterval] | None = ConfigField(
+    score_intervals: list[TrackInterval] | None = ConfigField(
         default=None,
         title="Score Intervals",
         description="Optional target-relative intervals to score. If omitted, scores the full target.",
     )
-    direction: _Direction = ConfigField(
+    direction: ActivityDirection = ConfigField(
         default="maximize", title="Direction", description="Whether high activity or low activity is preferred."
     )
     activity_threshold: float = ConfigField(
@@ -102,13 +101,6 @@ class EnformerTrackActivityConfig(BaseConfig):
         return self
 
 
-def _objective_goal(config: EnformerTrackActivityConfig) -> ClippedLinearGoal:
-    """Map raw activity to the forward's clipped 0-1 energy (lower is better)."""
-    if config.direction == "maximize":
-        return ClippedLinearGoal(scale=-1.0 / config.activity_threshold, offset=1.0, floor=0.0, ceiling=1.0)
-    return ClippedLinearGoal(scale=1.0 / config.activity_threshold, floor=0.0, ceiling=1.0)
-
-
 def _prepare(candidate: tuple[Sequence, ...], config: EnformerTrackActivityConfig) -> tuple[str, int, int]:
     return prepare_context_padded_candidate(
         candidate,
@@ -120,34 +112,25 @@ def _prepare(candidate: tuple[Sequence, ...], config: EnformerTrackActivityConfi
 
 
 def _activity_terms(
-    target_length: int, config: EnformerTrackActivityConfig
-) -> list[tuple[EnformerActivityTerm, float]]:
-    """Return (term, weight) pairs whose weighted sum equals the forward's mean activity."""
-    intervals = config.score_intervals or [BorzoiTrackInterval(start_bp=0, end_bp=target_length)]
-    bin_counts: dict[tuple[int, int], int] = {}
-    for interval in intervals:
-        if interval.end_bp > target_length:
-            raise ValueError(f"Enformer score interval {interval.start_bp}:{interval.end_bp} exceeds target length.")
-        # The output window starts at the target, matching slice_signal's bin overlap rule.
-        start = interval.start_bp // ENFORMER_OUTPUT_RESOLUTION
-        end = min(ENFORMER_OUTPUT, math.ceil(interval.end_bp / ENFORMER_OUTPUT_RESOLUTION))
-        if end > start:
-            bin_counts[(start + 1, end)] = bin_counts.get((start + 1, end), 0) + (end - start)
-    if not bin_counts:
-        raise ValueError("Enformer track activity found no output bins for the configured score intervals.")
-    total = sum(bin_counts.values()) * len(config.enformer_output_tracks)
-    return [
-        (EnformerActivityTerm(track=track, bin_start=bin_start, bin_end=bin_end), count / total)
-        for track in config.enformer_output_tracks
-        for (bin_start, bin_end), count in bin_counts.items()
-    ]
+    config: EnformerTrackActivityConfig, target_length: int
+) -> tuple[list[EnformerActivityTerm], list[float]]:
+    """Return per-track, per-interval terms whose weighted sum is the forward mean activity."""
+    keys, weights = activity_terms(
+        tracks=config.enformer_output_tracks,
+        intervals=config.score_intervals,
+        target_length=target_length,
+        output_bins=ENFORMER_OUTPUT,
+        output_resolution=ENFORMER_OUTPUT_RESOLUTION,
+        model_name="Enformer",
+    )
+    return [EnformerActivityTerm(track=t, bin_start=b0, bin_end=b1) for t, b0, b1 in keys], weights
 
 
 def enformer_track_activity_gradient_backward(
     input_sequences: list[tuple[Sequence, ...]],
     *,
     config: EnformerTrackActivityConfig,
-    temperature: float | None = 1.0,
+    temperature: float | None = None,
     soft: float = 1.0,
     hard: float = 0.0,
     **kwargs: Any,  # noqa: ARG001
@@ -158,7 +141,7 @@ def enformer_track_activity_gradient_backward(
         input_sequences (list[tuple[Sequence, ...]]): Left flank, target, right flank per
             proposal; the target carries ``(L, 4)`` logits in A,C,G,T order.
         config (EnformerTrackActivityConfig): Validated constraint configuration.
-        temperature (float | None): Optimizer-scheduled relaxation temperature.
+        temperature (float | None): Optimizer-scheduled softmax temperature; defaults to 1.0.
         soft (float): Optimizer-scheduled soft-sequence mixing coefficient.
         hard (float): Optimizer-scheduled straight-through hard-forward coefficient.
         kwargs (Any): Ignored; absorbs extra keyword arguments from the backward convention.
@@ -168,14 +151,14 @@ def enformer_track_activity_gradient_backward(
             score and only the target segment receives a non-zero gradient.
     """
     outputs: list[GradientConstraintOutput] = []
-    goal = _objective_goal(config)
+    goal = activity_goal(config.direction, config.activity_threshold)
     for candidate in input_sequences:
         target = candidate[1]
         assert target.logits is not None  # noqa: S101 -- the requires_logits input slot guarantees it
         logits = np.asarray(target.logits, dtype=float)
         full_sequence, target_start, target_end = _prepare(candidate, config)
         context_start = target_start - ENFORMER_OUTPUT_FLANK
-        weighted_terms = _activity_terms(target_end - target_start, config)
+        terms, weights = _activity_terms(config, target_end - target_start)
         result = run_enformer_gradient(
             EnformerGradientInput(
                 inputs=[
@@ -185,10 +168,10 @@ def enformer_track_activity_gradient_backward(
                         logits=NucleotideSequenceLogits(logits[config.trim_prefix_bp :].tolist()),
                     )
                 ],
-                temperature=temperature,
+                temperature=1.0 if temperature is None else temperature,
             ),
             EnformerGradientConfig(
-                gradient_terms=[term for term, _ in weighted_terms],
+                gradient_terms=terms,
                 species=config.organism,
                 device=config.device,
                 soft=soft,
@@ -196,17 +179,16 @@ def enformer_track_activity_gradient_backward(
             ),
         ).results[0]
         # Weighted MinimizeGoal terms compose to the mean activity and its gradient.
-        mean = compose_terms(
-            result.terms, goals=[MinimizeGoal()] * len(weighted_terms), weights=[w for _, w in weighted_terms]
-        )
+        mean = compose_terms(list(result.terms), goals=[MinimizeGoal()] * len(terms), weights=weights)
         activity = mean.objective_loss
         gradient = np.zeros_like(logits)
         gradient[config.trim_prefix_bp :] = goal.dloss_dvalue(activity) * np.asarray(mean.gradient)
+        loss = goal.loss(activity)
         outputs.append(
             GradientConstraintOutput(
                 gradient=(np.zeros((len(candidate[0]), 4)), gradient, np.zeros((len(candidate[2]), 4))),
-                loss=goal.loss(activity),
-                metrics={"enformer_track_activity": activity},
+                loss=loss,
+                metrics={"enformer_track_activity": activity, "enformer_track_activity_score": loss},
             )
         )
     return outputs
@@ -254,19 +236,20 @@ def enformer_track_activity_constraint(
             device=config.device,
         ),
     )
-    goal = _objective_goal(config)
+    goal = activity_goal(config.direction, config.activity_threshold)
     outputs: list[ConstraintOutput] = []
     for (_, target_start, target_end), prediction in zip(prepared, result.results, strict=True):
         signal = np.asarray(prediction.prediction, dtype=np.float32).mean(axis=1)
         activity = float(
             np.mean(
-                _activity_signal_for_intervals(
+                activity_signal_for_intervals(
                     signal,
                     target_start=target_start,
                     target_end=target_end,
                     output_start=prediction.output_start,
                     output_resolution=float(prediction.output_resolution),
                     intervals=config.score_intervals,
+                    model_name="Enformer",
                 )
             )
         )
