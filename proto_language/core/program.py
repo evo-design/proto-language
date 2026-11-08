@@ -11,7 +11,7 @@ optimizer that does not set its own. After the run, ``constructs`` hold the fina
 sequences, ``energy_scores`` reports the final-stage energies (lower is better), and
 ``export()`` / ``to_dataframe()`` / ``to_fasta()`` emit results. ``run(checkpoint_dir=...)``
 writes a JSON checkpoint after each stage so ``run(resume=True)`` continues after the
-last completed stage; ``deadline`` / ``stage_time_budget`` stop stages cooperatively.
+last completed stage; ``deadline`` stops stages cooperatively.
 
 Examples:
     Build a single-stage program and inspect its final joined sequence:
@@ -69,22 +69,6 @@ from proto_language.utils.io import (
 from proto_language.utils.serialization import make_json_safe
 
 logger = logging.getLogger(__name__)
-
-CHECKPOINT_VERSION = 1
-
-
-class ProgramDeadlineReached(RuntimeError):
-    """Raised when ``Program.run``'s deadline passes between stages.
-
-    The checkpoint for the last completed stage (if ``checkpoint_dir`` was given) is
-    written before raising, so ``run(resume=True)`` continues from the next stage.
-
-    Examples:
-        >>> try:
-        ...     program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)
-        ... except ProgramDeadlineReached:
-        ...     program.run(checkpoint_dir="ckpt", resume=True)
-    """
 
 
 class Program:
@@ -159,7 +143,7 @@ class Program:
         >>> mcmc_history = program.optimizers[1].history
 
         Checkpoint each stage and resume after an interruption (same seed):
-        >>> program.run(checkpoint_dir="ckpt", stage_time_budget=600)
+        >>> program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)
         >>> program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages
     """
 
@@ -241,8 +225,6 @@ class Program:
 
         self.current_stage = 0
         self._stage_results: list[dict[str, Any]] = []
-        self._deadline: float | None = None
-        self._stage_time_budget: float | None = None
         self._validate_program()
         logger.debug(f"Program initialized: optimizers={len(self.optimizers)}, constructs={len(self.constructs)}")
 
@@ -464,7 +446,6 @@ class Program:
         checkpoint_dir: Path | str | None = None,
         resume: bool = False,
         deadline: float | None = None,
-        stage_time_budget: float | None = None,
     ) -> None:
         """Execute the sequence optimization process for all optimizers sequentially.
 
@@ -474,7 +455,7 @@ class Program:
         Checkpoints are stage-boundary only: an interrupted stage reruns from its start
         on resume, which is deterministic because per-stage seeds derive from the
         program seed. Optimizers stop early (after a completed iteration) when the
-        deadline or stage budget passes and record ``stop_reason`` in the last history
+        deadline passes and record ``stop_reason`` in the last history
         entry's ``optimizer`` metadata; the truncated stage still counts as complete.
 
         Args:
@@ -485,13 +466,13 @@ class Program:
             resume (bool): Continue after the last checkpointed stage in
                 ``checkpoint_dir`` (starts fresh if none exists).
             deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
-                for the whole run.
-            stage_time_budget (float | None): Maximum seconds per stage.
+                for the whole run. Optimizers that cannot stop early (beam search) honor
+                it only between stages.
 
         Raises:
             ValueError: If ``resume`` is set without ``checkpoint_dir``, or the checkpoint
                 fingerprint does not match this program.
-            ProgramDeadlineReached: If the deadline passes before the last stage starts.
+            TimeoutError: If the deadline passes before the last stage starts.
         """
         if resume and checkpoint_dir is None:
             raise ValueError("resume=True requires checkpoint_dir")
@@ -516,21 +497,17 @@ class Program:
 
         seed_str = f", seed={self.seed}" if self.seed is not None else ""
         logger.info(f"Running program: {len(self.optimizers)} stage(s), num_results={self.num_results}{seed_str}")
-        self._deadline, self._stage_time_budget = deadline, stage_time_budget
-        try:
-            with dispatch_context, self._enter_compute(), self._log_duration("Program"):
-                for optimizer_stage_idx in range(self.current_stage, len(self.optimizers)):
-                    self.run_stage(optimizer_stage_idx)
-                    if ckpt_dir is not None:
-                        self._write_checkpoint(ckpt_dir, optimizer_stage_idx)
-                    remaining = len(self.optimizers) - optimizer_stage_idx - 1
-                    if remaining and deadline is not None and time.time() >= deadline:
-                        raise ProgramDeadlineReached(
-                            f"Deadline reached after stage {optimizer_stage_idx + 1}/{len(self.optimizers)}; "
-                            f"{remaining} stage(s) not run"
-                        )
-        finally:
-            self._deadline = self._stage_time_budget = None
+        with dispatch_context, self._enter_compute(), self._log_duration("Program"):
+            for optimizer_stage_idx in range(self.current_stage, len(self.optimizers)):
+                self.run_stage(optimizer_stage_idx, deadline=deadline)
+                if ckpt_dir is not None:
+                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx)
+                remaining = len(self.optimizers) - optimizer_stage_idx - 1
+                if remaining and deadline is not None and time.time() >= deadline:
+                    raise TimeoutError(
+                        f"Deadline reached after stage {optimizer_stage_idx + 1}/{len(self.optimizers)}; "
+                        f"{remaining} stage(s) not run"
+                    )
 
     def _checkpoint_fingerprint(self) -> dict[str, Any]:
         """Return the light program identity a checkpoint must match to be resumed."""
@@ -545,9 +522,7 @@ class Program:
         """Atomically write the cumulative checkpoint for a completed stage."""
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         payload = {
-            "version": CHECKPOINT_VERSION,
             "stage": stage_index,
-            "seed": self.seed,
             "fingerprint": self._checkpoint_fingerprint(),
             "state": self.serialize_state(),
             "energy_scores": self.optimizers[stage_index].energy_scores,
@@ -569,7 +544,7 @@ class Program:
         path = checkpoint_dir / f"stage_{stages[-1]}.json"
         payload = json.loads(path.read_text())
         expected = json.loads(json.dumps(self._checkpoint_fingerprint()))
-        if payload.get("version") != CHECKPOINT_VERSION or payload["fingerprint"] != expected:
+        if payload["fingerprint"] != expected:
             raise ValueError(
                 f"Checkpoint {path} does not match this program: "
                 f"checkpoint={payload['fingerprint']}, program={expected}"
@@ -587,6 +562,7 @@ class Program:
         stage_index: int,
         *,
         device: Literal["modal"] | None = None,
+        deadline: float | None = None,
     ) -> None:
         """Execute a specific optimization stage.
 
@@ -600,6 +576,8 @@ class Program:
         Args:
             stage_index (int): Zero-based index of the optimizer stage to run.
             device (Literal["modal"] | None): Route this stage's GPU tool calls to Modal.
+            deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
+                after which the optimizer stops cooperatively, if it supports early stops.
 
         Raises:
             IndexError: If stage_index is out of range.
@@ -636,11 +614,11 @@ class Program:
             self._clear_sequence_metadata()
 
             stage_start = time.perf_counter()
-            optimizer._arm_stop(self._deadline, self._stage_time_budget)
+            optimizer._arm_stop(deadline if optimizer._supports_early_stop else None)
             try:
                 optimizer.run()
             finally:
-                optimizer._stop_limit = None
+                optimizer._stop_deadline = None
             stage_elapsed = time.perf_counter() - stage_start
             if optimizer._stop_reason is not None and optimizer.history:
                 optimizer.history[-1]["optimizer"]["stop_reason"] = optimizer._stop_reason

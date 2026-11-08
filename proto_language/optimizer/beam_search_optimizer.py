@@ -121,8 +121,6 @@ class BeamSearchOptimizerConfig(BaseOptimizerConfig):
             iteration. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
-        plateau_patience (int | None): Completed iterations without improvement before stopping; None disables it.
-        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
     """
 
     # Required parameters
@@ -235,6 +233,7 @@ class BeamSearchOptimizer(Optimizer):
     # Class attribute required by OptimizerRegistry
     config_class = BeamSearchOptimizerConfig
     config: BeamSearchOptimizerConfig
+    _supports_early_stop = False  # Partial beams are shorter than the target segment
 
     def __init__(
         self,
@@ -381,19 +380,7 @@ class BeamSearchOptimizer(Optimizer):
         2. Generate K x N proposals (N per beam)
         3. Score all proposals using FULL accumulated sequence
         4. Select top K proposals and update beam states for next beam
-
-        Raises:
-            ValueError: If a program deadline, stage time budget, or plateau_patience applies.
         """
-        if self._stop_limit is not None:
-            raise ValueError(
-                "BeamSearchOptimizer does not support deadline/stage_time_budget: stopping between beams "
-                "would leave every beam shorter than the target segment, so no partial result is valid."
-            )
-        if self.config.plateau_patience is not None:
-            raise ValueError(
-                "BeamSearchOptimizer does not support plateau_patience: every beam must run to completion."
-            )
         with self._kv_cache_worker_context():
             try:
                 self._run_beam_search()

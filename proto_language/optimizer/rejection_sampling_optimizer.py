@@ -44,7 +44,7 @@ from proto_language.core import (
     Sequence,
 )
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import ConfigField, PlateauStopConfig
 from proto_language.utils.io import build_proposal_results
 
 logger = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ def _proposal_filter_metadata(proposal: dict[str, Any]) -> tuple[str, str | None
     return "passed", None
 
 
-class RejectionSamplingOptimizerConfig(BaseOptimizerConfig):
+class RejectionSamplingOptimizerConfig(PlateauStopConfig):
     """Configuration object for RejectionSamplingOptimizer.
 
     The Rejection Sampling optimizer generates or receives proposal sequences

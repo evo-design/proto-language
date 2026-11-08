@@ -53,7 +53,7 @@ from proto_language.optimizer.constraint_compiler import (
 )
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils import softmax
-from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import BaseConfig, ConfigField, PlateauStopConfig
 from proto_language.utils.gradients import MERGERS, GradientMergerName, align_norms, normalize_gradient
 from proto_language.utils.ml_optimizers import ML_OPTIMIZERS, AdamConfig, MLOptimizerType
 from proto_language.utils.scheduling import SCHEDULES, Schedule, Scheduler
@@ -109,7 +109,7 @@ class ConstraintWeightSchedule(BaseConfig):
         return self
 
 
-class GradientOptimizerConfig(BaseOptimizerConfig):
+class GradientOptimizerConfig(PlateauStopConfig):
     """Configuration for gradient-based sequence optimization.
 
     Each GradientOptimizer runs one mode (fixed or ramping soft, with optional

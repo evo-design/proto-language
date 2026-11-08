@@ -55,7 +55,7 @@ from proto_language.core.construct import Construct
 from proto_language.core.generator import Generator
 from proto_language.core.segment import Segment
 from proto_language.core.sequence import Sequence
-from proto_language.utils.base import BaseOptimizerConfig
+from proto_language.utils.base import BaseOptimizerConfig, PlateauStopConfig
 from proto_language.utils.io import (
     build_proposal_results,
     build_results,
@@ -125,6 +125,7 @@ class Optimizer(ABC):
     _require_non_empty_generators: bool = True
     _require_non_empty_constraints: bool = True
     _allow_unpopulated_constraint_inputs_without_generators: bool = False
+    _supports_early_stop: bool = True  # False: Program applies the deadline only between stages
     config: BaseOptimizerConfig
 
     @abstractmethod
@@ -184,7 +185,7 @@ class Optimizer(ABC):
         self.history: list[dict[str, Any]] = []
         self._initial_state: dict[str, Any] | None = None  # Captured on first run() for restart
         self._labels_deduplicated: bool = False
-        self._stop_limit: tuple[float, str] | None = None  # (epoch seconds, reason), armed by Program
+        self._stop_deadline: float | None = None  # time.time() seconds, armed by Program
         self._stop_reason: str | None = None
         self._plateau_best = math.inf  # Best (lowest) min energy this stage
         self._plateau_wait = 0  # Completed iterations since the last improvement
@@ -787,7 +788,7 @@ class Optimizer(ABC):
                 "num_results must be set. Set it via the optimizer config or use Program(num_results=...)."
             )
         self._reset_seed_state()
-        self._plateau_best, self._plateau_wait = math.inf, 0
+        self._plateau_best, self._plateau_wait = math.inf, 0  # Plateau tracking is per run
         if self._initial_state is None:
             self._capture_initial_state()
         else:
@@ -828,45 +829,34 @@ class Optimizer(ABC):
         self._labels_deduplicated = False
         self.history = []
 
-    def _arm_stop(self, deadline: float | None, stage_time_budget: float | None) -> None:
+    def _arm_stop(self, deadline: float | None) -> None:
         """Arm the cooperative stop checked by ``_should_stop``.
 
         Args:
             deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds).
-            stage_time_budget (float | None): Seconds this stage may run, counted from now.
         """
-        limits = []
-        if deadline is not None:
-            limits.append((deadline, "deadline"))
-        if stage_time_budget is not None:
-            limits.append((time.time() + stage_time_budget, "stage_time_budget"))
-        self._stop_limit = min(limits) if limits else None
+        self._stop_deadline = deadline
         self._stop_reason = None
-        self._plateau_best = math.inf
-        self._plateau_wait = 0
 
     def _should_stop(self) -> bool:
-        """Return True once a time limit has passed or the energy has plateaued.
+        """Return True once the armed deadline passes or the energy plateaus.
 
-        Optimizer loops call this after each completed iteration and break when it
-        returns True; the reason is kept in ``_stop_reason``. With
-        ``config.plateau_patience`` set, each call compares ``min(energy_scores)``
-        against the best value seen this stage (reset by ``_arm_stop``) and stops
-        with reason ``"plateau"`` after ``plateau_patience`` calls without a decrease
-        greater than ``config.plateau_min_delta``. This works without ``_arm_stop``.
+        Loops call this after each completed iteration; the reason goes to ``_stop_reason``.
 
         Returns:
             bool: Whether the current stage should stop early.
         """
-        patience = self.config.plateau_patience
+        config = self.config
+        patience = config.plateau_patience if isinstance(config, PlateauStopConfig) else None
         if patience is not None and self.energy_scores:
+            min_delta = config.plateau_min_delta if isinstance(config, PlateauStopConfig) else 0.0
             best = min(self.energy_scores)
-            if best < self._plateau_best - self.config.plateau_min_delta:
+            if best < self._plateau_best - min_delta:
                 self._plateau_best, self._plateau_wait = best, 0
             else:
                 self._plateau_wait += 1
-        if self._stop_limit is not None and time.time() >= self._stop_limit[0]:
-            self._stop_reason = self._stop_limit[1]
+        if self._stop_deadline is not None and time.time() >= self._stop_deadline:
+            self._stop_reason = "deadline"
             return True
         if patience is not None and self._plateau_wait >= patience:
             self._stop_reason = "plateau"

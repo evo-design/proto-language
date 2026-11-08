@@ -44,7 +44,7 @@ from proto_language.core import (
     Sequence,
 )
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import ConfigField, PlateauStopConfig
 from proto_language.utils.scheduling import SCHEDULES, Schedule, Scheduler
 
 logger = logging.getLogger(__name__)
@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 MAX_EXP_ARG = 700.0
 
 
-class MCMCOptimizerConfig(BaseOptimizerConfig):
+class MCMCOptimizerConfig(PlateauStopConfig):
     """Configuration object for MCMCOptimizer.
 
     This class defines configuration parameters for the Metropolis-Hastings MCMC

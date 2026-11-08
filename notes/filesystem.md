@@ -120,7 +120,7 @@ Useful public helpers:
 
 ## Checkpoints
 
-`Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences, that stage's energies, all stage results and histories so far, seed, and a fingerprint of stage count, optimizer classes, segment labels/lengths, and seed); `run(checkpoint_dir=..., resume=True)` loads the highest-numbered file and reruns from the next stage.
+`Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences, that stage's energies, all stage results and histories so far, and a fingerprint of stage count, optimizer classes, segment labels/lengths, and seed); `run(checkpoint_dir=..., resume=True)` loads the highest-numbered file and reruns from the next stage.
 
 ## Persistent Storage
 

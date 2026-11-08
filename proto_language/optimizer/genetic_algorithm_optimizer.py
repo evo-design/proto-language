@@ -24,12 +24,12 @@ from pydantic import model_validator
 
 from proto_language.core import Constraint, Construct, Generator, GeneratorInputType, Optimizer, Segment, Sequence
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import ConfigField, PlateauStopConfig
 
 logger = logging.getLogger(__name__)
 
 
-class GeneticAlgorithmOptimizerConfig(BaseOptimizerConfig):
+class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
     """Configuration for a general genetic algorithm optimizer.
 
     Attributes:

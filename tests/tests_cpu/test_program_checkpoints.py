@@ -8,7 +8,7 @@ import pytest
 from proto_tools.transforms.masking import MaskingStrategy
 
 from proto_language.constraint import gc_content_constraint
-from proto_language.core import Constraint, Construct, Optimizer, Program, ProgramDeadlineReached, Segment
+from proto_language.core import Constraint, Construct, Optimizer, Program, Segment
 from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
 from proto_language.optimizer import MCMCOptimizer, MCMCOptimizerConfig
 
@@ -56,20 +56,29 @@ def test_resume_fingerprint_mismatch_raises(tmp_path: Path) -> None:
         _make_program(seed=8).run(checkpoint_dir=tmp_path, resume=True)
 
 
-def test_stage_time_budget_stops_mcmc_early() -> None:
+def test_deadline_stops_mcmc_early() -> None:
     program = _make_program(num_stages=1, num_steps=1000)
-    program.run(stage_time_budget=0.0)
+    program.run(deadline=time.time() - 1)
     history = program.optimizers[0].history
     assert history[-1]["time_step"] == 1
-    assert history[-1]["optimizer"]["stop_reason"] == "stage_time_budget"
+    assert history[-1]["optimizer"]["stop_reason"] == "deadline"
 
 
 def test_deadline_between_stages_raises_after_checkpoint(tmp_path: Path) -> None:
     program = _make_program()
-    with pytest.raises(ProgramDeadlineReached):
+    with pytest.raises(TimeoutError, match="Deadline reached"):
         program.run(checkpoint_dir=tmp_path, deadline=time.time() - 1)
     assert program.current_stage == 1
     payload = json.loads((tmp_path / "stage_0.json").read_text())
     assert payload["stage"] == 0
     assert payload["histories"][0][-1]["optimizer"]["stop_reason"] == "deadline"
     assert not (tmp_path / "stage_1.json").exists()
+
+
+def test_deadline_not_armed_for_optimizers_without_early_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(MCMCOptimizer, "_supports_early_stop", False)
+    program = _make_program(num_stages=1, num_steps=3)
+    program.run(deadline=time.time() - 1)
+    history = program.optimizers[0].history
+    assert history[-1]["time_step"] == 3
+    assert "stop_reason" not in history[-1]["optimizer"]
