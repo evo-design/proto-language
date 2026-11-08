@@ -148,7 +148,9 @@ class MAPElitesOptimizer(Optimizer):
         """Seed the archive from the starting pool, then iterate mutate-score-insert."""
         self._prepare_run()
         self.archive = {}
-        self._score_and_insert()
+        # A length-only start has empty proposals; archive only real sequences (as MCMC scores only them).
+        if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
+            self._score_and_insert()
         self._save_snapshot(0)
         for step in range(1, self.num_steps + 1):
             if self.archive:
