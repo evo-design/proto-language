@@ -7,11 +7,14 @@ from typing import Any
 
 import pytest
 from proto_tools import InverseFoldingStructureInput
+from pydantic import ValidationError
 
 from proto_language.core import Segment
 from proto_language.generator import (
     ProteinMPNNGenerator,
     ProteinMPNNGeneratorConfig,
+    ProteinMPNNHomooligomerGenerator,
+    ProteinMPNNHomooligomerGeneratorConfig,
 )
 
 
@@ -153,49 +156,42 @@ class TestProteinMPNNGeneratorValidation:
             "full_sequence": "AAAAA/CCCCC",
         }
 
-    @pytest.mark.parametrize("homooligomer", [False, True])
-    def test_homooligomer_routes_to_tool(
-        self, monkeypatch: pytest.MonkeyPatch, sample_pdb_content: str, homooligomer: bool
+    def test_homooligomer_generator_calls_homooligomer_tool(
+        self, monkeypatch: pytest.MonkeyPatch, sample_pdb_content: str
     ) -> None:
-        """homooligomer=True calls the homooligomer sampler; False keeps the standard one."""
-        calls: list[tuple[str, Any, Any]] = []
+        """proteinmpnn-homooligomer calls the homooligomer sampler and rejects mismatched fixed positions."""
+        calls: list[tuple[Any, Any]] = []
 
-        def fake(name: str) -> Any:
-            def run(*, inputs: Any, config: Any) -> Any:
-                calls.append((name, inputs, config))
-                design = SimpleNamespace(
-                    chains=[SimpleNamespace(id="A", sequence="AAAAA")],
-                    designed=[True],
-                    metrics=SimpleNamespace(perplexity=1.0, sequence_recovery=1.0),
-                )
-                return SimpleNamespace(design_sets=[SimpleNamespace(complexes=[design])])
-
-            return run
+        def fake_run(*, inputs: Any, config: Any) -> Any:
+            calls.append((inputs, config))
+            design = SimpleNamespace(
+                chains=[SimpleNamespace(id="A", sequence="AAAAA")],
+                designed=[True],
+                metrics=SimpleNamespace(perplexity=1.0, sequence_recovery=1.0),
+            )
+            return SimpleNamespace(design_sets=[SimpleNamespace(complexes=[design])])
 
         module = import_module("proto_language.generator.proteinmpnn_generator")
-        monkeypatch.setattr(module, "run_proteinmpnn_sample", fake("standard"))
-        monkeypatch.setattr(module, "run_proteinmpnn_sample_homooligomer", fake("homo"))
+        monkeypatch.setattr(module, "run_proteinmpnn_sample_homooligomer", fake_run)
         chain_b = "\n".join(
             f"{line[:21]}B{line[22:]}" if line.startswith("ATOM") else line
             for line in sample_pdb_content.splitlines()
             if line != "END"
         )
         two_chain_pdb = sample_pdb_content.replace("END\n", "") + chain_b + "\nEND\n"
-        generator = ProteinMPNNGenerator(
-            ProteinMPNNGeneratorConfig(
-                structure_inputs=two_chain_pdb, homooligomer=homooligomer, model_choice="v_48_010"
-            )
+        generator = ProteinMPNNHomooligomerGenerator(
+            ProteinMPNNHomooligomerGeneratorConfig(structure_inputs=two_chain_pdb, model_choice="v_48_010")
         )
         generator.assign(Segment(sequence="CCCCC", sequence_type="protein"))
         generator.sample()
 
-        assert [c[0] for c in calls] == ["homo" if homooligomer else "standard"]
-        assert calls[0][2].model_choice == "v_48_010"
-        if homooligomer:
-            assert calls[0][1].inputs[0].protomer_chain_ids == ["A", "B"]
-            mismatched = InverseFoldingStructureInput(structure=two_chain_pdb, fixed_positions={"A": [1], "B": [2]})
-            with pytest.raises(ValueError, match="identical fixed_positions"):
-                module._to_homooligomer_input(mismatched)
+        assert len(calls) == 1
+        assert calls[0][0].inputs[0].protomer_chain_ids == ["A", "B"]
+        assert calls[0][1].model_choice == "v_48_010"
+        with pytest.raises(ValidationError, match="identical fixed_positions"):
+            ProteinMPNNHomooligomerGeneratorConfig(
+                structure_inputs={"structure": two_chain_pdb, "fixed_positions": {"A": [1], "B": [2]}}
+            )
 
     @pytest.mark.parametrize("sequence_type", ["dna", "rna"])
     def test_rejects_non_protein_segment(self, temp_pdb_file, sequence_type):

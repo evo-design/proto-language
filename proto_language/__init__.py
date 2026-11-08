@@ -168,6 +168,8 @@ from proto_language.generator import (
     ProGen2GeneratorConfig,
     ProteinMPNNGenerator,
     ProteinMPNNGeneratorConfig,
+    ProteinMPNNHomooligomerGenerator,
+    ProteinMPNNHomooligomerGeneratorConfig,
     RandomNucleotideGenerator,
     RandomNucleotideGeneratorConfig,
     RandomProteinGenerator,
@@ -389,6 +391,8 @@ __all__ = [
     # Inverse folding generators
     "ProteinMPNNGenerator",
     "ProteinMPNNGeneratorConfig",
+    "ProteinMPNNHomooligomerGenerator",
+    "ProteinMPNNHomooligomerGeneratorConfig",
     "FAMPNNGenerator",
     "FAMPNNGeneratorConfig",
     "LigandMPNNGenerator",

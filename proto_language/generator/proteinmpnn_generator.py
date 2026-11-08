@@ -14,7 +14,7 @@ from proto_tools import (
     run_proteinmpnn_sample,
     run_proteinmpnn_sample_homooligomer,
 )
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
@@ -61,11 +61,9 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
             - A list of strings or ``InverseFoldingStructureInput`` objects
             - A list of dicts with ``structure``, ``chains_to_redesign``, ``fixed_positions`` keys
 
-            These fields do not tie chains to a shared sequence unless ``homooligomer`` is set.
-        homooligomer (bool): Sample with ProteinMPNN's homooligomer tool, tying corresponding
-            positions across the redesigned chains (at least two, equal length) so every protomer
-            gets one shared sequence. Fixed positions must be identical across those chains.
-            Default: ``False``.
+            These fields do not tie chains to a shared sequence; for symmetric homo-oligomers, use
+            the ``proteinmpnn-homooligomer`` generator, or tie ``Segment``s on the generator and add
+            ``protein_symmetry_ring_constraint``.
         output_chain_id (str | None): For multi-chain sampling, write only this
             chain's generated sequence to the assigned segment. If unset, preserve
             ProteinMPNN's full output sequence.
@@ -156,11 +154,6 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
         title="Output Chain",
         description="When sampling a multi-chain structure, write only this chain's sequence to the target segment.",
     )
-    homooligomer: bool = ConfigField(
-        default=False,
-        title="Homooligomer",
-        description="Tie positions across the redesigned chains so all protomers share one sequence.",
-    )
 
     # Optional parameters.
     temperature: float = ConfigField(
@@ -217,6 +210,34 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
         return result
 
 
+class ProteinMPNNHomooligomerGeneratorConfig(ProteinMPNNGeneratorConfig):
+    """Configuration object for ProteinMPNNHomooligomerGenerator.
+
+    Same fields as ``ProteinMPNNGeneratorConfig``. The redesigned chains of each structure are
+    protomers (at least two, equal length) tied to one shared sequence, so their
+    ``fixed_positions`` must be identical; mismatches fail at config time.
+
+    Attributes:
+        model_choice (Literal["proteinmpnn", "v_48_002", "v_48_010", "v_48_030", "abmpnn", "soluble"]): Model
+            weights, as in ``ProteinMPNNGeneratorConfig``.
+        structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) whose redesigned
+            chains are the protomers to tie.
+        output_chain_id (str | None): Write only this protomer chain's sequence to the segment.
+        temperature (float): Sampling temperature in [0, 1].
+        excluded_amino_acids (list[str] | None): Amino acids to forbid.
+        batch_size (int): Sequences per GPU batch.
+        device (str): GPU device for inference.
+        verbose (bool): Whether to print status messages.
+    """
+
+    @model_validator(mode="after")
+    def check_protomer_fixed_positions(self) -> "ProteinMPNNHomooligomerGeneratorConfig":
+        """Reject structure inputs whose protomer chains have different fixed positions."""
+        for struct_input in self.structure_inputs or []:
+            _to_homooligomer_input(struct_input)
+        return self
+
+
 def _to_homooligomer_input(struct_input: InverseFoldingStructureInput) -> ProteinMPNNHomooligomerStructureInput:
     """Convert a per-chain structure input to a per-protomer homooligomer input."""
     chains = struct_input.chain_ids_to_redesign
@@ -232,45 +253,13 @@ def _to_homooligomer_input(struct_input: InverseFoldingStructureInput) -> Protei
     )
 
 
-@generator(
-    key="proteinmpnn",
-    label="ProteinMPNN Inverse Folding",
-    config=ProteinMPNNGeneratorConfig,
-    description="ProteinMPNN structure-conditioned protein sequence design",
-    uses_gpu=True,
-    tools_called=["proteinmpnn-sample", "proteinmpnn-sample-homooligomer"],
-    supported_sequence_types=["protein"],
-)
-@final
-class ProteinMPNNGenerator(Generator):
-    """Protein sequence generator using ProteinMPNN inverse folding model.
+class _ProteinMPNNBase(Generator):
+    """Shared sampling logic for the ProteinMPNN generators.
 
-    This generator uses ProteinMPNN to design protein sequences that are predicted
-    to fold into a given 3D backbone structure. Unlike mutation-based generators
-    that refine existing sequences, ProteinMPNN generates sequences directly from
-    structural information.
+    Subclasses choose the tool call via ``_run_tool``.
 
-    ProteinMPNN is particularly effective for:
-
-    - Redesigning existing proteins while maintaining fold
-    - Designing sequences for computationally generated backbones
-    - Creating sequence diversity for experimental screening
-    - Stabilizing protein structures through sequence optimization
-
-    Attributes:
-        batch_size (int): Number of sequences to generate per batch.
-
-    Example:
-        >>> from proto_language.generator import ProteinMPNNGenerator, ProteinMPNNGeneratorConfig
-        >>> from proto_language.core import Segment
-        >>> config = ProteinMPNNGeneratorConfig(
-        ...     structure_inputs="/path/to/backbone.pdb",
-        ...     temperature=0.1,
-        ... )
-        >>> gen = ProteinMPNNGenerator(config)
-        >>> segment = Segment(length=100, sequence_type="protein")
-        >>> gen.assign(segment)
-        >>> gen.sample()  # Generates num_proposals sequences from the backbone
+    Examples:
+        >>> issubclass(ProteinMPNNGenerator, _ProteinMPNNBase)  # True
     """
 
     input_type = GeneratorInputType.STRUCTURE
@@ -287,12 +276,23 @@ class ProteinMPNNGenerator(Generator):
         self.model_choice = config.model_choice
         self.structure_inputs = config.structure_inputs
         self.output_chain_id = config.output_chain_id
-        self.homooligomer = config.homooligomer
         self.temperature = config.temperature
         self.excluded_amino_acids = config.excluded_amino_acids
         self.batch_size = config.batch_size
         self.device = config.device
         self.verbose = config.verbose
+
+    def _run_tool(self, structure_inputs: list[InverseFoldingStructureInput], tool_kwargs: dict[str, Any]) -> Any:
+        """Run the ProteinMPNN sampling tool.
+
+        Args:
+            structure_inputs (list[InverseFoldingStructureInput]): Structures to sample from.
+            tool_kwargs (dict[str, Any]): Shared tool config fields.
+
+        Returns:
+            Any: Tool output with ``design_sets``.
+        """
+        raise NotImplementedError
 
     def _sample(self, structure_inputs: list[InverseFoldingStructureInput] | None = None) -> None:
         """Generate protein sequences using ProteinMPNN and update proposal sequences.
@@ -351,18 +351,7 @@ class ProteinMPNNGenerator(Generator):
             "verbose": self.verbose,
         }
 
-        if self.homooligomer:
-            result = run_proteinmpnn_sample_homooligomer(
-                inputs=ProteinMPNNHomooligomerSampleInput(
-                    inputs=[_to_homooligomer_input(s) for s in sampling_structure_inputs]
-                ),
-                config=ProteinMPNNHomooligomerSampleConfig(**tool_kwargs),
-            )
-        else:
-            result = run_proteinmpnn_sample(
-                inputs=InverseFoldingInput(inputs=sampling_structure_inputs),
-                config=ProteinMPNNSampleConfig(**tool_kwargs),
-            )
+        result = self._run_tool(sampling_structure_inputs, tool_kwargs)
         full_sequences: list[str] = []
         for design_set, struct_input in zip(result.design_sets, sampling_structure_inputs, strict=True):
             for design in design_set.complexes:
@@ -419,4 +408,107 @@ class ProteinMPNNGenerator(Generator):
         raise ValueError(
             f"output_chain_id {self.output_chain_id!r} not found among designed chains "
             f"{[chain.id for chain in designed_chains]} (chain_ids_to_redesign={chain_ids_to_redesign})"
+        )
+
+
+@generator(
+    key="proteinmpnn",
+    label="ProteinMPNN Inverse Folding",
+    config=ProteinMPNNGeneratorConfig,
+    description="ProteinMPNN structure-conditioned protein sequence design",
+    uses_gpu=True,
+    tools_called=["proteinmpnn-sample"],
+    supported_sequence_types=["protein"],
+)
+@final
+class ProteinMPNNGenerator(_ProteinMPNNBase):
+    """Protein sequence generator using ProteinMPNN inverse folding model.
+
+    This generator uses ProteinMPNN to design protein sequences that are predicted
+    to fold into a given 3D backbone structure. Unlike mutation-based generators
+    that refine existing sequences, ProteinMPNN generates sequences directly from
+    structural information.
+
+    ProteinMPNN is particularly effective for:
+
+    - Redesigning existing proteins while maintaining fold
+    - Designing sequences for computationally generated backbones
+    - Creating sequence diversity for experimental screening
+    - Stabilizing protein structures through sequence optimization
+
+    Attributes:
+        batch_size (int): Number of sequences to generate per batch.
+
+    Example:
+        >>> from proto_language.generator import ProteinMPNNGenerator, ProteinMPNNGeneratorConfig
+        >>> from proto_language.core import Segment
+        >>> config = ProteinMPNNGeneratorConfig(
+        ...     structure_inputs="/path/to/backbone.pdb",
+        ...     temperature=0.1,
+        ... )
+        >>> gen = ProteinMPNNGenerator(config)
+        >>> segment = Segment(length=100, sequence_type="protein")
+        >>> gen.assign(segment)
+        >>> gen.sample()  # Generates num_proposals sequences from the backbone
+    """
+
+    def _run_tool(self, structure_inputs: list[InverseFoldingStructureInput], tool_kwargs: dict[str, Any]) -> Any:
+        """Run the standard ProteinMPNN sampler.
+
+        Args:
+            structure_inputs (list[InverseFoldingStructureInput]): Structures to sample from.
+            tool_kwargs (dict[str, Any]): Shared tool config fields.
+
+        Returns:
+            Any: Tool output with ``design_sets``.
+        """
+        return run_proteinmpnn_sample(
+            inputs=InverseFoldingInput(inputs=structure_inputs),
+            config=ProteinMPNNSampleConfig(**tool_kwargs),
+        )
+
+
+@generator(
+    key="proteinmpnn-homooligomer",
+    label="ProteinMPNN Homooligomer",
+    config=ProteinMPNNHomooligomerGeneratorConfig,
+    description="ProteinMPNN design with one shared sequence tied across homo-oligomer protomers",
+    uses_gpu=True,
+    tools_called=["proteinmpnn-sample-homooligomer"],
+    supported_sequence_types=["protein"],
+)
+@final
+class ProteinMPNNHomooligomerGenerator(_ProteinMPNNBase):
+    """ProteinMPNN generator that ties all redesigned chains to one protomer sequence.
+
+    Example:
+        >>> config = ProteinMPNNHomooligomerGeneratorConfig(
+        ...     structure_inputs={"structure": "/path/to/dimer.pdb", "chains_to_redesign": ["A", "B"]},
+        ... )
+        >>> gen = ProteinMPNNHomooligomerGenerator(config)
+        >>> gen.assign(Segment(length=100, sequence_type="protein"))
+        >>> gen.sample()  # Each proposal is the shared protomer sequence, e.g. "MKV.../MKV..."
+    """
+
+    def __init__(self, config: ProteinMPNNHomooligomerGeneratorConfig) -> None:
+        """Initialize the homooligomer generator.
+
+        Args:
+            config (ProteinMPNNHomooligomerGeneratorConfig): Generator configuration.
+        """
+        super().__init__(config)
+
+    def _run_tool(self, structure_inputs: list[InverseFoldingStructureInput], tool_kwargs: dict[str, Any]) -> Any:
+        """Run ProteinMPNN's homooligomer sampler.
+
+        Args:
+            structure_inputs (list[InverseFoldingStructureInput]): Structures whose redesigned chains are protomers.
+            tool_kwargs (dict[str, Any]): Shared tool config fields.
+
+        Returns:
+            Any: Tool output with ``design_sets``.
+        """
+        return run_proteinmpnn_sample_homooligomer(
+            inputs=ProteinMPNNHomooligomerSampleInput(inputs=[_to_homooligomer_input(s) for s in structure_inputs]),
+            config=ProteinMPNNHomooligomerSampleConfig(**tool_kwargs),
         )

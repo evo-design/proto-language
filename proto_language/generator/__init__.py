@@ -18,7 +18,12 @@ from proto_language.generator.position_weight_generator import (
     PositionWeightGeneratorConfig,
 )
 from proto_language.generator.progen2_generator import ProGen2Generator, ProGen2GeneratorConfig
-from proto_language.generator.proteinmpnn_generator import ProteinMPNNGenerator, ProteinMPNNGeneratorConfig
+from proto_language.generator.proteinmpnn_generator import (
+    ProteinMPNNGenerator,
+    ProteinMPNNGeneratorConfig,
+    ProteinMPNNHomooligomerGenerator,
+    ProteinMPNNHomooligomerGeneratorConfig,
+)
 from proto_language.generator.random_nucleotide_generator import (
     RandomNucleotideGenerator,
     RandomNucleotideGeneratorConfig,
@@ -75,6 +80,8 @@ __all__ = [
     "LigandMPNNGeneratorConfig",
     "ProteinMPNNGenerator",
     "ProteinMPNNGeneratorConfig",
+    "ProteinMPNNHomooligomerGenerator",
+    "ProteinMPNNHomooligomerGeneratorConfig",
     # Binder design generators
     "FreeBindCraftGenerator",
     "FreeBindCraftGeneratorConfig",
