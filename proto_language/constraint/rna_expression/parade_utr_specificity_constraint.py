@@ -36,7 +36,7 @@ from proto_tools import (
 from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
-from proto_language.constraint.rna_expression.parade_utr_activity_constraint import (
+from proto_language.constraint.rna_expression.parade_utils import (
     batch_parade_logits,
     compose_parade_objective,
 )

@@ -5,8 +5,7 @@ predicted mRNA stability (the RNA/gDNA log-ratio). The raw log-ratio is mapped t
 ``[0, 1]`` energy through a sigmoid centred on ``sigmoid_center``; ``direction="max"``
 rewards high stability and ``direction="min"`` rewards low stability. The gradient
 (backward) mode optimizes the same sigmoid objective through ``parade-stability-gradient``.
-PARADE trained
-this model on 186-nt 3' UTRs, so score near that length.
+PARADE trained this model on 186-nt 3' UTRs, so score near that length.
 
 Examples:
     >>> from proto_language.core import Constraint, Segment
@@ -35,7 +34,7 @@ from proto_tools import (
 from proto_tools.utils import SigmoidGoal, compose_terms
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
-from proto_language.constraint.rna_expression.parade_utr_activity_constraint import batch_parade_logits
+from proto_language.constraint.rna_expression.parade_utils import batch_parade_logits
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY, sigmoid_score
@@ -162,7 +161,11 @@ def parade_utr_stability_gradient_backward(
             results[proposal_idx] = GradientConstraintOutput(
                 gradient=(gradient_array,),
                 loss=objective.objective_loss,
-                metrics={"direction": config.direction, "log_ratio": log_ratio, "loss": objective.objective_loss},
+                metrics={
+                    "direction": config.direction,
+                    "log_ratio": log_ratio,
+                    "parade_loss": objective.objective_loss,
+                },
             )
 
     assert all(result is not None for result in results)  # noqa: S101 -- every prepared proposal is assigned above

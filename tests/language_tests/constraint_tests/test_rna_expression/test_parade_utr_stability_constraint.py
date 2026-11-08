@@ -130,7 +130,7 @@ class TestBackward:
         assert len(result.gradient) == 1 and result.gradient[0].shape == (5, 4)
         np.testing.assert_allclose(result.gradient[0], -p * (1.0 - p) * np.asarray(grad_LxC))
         assert result.loss == pytest.approx(1.0 - p)
-        assert result.metrics["log_ratio"] == 1.0
+        assert result.metrics["log_ratio"] == 1.0 and result.metrics["parade_loss"] == result.loss
 
 
 class TestRegistry:
