@@ -123,6 +123,7 @@ class SurrogateOptimizerConfig(BaseOptimizerConfig):
     label="Surrogate Optimizer",
     config=SurrogateOptimizerConfig,
     description="Surrogate-assisted search for expensive scorers: generators propose a large candidate pool each round, a bootstrapped ridge-regression ensemble ranks candidates by lower confidence bound, and only the most promising few are scored with the real constraints.",
+    required_constraint_mode="discrete",
 )
 @final
 class SurrogateOptimizer(Optimizer):
@@ -184,7 +185,7 @@ class SurrogateOptimizer(Optimizer):
         self._prepare_run()
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         assert self.num_proposals is not None  # noqa: S101 -- mypy type narrowing
-        np_rng = np.random.default_rng(self._rng.getrandbits(64))
+        np_rng = np.random.default_rng(self.seed)
         scored_seqs: list[tuple[str, ...]] = []
         scored_energies: list[float] = []
         result_energies = [float("inf")] * self.num_results
