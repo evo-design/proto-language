@@ -388,15 +388,14 @@ class Program:
             - ``STRUCTURE``: ``generator.config.structure_inputs`` must be non-empty, or the stage must be a
               ``CyclingOptimizer`` (named pipeline or conditioning_fn supplies structures).
             - Logits: a generator that reads ``proposal.logits`` needs them on its segment: from the segment's
-              starting sequences, a ``GradientOptimizer`` stage (which seeds its target), or earlier stages whose
-              generators all keep logits. No other generator on that segment in the same stage may clear them.
+              starting sequences, a stage whose ``_seeded_logits_segments()`` includes it (e.g. ``GradientOptimizer``
+              seeds its target), or earlier stages whose generators all keep logits. No other generator on that segment in the same stage may clear them.
 
         Raises:
             ValueError: If any generator's declared ``input_type`` is not satisfied at its stage.
         """
         from proto_language.optimizer.beam_search_optimizer import BeamSearchOptimizer
         from proto_language.optimizer.cycling_optimizer import CyclingOptimizer
-        from proto_language.optimizer.gradient_optimizer import GradientOptimizer
 
         # Segments with a usable starting sequence going into each stage; grows as stages write to them.
         populated_segments: set[int] = {
@@ -414,8 +413,7 @@ class Program:
         }
 
         for stage_idx, optimizer in enumerate(self.optimizers):
-            if isinstance(optimizer, GradientOptimizer):
-                logits_segments.add(id(optimizer.target_segment))
+            logits_segments.update(id(segment) for segment in optimizer._seeded_logits_segments())
             self._check_logits_handoff(stage_idx, optimizer, logits_segments)
             # Cycling/BeamSearch supply input dynamically; skip the config-source check for those input_types.
             under_cycling = isinstance(optimizer, CyclingOptimizer)

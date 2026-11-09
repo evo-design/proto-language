@@ -969,6 +969,27 @@ class TestProgramGeneratorInputs:
 
         Program(optimizers=[opt1, opt2], num_results=2)
 
+    def test_logits_seeded_by_non_gradient_optimizer_ok(self):
+        """Any optimizer overriding ``_seeded_logits_segments`` satisfies a logits-reading generator."""
+        seg = Segment(sequence="MKKLLLAA", sequence_type="protein")
+        construct = Construct([seg])
+        sg = SemigreedyMutationGenerator(SemigreedyMutationGeneratorConfig())
+        sg.assign(seg)
+        with pytest.raises(ValueError, match="reads logits, but segment"):
+            Program(optimizers=[_mcmc(construct, [sg], [_protein_constraint(seg)])], num_results=2)
+
+        class _LogitsMCMC(MCMCOptimizer):
+            def _seeded_logits_segments(self):
+                return [seg]
+
+        opt = _LogitsMCMC(
+            constructs=[construct],
+            generators=[sg],
+            constraints=[_protein_constraint(seg)],
+            config=MCMCOptimizerConfig(num_results=2, num_steps=2),
+        )
+        Program(optimizers=[opt], num_results=2)
+
     def test_logits_after_mutation_stage_raises(self):
         """A mutation stage clears logits, so a later logits-reading generator has none."""
         seg = Segment(sequence="MKKLLLAA", sequence_type="protein")
