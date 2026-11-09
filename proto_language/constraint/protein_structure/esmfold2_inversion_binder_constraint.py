@@ -1,11 +1,5 @@
 """Hallucinate a protein binder against a fixed target with ESMFold2 inversion terms.
 
-Wraps the ``esmfold2-inversion-binder-gradient`` tool, which folds the fixed target with the
-designed binder and returns one raw value and gradient per requested term (inter-contact,
-epitope, intra-contact, globularity, pseudo-perplexity). The constraint composes the selected
-terms into one weighted loss with ``compose_terms``; every term is minimized. The forward mode
-runs the same tool on the one-hot binder without gradients, so its score equals the backward loss.
-
 Examples:
     >>> from proto_language.core import Constraint, Segment
     >>> binder = Segment(length=60, sequence_type="protein")
@@ -17,7 +11,6 @@ Examples:
     >>> scores = c.evaluate()  # list[float], one per proposal; lower = better binder
 """
 
-import logging
 from typing import Any, Literal
 
 import numpy as np
@@ -36,7 +29,7 @@ from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils import one_hot_protein_matrix
 from proto_language.utils.base import BaseConfig, ConfigField
 
-logger = logging.getLogger(__name__)
+_TOOL_FIELDS = ESMFold2BinderGradientConfig.model_fields
 
 
 class ESMFold2InversionBinderConfig(BaseConfig):
@@ -48,7 +41,7 @@ class ESMFold2InversionBinderConfig(BaseConfig):
             Required when ``term_weights`` includes ``"epitope"``.
         term_weights (dict[str, float]): Weight per tool term to compose; keys must be in
             the tool's catalog (``inter_contact``, ``epitope``, ``intra_contact``,
-            ``globularity``, ``plm_nll``).
+            ``globularity``, ``plm_nll``). Defaults to the tool's default terms at weight 1.
         epitope_contact_distance (float): Distance in angstroms defining a hotspot contact.
         model_checkpoint (Literal["esmfold2", "esmfold2-fast"]): ESMFold2 variant.
         plm_passes (int): Mask draws for the pseudo-perplexity term.
@@ -66,13 +59,15 @@ class ESMFold2InversionBinderConfig(BaseConfig):
         description="Target residues to contact, residue letter plus 1-indexed position (L15).",
     )
     term_weights: dict[str, float] = ConfigField(
-        default_factory=lambda: {"inter_contact": 1.0, "intra_contact": 1.0, "globularity": 1.0},
+        default_factory=lambda: {
+            term.id: 1.0 for term in _TOOL_FIELDS["gradient_terms"].get_default(call_default_factory=True)
+        },
         min_length=1,
         title="Term Weights",
         description="Weight per tool term: inter_contact, epitope, intra_contact, globularity, plm_nll.",
     )
     epitope_contact_distance: float = ConfigField(
-        default=12.0,
+        default=_TOOL_FIELDS["epitope_contact_distance"].default,
         gt=0,
         title="Epitope Contact Distance",
         description="Distance in angstroms defining a hotspot-binder contact.",
@@ -121,8 +116,8 @@ def _run_and_compose(
     soft: float,
     hard: float,
     compute_gradient: bool,
-) -> list[GradientConstraintOutput]:
-    """Run the binder tool on ``(logits, alphabet)`` pairs and compose the weighted terms."""
+) -> list[tuple[float, dict[str, Any], np.ndarray | None]]:
+    """Run the binder tool on ``(logits, alphabet)`` pairs; return ``(loss, term values, gradient)``."""
     names = list(config.term_weights)
     output = run_esmfold2_inversion_binder_gradient(
         ESMFold2BinderGradientInput(
@@ -148,20 +143,16 @@ def _run_and_compose(
             device=config.device,
         ),
     )
-    results = []
-    for (logits, _), result in zip(matrices, output.results, strict=True):
+    results: list[tuple[float, dict[str, Any], np.ndarray | None]] = []
+    for result in output.results:
         by_name = {answer.term.id: answer for answer in result.terms}
         terms = [by_name[name] for name in names]
         metrics: dict[str, Any] = {name: answer.term_value for name, answer in zip(names, terms, strict=True)}
         if compute_gradient:
             objective = compose_terms(terms, weights=[config.term_weights[name] for name in names])
-            loss, gradient = objective.objective_loss, np.asarray(objective.gradient, dtype=np.float64)
+            results.append((objective.objective_loss, metrics, np.asarray(objective.gradient, dtype=np.float64)))
         else:
-            loss = sum(config.term_weights[name] * metrics[name] for name in names)
-            gradient = np.zeros((len(logits), len(logits[0])))
-        results.append(
-            GradientConstraintOutput(gradient=(gradient,), loss=float(loss), metrics={"loss": loss, **metrics})
-        )
+            results.append((float(sum(config.term_weights[name] * metrics[name] for name in names)), metrics, None))
     return results
 
 
@@ -195,7 +186,7 @@ def esmfold2_inversion_binder_gradient_backward(
         matrices.append((np.asarray(seq.logits, dtype=float).tolist(), "".join(seq.ordered_vocab())))
     if not matrices:
         return []
-    return _run_and_compose(
+    outputs = _run_and_compose(
         matrices,
         config,
         temperature=config.temperature if temperature is None else temperature,
@@ -203,6 +194,11 @@ def esmfold2_inversion_binder_gradient_backward(
         hard=hard,
         compute_gradient=True,
     )
+    results = []
+    for loss, metrics, gradient in outputs:
+        assert gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
+        results.append(GradientConstraintOutput(gradient=(gradient,), loss=loss, metrics=metrics))
+    return results
 
 
 @constraint(
@@ -238,4 +234,4 @@ def esmfold2_inversion_binder_constraint(
     outputs = _run_and_compose(
         matrices, config, temperature=config.temperature, soft=1.0, hard=1.0, compute_gradient=False
     )
-    return [ConstraintOutput(score=out.loss, metadata=out.metrics) for out in outputs]
+    return [ConstraintOutput(score=loss, metadata=metrics) for loss, metrics, _ in outputs]
