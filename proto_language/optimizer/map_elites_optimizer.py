@@ -5,7 +5,9 @@ named as descriptors; their normalized scores are binned into a grid of cells an
 not count toward fitness. Fitness is the summed energy of the remaining scoring
 constraints, and filters still reject. Each iteration mutates randomly chosen elites
 with the stage's generators and keeps, per cell, the lowest-energy candidate. The run
-returns the best elites across cells, so the panel spans different descriptor regions.
+returns up to ``num_results`` distinct elites chosen by farthest-point sampling over
+cell coordinates (starting from the best elite), so the panel spans descriptor space;
+the final snapshot's ``optimizer_metadata["archive"]`` holds the full archive.
 
 Examples:
     >>> config = MAPElitesOptimizerConfig(num_iterations=10, descriptor_constraints=["gc"])
@@ -34,7 +36,8 @@ class MAPElitesOptimizerConfig(BaseOptimizerConfig):
         descriptor_constraints (list[str]): One or two scoring constraint labels defining the grid.
         bins_per_descriptor (int): Number of bins per descriptor over the [0, 1] score range.
         batch_size (int): Number of children mutated from random elites per iteration.
-        num_results (int | None): Number of elites to return; overrides program count.
+        num_results (int | None): Number of elites to return (fewer if the archive is smaller);
+            overrides program count.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
     """
@@ -66,12 +69,12 @@ class MAPElitesOptimizerConfig(BaseOptimizerConfig):
         default=None,
         ge=1,
         title="Design Candidates",
-        description="Number of best elites (one per cell) to return. Overrides program count.",
+        description="Number of elites (one per cell, spread over the grid) to return. Overrides program count.",
     )
 
 
 Cell = tuple[int, ...]
-Elite = tuple[list[Sequence], float]
+Elite = tuple[list[Sequence], float, list[float]]
 
 
 @optimizer(
@@ -84,9 +87,15 @@ Elite = tuple[list[Sequence], float]
 class MAPElitesOptimizer(Optimizer):
     """MAP-Elites optimizer keeping one lowest-energy elite per descriptor cell.
 
+    Results are ``num_results`` elites spread over the grid by deterministic farthest-point
+    sampling on cell coordinates, seeded with the best elite and ordered by energy. If the
+    archive has fewer cells, only the distinct elites are returned (with a warning), as
+    rejection sampling does; the next stage cycles them to fill its pool.
+
     Attributes:
         num_steps: Number of iterations.
-        archive: Mapping from descriptor cell to (per-segment sequences, fitness energy).
+        archive: Mapping from descriptor cell to (per-segment sequences, fitness energy,
+            normalized descriptor scores).
 
     Examples:
         >>> config = MAPElitesOptimizerConfig(num_iterations=50, descriptor_constraints=["gc"], num_results=4)
@@ -161,7 +170,7 @@ class MAPElitesOptimizer(Optimizer):
                 elites = list(self.archive.values())
                 parents = [self._rng.choice(elites) for _ in range(self.config.batch_size)]
                 for seg_idx, segment in enumerate(self.segments):
-                    segment.proposal_sequences = [copy.deepcopy(seqs[seg_idx]) for seqs, _ in parents]
+                    segment.proposal_sequences = [copy.deepcopy(seqs[seg_idx]) for seqs, _, _ in parents]
             self._rng.choice(self.generators).sample()
             self._score_and_insert()
             if step % self.tracking_interval == 0 or step == self.num_steps:
@@ -190,6 +199,7 @@ class MAPElitesOptimizer(Optimizer):
             if outcome != "accepted":
                 continue
             cell: list[int] = []
+            scores: list[float] = []
             fitness = self.energy_scores[i]
             for constraint, weighted in zip(self._descriptors, weighted_scores, strict=True):
                 fitness -= weighted[i]
@@ -197,32 +207,75 @@ class MAPElitesOptimizer(Optimizer):
                 # Tolerance absorbs rounding from undoing the weight.
                 if not -1e-9 <= score <= 1 + 1e-9:
                     raise ValueError(f"Descriptor {constraint.label!r} score {score} is outside [0, 1]")
+                scores.append(score)
                 cell.append(min(int(max(score, 0.0) * bins), bins - 1))
-            self._insert(tuple(cell), [copy.deepcopy(s.proposal_sequences[i]) for s in self.segments], fitness)
+            sequences = [copy.deepcopy(s.proposal_sequences[i]) for s in self.segments]
+            self._insert(tuple(cell), sequences, fitness, scores)
 
-    def _insert(self, cell: Cell, sequences: list[Sequence], fitness: float) -> None:
+    def _insert(self, cell: Cell, sequences: list[Sequence], fitness: float, descriptor_scores: list[float]) -> None:
         """Place a candidate in ``cell`` if the cell is empty or its elite has higher energy.
 
         Args:
             cell (Cell): Descriptor bin indices.
             sequences (list[Sequence]): Candidate sequences, one per segment.
             fitness (float): Candidate energy excluding descriptor constraints.
+            descriptor_scores (list[float]): Normalized descriptor scores, one per descriptor.
         """
         if not math.isnan(fitness) and (cell not in self.archive or self.archive[cell][1] > fitness):
-            self.archive[cell] = (sequences, fitness)
+            self.archive[cell] = (sequences, fitness, descriptor_scores)
+
+    def _select_cells(self, k: int) -> list[Cell]:
+        """Pick ``k`` archive cells by farthest-point sampling, seeded with the best elite.
+
+        Each pick maximizes the minimum squared distance to already-picked cells; ties go to
+        lower energy, then lower cell index, so selection is deterministic.
+
+        Args:
+            k (int): Number of cells to pick; must not exceed the archive size.
+
+        Returns:
+            list[Cell]: Picked cells, sorted by elite energy.
+        """
+        ranked = sorted(self.archive, key=lambda c: (self.archive[c][1], c))
+        picked = [ranked[0]]
+        min_dist = {c: sum((a - b) ** 2 for a, b in zip(c, ranked[0], strict=True)) for c in ranked[1:]}
+        while len(picked) < k:
+            nxt = max(min_dist, key=lambda c: min_dist[c])  # max() keeps the first (best-ranked) tie
+            picked.append(nxt)
+            del min_dist[nxt]
+            for c in min_dist:
+                min_dist[c] = min(min_dist[c], sum((a - b) ** 2 for a, b in zip(c, nxt, strict=True)))
+        return sorted(picked, key=lambda c: (self.archive[c][1], c))
 
     def _save_snapshot(self, step: int) -> None:
-        """Write the best elites (best energy first, padded by cycling) to results and snapshot."""
+        """Write the selected elites to results and save a snapshot (full archive on the final step)."""
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
-        elites = sorted(self.archive.values(), key=lambda e: e[1])
-        if elites:
-            picked = [elites[i % len(elites)] for i in range(self.num_results)]
+        metadata: dict[str, Any] = {
+            "type": "map-elites",
+            "num_iterations": self.num_steps,
+            "num_cells": len(self.archive),
+        }
+        if self.archive:
+            if len(self.archive) < self.num_results and step == self.num_steps:
+                logger.warning(
+                    f"MAP-Elites archive has only {len(self.archive)}/{self.num_results} cells; "
+                    "returning the distinct elites only."
+                )
+            cells = self._select_cells(min(self.num_results, len(self.archive)))
             for seg_idx, segment in enumerate(self.segments):
-                segment.result_sequences = [copy.deepcopy(seqs[seg_idx]) for seqs, _ in picked]
-            self.energy_scores = [energy for _, energy in picked]
+                segment.result_sequences = [copy.deepcopy(self.archive[c][0][seg_idx]) for c in cells]
+            self.energy_scores = [self.archive[c][1] for c in cells]
         else:
             self.energy_scores = [float("inf")] * self.num_results
-        self._save_progress_snapshot(
-            time_step=step,
-            optimizer_metadata={"type": "map-elites", "num_iterations": self.num_steps, "num_cells": len(self.archive)},
-        )
+        if step == self.num_steps:
+            labels = [d.label for d in self._descriptors]
+            metadata["archive"] = [
+                {
+                    "cell": list(cell),
+                    "sequences": [seq.sequence for seq in seqs],
+                    "energy": energy,
+                    "descriptor_scores": dict(zip(labels, scores, strict=True)),
+                }
+                for cell, (seqs, energy, scores) in sorted(self.archive.items())
+            ]
+        self._save_progress_snapshot(time_step=step, optimizer_metadata=metadata)

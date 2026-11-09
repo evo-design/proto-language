@@ -59,18 +59,40 @@ def test_archive_fills_cells_and_results_are_distinct() -> None:
     opt.run()
     assert len(opt.archive) > 1
     cells = {min(int(gc_fraction([(s,)], EmptyConfig())[0].score * 4), 3) for s in opt.segments[0].result_sequences}
-    best = sorted(energy for _, energy in opt.archive.values())[:3]
-    assert opt.energy_scores == best
+    assert opt.energy_scores[0] == min(energy for _, energy, _ in opt.archive.values())
     assert len(cells) == 3
+    archive = opt.history[-1]["optimizer"]["archive"]
+    assert len(archive) == len(opt.archive)
+    assert set(archive[0]["descriptor_scores"]) == {"gc"}
+
+
+def test_selection_spreads_across_descriptor_space() -> None:
+    opt = _build(["gc"], num_iterations=1)
+    seq = [Sequence("AAAA", sequence_type="dna")]
+    for cell, energy in [((0,), 0.1), ((1,), 0.2), ((2,), 0.3), ((3,), 0.9)]:
+        opt._insert(cell, seq, energy, [0.0])
+    # Lowest-energy-K would pick cells 0-2; farthest-point adds the far corner instead.
+    assert opt._select_cells(2) == [(0,), (3,)]
+
+
+def test_small_archive_returns_distinct_elites(caplog: pytest.LogCaptureFixture) -> None:
+    opt = _build(["gc"], num_iterations=1)
+    opt._prepare_run()
+    opt._insert((0,), [Sequence("AAAA", sequence_type="dna")], 0.1, [0.0])
+    opt._insert((2,), [Sequence("GGAA", sequence_type="dna")], 0.2, [0.5])
+    opt._save_snapshot(opt.num_steps)
+    assert [s.sequence for s in opt.segments[0].result_sequences] == ["AAAA", "GGAA"]
+    assert opt.energy_scores == [0.1, 0.2]
+    assert "only 2/3 cells" in caplog.text
 
 
 def test_child_replaces_elite_only_when_better() -> None:
     opt = _build(["gc"], num_iterations=1)
     seq = [Sequence("AAAA", sequence_type="dna")]
-    opt._insert((0,), seq, 0.5)
-    opt._insert((0,), seq, 0.7)
+    opt._insert((0,), seq, 0.5, [0.0])
+    opt._insert((0,), seq, 0.7, [0.0])
     assert opt.archive[(0,)][1] == 0.5
-    opt._insert((0,), seq, 0.1)
+    opt._insert((0,), seq, 0.1, [0.0])
     assert opt.archive[(0,)][1] == 0.1
 
 
