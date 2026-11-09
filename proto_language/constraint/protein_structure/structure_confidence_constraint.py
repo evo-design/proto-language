@@ -48,13 +48,14 @@ TOOL_AVAILABLE_METRICS: dict[str, set[str]] = {
     "boltz2": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "chai1": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "protenix": {"avg_plddt", "ptm", "iptm", "avg_pae"},
+    "opendde": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "alphafold2": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "alphafold2_binder": {"avg_plddt", "ptm", "iptm", "avg_pae", "iplddt", "ipae"},
 }
 PAE_MAXIMUM: float = 31.75  # Angstroms.
 COMPOSITE_REQUIRED_METRICS: frozenset[str] = frozenset({"avg_plddt", "iptm", "ptm", "avg_pae"})
 COMPOSITE_SUPPORTED_TOOLS: frozenset[str] = frozenset(
-    {"esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2"}
+    {"esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2"}
 )
 
 
@@ -84,6 +85,8 @@ def _predict_confidence_records(
     config: StructureBasedConstraintConfig,
     target_metric: str,
     precomputed_msas: list[ComplexMSAs] | None = None,
+    *,
+    needs_pae: bool = False,
 ) -> list[_StructureConfidenceRecord]:
     """Run the configured confidence predictor once and return canonical records.
 
@@ -95,6 +98,7 @@ def _predict_confidence_records(
     ``precomputed_msas`` (one :class:`ComplexMSAs` per proposal) is forwarded to
     ``predict_structures``; chains omitted from a bundle's ``per_chain`` stay
     single-sequence. The AF2 binder path has its own MSA handling and rejects it.
+    ``needs_pae`` turns on OpenDDE's ``include_pae_matrix``, without which it omits ``avg_pae``.
     """
     if config.structure_tool == "alphafold2_binder":
         if precomputed_msas is not None:
@@ -118,7 +122,10 @@ def _predict_confidence_records(
         chains = [{"sequence": seq.sequence, "entity_type": seq.sequence_type} for seq in proposal_tuple]
         complexes.append(Complex(chains=chains))
 
-    output = predict_structures(complexes, config.structure_tool, config.tool_config, msas=precomputed_msas)
+    tool_config = config.tool_config
+    if needs_pae and config.structure_tool == "opendde":
+        tool_config = tool_config.model_copy(update={"include_pae_matrix": True})
+    output = predict_structures(complexes, config.structure_tool, tool_config, msas=precomputed_msas)
     return [
         _StructureConfidenceRecord(metrics=dict(structure.metrics.items()), complex_structure=structure)
         for structure in output.structures
@@ -157,7 +164,7 @@ def _structure_confidence(
             f"Available metrics: {', '.join(sorted(available))}"
         )
 
-    records = _predict_confidence_records(proposals, config, target_metric)
+    records = _predict_confidence_records(proposals, config, target_metric, needs_pae=target_metric == "avg_pae")
 
     outcomes: list[tuple[float | None, _StructureConfidenceRecord | None]] = []
     for record, _proposal_tuple in zip(records, proposals, strict=True):
@@ -218,6 +225,7 @@ def _assemble_result(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
     ],
@@ -241,7 +249,7 @@ def structure_plddt_constraint(
     Note that for Boltz2, this is based on the ``"complex_plddt"`` score
     returned natively by the package.
 
-    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, AlphaFold2, AlphaFold2 binder
+    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, AlphaFold2, AlphaFold2 binder
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples of input sequences.
@@ -294,6 +302,7 @@ def structure_plddt_constraint(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
     ],
@@ -313,7 +322,7 @@ def structure_ptm_constraint(
     This constraint returns ``1.0 - ptm``, so lower scores indicate
     better predicted structure quality.
 
-    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, AlphaFold2, AlphaFold2 binder
+    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, AlphaFold2, AlphaFold2 binder
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples of input sequences.
@@ -363,6 +372,7 @@ def structure_ptm_constraint(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
     ],
@@ -383,7 +393,7 @@ def structure_iptm_constraint(
     This constraint returns ``1.0 - iptm``, so lower scores indicate
     better predicted interface quality.
 
-    **Supported tools**: ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, AlphaFold2, AlphaFold2 binder (NOT ESMFold v1)
+    **Supported tools**: ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, AlphaFold2, AlphaFold2 binder (NOT ESMFold v1)
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples of input sequences.
@@ -452,6 +462,7 @@ def structure_iptm_constraint(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
     ],
@@ -475,7 +486,7 @@ def structure_pae_constraint(
            by all major structure predictors).
         3. Returns that value without flipping the sign, as lower is better.
 
-    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, AlphaFold2, AlphaFold2 binder
+    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, AlphaFold2, AlphaFold2 binder
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples of input sequences.
@@ -634,6 +645,7 @@ def structure_ipae_constraint(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "alphafold2-prediction",
     ],
     category="protein_structure",
@@ -662,7 +674,7 @@ def structure_composite_constraint(
     (one ``predict_structures`` call instead of four) and exposes all metrics
     for post-hoc threshold labeling.
 
-    **Supported tools**: ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, AlphaFold2 (NOT ESMFold v1 —
+    **Supported tools**: ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, AlphaFold2 (NOT ESMFold v1 —
     it does not produce ``iptm`` and cannot handle multi-chain complexes, whereas
     ESMFold2 does both; NOT AF2 binder because its interface TM value is exposed
     as a differentiable objective rather than the same forward confidence metric
@@ -723,7 +735,9 @@ def structure_composite_constraint(
             f"structure-composite requires one of {sorted(COMPOSITE_SUPPORTED_TOOLS)}; got {config.structure_tool!r}."
         )
 
-    records = _predict_confidence_records(input_sequences, config, "avg_plddt", precomputed_msas=precomputed_msas)
+    records = _predict_confidence_records(
+        input_sequences, config, "avg_plddt", precomputed_msas=precomputed_msas, needs_pae=True
+    )
 
     results: list[ConstraintOutput] = []
     for record, proposal_tuple in zip(records, input_sequences, strict=True):

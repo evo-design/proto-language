@@ -137,6 +137,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
     """
 
     target_motif: str = ConfigField(

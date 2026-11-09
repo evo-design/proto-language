@@ -189,6 +189,7 @@ class NAMPNNMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
     """
 
     na_mpnn_config: NAMPNNSpecificityConfig = ConfigField(
@@ -222,6 +223,7 @@ class DeepPBSMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
     """
 
     deeppbs_config: DeepPBSSpecificityConfig = ConfigField(
