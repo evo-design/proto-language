@@ -1,7 +1,7 @@
 """ESM C protein perplexity constraint (dual-mode: discrete scoring + gradient).
 
 Takes one protein ``Segment`` and scores it by ESM C masked pseudo-log-likelihood,
-mirroring ``esm2-perplexity``: the default score is mean negative log-likelihood
+following ``esm2-perplexity`` scoring (without ``logit_scale`` or ``sequence_bias``): the default score is mean negative log-likelihood
 (lower is more natural), perplexity ``exp(mean_nll)`` is reported in metadata,
 and ``score_mode="ppl"`` makes forward and gradient modes use perplexity instead.
 """
@@ -75,10 +75,10 @@ class ESMCPerplexityConfig(BaseConfig):
     )
 
 
-def _run_esmc(logits: list[list[float]], config: ESMCPerplexityConfig, *, compute_gradient: bool) -> Any:
-    """Run ESM C masked PLL on one relaxed ``(L, 20)`` state and return its result."""
-    (result,) = run_esmc_gradient(
-        ESMCGradientInput(inputs=[logits], temperature=config.temperature),
+def _run_esmc(logits: list[list[list[float]]], config: ESMCPerplexityConfig, *, compute_gradient: bool) -> Any:
+    """Run ESM C masked PLL on relaxed ``(L, 20)`` states and return per-input results."""
+    return run_esmc_gradient(
+        ESMCGradientInput(inputs=logits, temperature=config.temperature),
         ESMCGradientConfig(
             model_checkpoint=config.model_checkpoint,
             hard=1.0 if config.use_ste else 0.0,
@@ -87,7 +87,6 @@ def _run_esmc(logits: list[list[float]], config: ESMCPerplexityConfig, *, comput
             device=config.device,
         ),
     ).results
-    return result
 
 
 def _esmc_metadata(nll: float, metrics: dict[str, Any], config: ESMCPerplexityConfig) -> dict[str, Any]:
@@ -104,10 +103,12 @@ def esmc_perplexity_gradient_backward(
     **kwargs: Any,  # noqa: ARG001
 ) -> list[GradientConstraintOutput]:
     """Compute ESM C mean-NLL (or perplexity) gradients."""
-    results: list[GradientConstraintOutput] = []
+    logits: list[list[list[float]]] = []
     for (binder_seq,) in input_sequences:
         assert binder_seq.logits is not None  # noqa: S101 -- input slot validation guarantees logits
-        result = _run_esmc(binder_seq.logits.tolist(), config, compute_gradient=True)
+        logits.append(binder_seq.logits.tolist())
+    results: list[GradientConstraintOutput] = []
+    for result in _run_esmc(logits, config, compute_gradient=True):
         (term,) = result.terms
         assert term.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
         nll = term.term_value
@@ -140,8 +141,8 @@ def esmc_perplexity_constraint(
 ) -> list[ConstraintOutput]:
     """Forward ESM C protein scoring via masked pseudo-log-likelihood."""
     results: list[ConstraintOutput] = []
-    for (binder_seq,) in input_sequences:
-        result = _run_esmc(one_hot_protein_matrix(binder_seq.sequence), config, compute_gradient=False)
+    one_hots = [one_hot_protein_matrix(binder_seq.sequence) for (binder_seq,) in input_sequences]
+    for result in _run_esmc(one_hots, config, compute_gradient=False):
         nll = result.terms[0].term_value
         score = masked_lm_score(nll, config.score_mode)
         results.append(ConstraintOutput(score=score, metadata=_esmc_metadata(nll, result.metrics, config)))

@@ -31,8 +31,8 @@ def test_forward_scores_from_tool_output(score_mode: Literal["nll", "ppl"], expe
     assert result.metadata["esmc_log_likelihood"] == -9.0
 
 
-@pytest.mark.parametrize("score_mode", ["nll", "ppl"])
-def test_backward_loss_matches_forward_on_one_hot(score_mode: Literal["nll", "ppl"]) -> None:
+@pytest.mark.parametrize(("score_mode", "grad_scale"), [("nll", 1.0), ("ppl", np.exp(2.0))])
+def test_backward_loss_matches_forward_on_one_hot(score_mode: Literal["nll", "ppl"], grad_scale: float) -> None:
     config = ESMCPerplexityConfig(temperature=1.0, device="cpu", score_mode=score_mode)
     seq = Sequence("MKTAY", "protein")
     seq.logits = np.array(one_hot_protein_matrix(seq.sequence), dtype=np.float64)
@@ -42,4 +42,4 @@ def test_backward_loss_matches_forward_on_one_hot(score_mode: Literal["nll", "pp
         (backward,) = esmc_perplexity_gradient_backward([(seq,)], config=config)
 
     assert backward.loss == pytest.approx(forward.score)
-    assert backward.gradient[0].shape == (5, 20)
+    np.testing.assert_allclose(backward.gradient[0], np.full((5, 20), 0.1 * grad_scale))
