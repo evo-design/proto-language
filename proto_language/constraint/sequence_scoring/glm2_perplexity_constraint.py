@@ -110,7 +110,8 @@ def _run_mixed_gradient(
     options = {
         "model_checkpoint": config.model_checkpoint,
         "batch_size": config.batch_size,
-        "hard": 1.0 if config.use_ste else 0.0,
+        # Forward scoring always uses the hard one-hot so it matches the discrete score.
+        "hard": 1.0 if config.use_ste or not compute_gradient else 0.0,
         "compute_gradient": compute_gradient,
         "device": config.device,
     }
