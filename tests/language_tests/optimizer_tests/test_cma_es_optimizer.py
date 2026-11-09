@@ -52,6 +52,8 @@ def test_energy_improves() -> None:
     for seq, energy in zip(seg.result_sequences, opt.energy_scores, strict=True):
         assert seq.logits is not None and seq.logits.shape == (10, len(seg.ordered_vocab()))
         assert energy == pytest.approx(1 - seq.sequence.count("W") / 10)
+        # Result logits are the learned mean (PWM): its argmax favours W, not the sampled draw.
+        assert (seq.logits.argmax(axis=1) == seg.ordered_vocab().index("W")).sum() > 0
 
 
 def test_requires_position_weight_generator() -> None:
