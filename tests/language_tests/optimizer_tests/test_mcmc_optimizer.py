@@ -149,6 +149,21 @@ class TestMCMCOptimizer:
         assert optimizer.energy_scores == [0.0, 5.0]
         assert (optimizer._swap_count, optimizer._accepted_swap_count) == (1, 1)
 
+    def test_replicas_ordered_coldest_first_with_swap_interval(self, monkeypatch):
+        """Results are coldest-first, temperatures are in metadata, swaps run every swap_interval steps."""
+        _, gen, constraint, segment = _setup_mcmc_components(num_results=3)
+        config = MCMCOptimizerConfig(num_results=3, num_steps=4, replica_temperatures=[5.0, 1.0, 2.0], swap_interval=3)
+        optimizer = MCMCOptimizer(
+            constructs=[Construct([segment])], generators=[gen], constraints=[constraint], config=config
+        )
+        swap_steps: list[int] = []
+        monkeypatch.setattr(optimizer, "_attempt_replica_swaps", swap_steps.append)
+
+        optimizer.run()
+
+        assert swap_steps == [3]
+        assert optimizer.history[-1]["optimizer"]["replica_temperatures"] == [1.0, 2.0, 5.0]
+
     def test_score_energy(self):
         """Tests the score_energy method."""
         optimizer, _, _, segment = _setup_mcmc_components(gc_target_range=(40.0, 60.0))

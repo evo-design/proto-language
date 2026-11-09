@@ -91,7 +91,12 @@ class MCMCOptimizerConfig(BaseOptimizerConfig):
 
         replica_temperatures (list[float] | None): Parallel tempering: one positive multiplier
             on the scheduled temperature per trajectory (length ``num_results``). ``None``
-            disables replica exchange. Swaps are attempted every step. Default: ``None``.
+            disables replica exchange. Only the coldest replica (lowest multiplier, normally
+            1.0) samples the target distribution; hotter replicas are exploration chains.
+            Results are ordered coldest-first. Default: ``None``.
+
+        swap_interval (int): Attempt replica swaps every this many steps so chains
+            decorrelate between exchanges. Ignored without ``replica_temperatures``. Default: 1.
 
         verbose (bool): Whether to print detailed progress information at each
             step, including energy statistics and temperature. Default: ``False``.
@@ -147,7 +152,13 @@ class MCMCOptimizerConfig(BaseOptimizerConfig):
     replica_temperatures: list[float] | None = ConfigField(
         default=None,
         title="Replica Temperatures",
-        description="Per-trajectory multipliers on the scheduled temperature; enables parallel tempering.",
+        description="Parallel-tempering temperature multipliers; only the coldest samples the target.",
+    )
+    swap_interval: int = ConfigField(
+        default=1,
+        ge=1,
+        title="Swap Interval",
+        description="Attempt replica swaps every N steps (parallel tempering only).",
     )
 
     @model_validator(mode="after")
@@ -182,6 +193,11 @@ class MCMCOptimizer(Optimizer):
     Each trajectory (result index) is independent. For each trajectory, the best proposal
     (lowest energy) is selected, then MH acceptance is applied to decide whether to
     accept or reject that proposal. If rejected, the trajectory keeps its previous state.
+
+    With ``replica_temperatures`` (parallel tempering), adjacent-temperature trajectories
+    exchange states every ``swap_interval`` steps. Only the coldest replica samples the
+    target distribution; the hotter ones are exploration chains. Results are ordered
+    coldest-first and each snapshot records ``replica_temperatures`` in result order.
 
     Attributes:
         num_results: Number of result sequences to optimize in parallel.
@@ -257,7 +273,11 @@ class MCMCOptimizer(Optimizer):
         self.max_temperature: float = config.max_temperature
         self.min_temperature: float = config.min_temperature
         self._temperature_schedule = self._build_temperature_schedule(config)
-        self._replica_temperatures = config.replica_temperatures
+        # Sorted ascending so result index 0 is the coldest (target-sampling) replica.
+        self._replica_temperatures = (
+            None if config.replica_temperatures is None else sorted(config.replica_temperatures)
+        )
+        self._swap_interval = config.swap_interval
 
     def run(self) -> None:
         """Execute Metropolis-Hastings MCMC sampling for sequence optimization.
@@ -339,7 +359,7 @@ class MCMCOptimizer(Optimizer):
             self._select_topk_with_mcmc_acceptance(step, old_result_sequences)
 
             # 6. Parallel tempering: swap states between adjacent temperatures
-            if self._replica_temperatures is not None:
+            if self._replica_temperatures is not None and step % self._swap_interval == 0:
                 self._attempt_replica_swaps(step)
 
             # Save snapshot and log at tracking interval or final step
@@ -467,6 +487,7 @@ class MCMCOptimizer(Optimizer):
             "accepted_proposal_count": self._proposal_outcomes.count("accepted"),
         }
         if self._replica_temperatures is not None:
+            metadata["replica_temperatures"] = list(self._replica_temperatures)
             metadata["swap_count"] = self._swap_count
             metadata["accepted_swap_count"] = self._accepted_swap_count
         return metadata
