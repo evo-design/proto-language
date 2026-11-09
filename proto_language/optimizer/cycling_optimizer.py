@@ -286,6 +286,7 @@ class CyclingOptimizer(Optimizer):
 
     config_class = CyclingOptimizerConfig
     config: CyclingOptimizerConfig
+    _supports_early_stop = True
     _require_non_empty_constraints = False
 
     def __init__(

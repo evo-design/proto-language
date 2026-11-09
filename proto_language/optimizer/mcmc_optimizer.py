@@ -204,6 +204,7 @@ class MCMCOptimizer(Optimizer):
     # Class attribute required by OptimizerRegistry
     config_class = MCMCOptimizerConfig
     config: MCMCOptimizerConfig
+    _supports_early_stop = True
 
     def __init__(
         self,

@@ -202,6 +202,7 @@ class GeneticAlgorithmOptimizer(Optimizer):
     config_class = GeneticAlgorithmOptimizerConfig
     _require_non_empty_generators = False
     config: GeneticAlgorithmOptimizerConfig
+    _supports_early_stop = True
 
     def __init__(
         self,

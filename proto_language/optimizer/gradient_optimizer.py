@@ -495,6 +495,7 @@ class GradientOptimizer(Optimizer):
     # Class attribute required by OptimizerRegistry
     config_class = GradientOptimizerConfig
     config: GradientOptimizerConfig
+    _supports_early_stop = True
 
     def __init__(
         self,

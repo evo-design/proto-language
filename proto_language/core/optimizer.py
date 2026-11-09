@@ -125,7 +125,7 @@ class Optimizer(ABC):
     _require_non_empty_generators: bool = True
     _require_non_empty_constraints: bool = True
     _allow_unpopulated_constraint_inputs_without_generators: bool = False
-    _supports_early_stop: bool = True  # False: Program applies the deadline only between stages
+    _supports_early_stop: bool = False  # Opt-in once run() checks _should_stop(); else deadline is between stages
     config: BaseOptimizerConfig
 
     @abstractmethod

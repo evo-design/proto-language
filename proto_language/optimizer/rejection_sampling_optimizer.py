@@ -231,6 +231,7 @@ class RejectionSamplingOptimizer(Optimizer):
     _require_non_empty_generators = False
     _allow_unpopulated_constraint_inputs_without_generators = True
     config: RejectionSamplingOptimizerConfig
+    _supports_early_stop = True
 
     def __init__(
         self,

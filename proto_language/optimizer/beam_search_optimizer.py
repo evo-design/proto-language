@@ -233,7 +233,6 @@ class BeamSearchOptimizer(Optimizer):
     # Class attribute required by OptimizerRegistry
     config_class = BeamSearchOptimizerConfig
     config: BeamSearchOptimizerConfig
-    _supports_early_stop = False  # Partial beams are shorter than the target segment
 
     def __init__(
         self,

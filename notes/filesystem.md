@@ -122,6 +122,8 @@ Useful public helpers:
 
 `Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences, that stage's energies, all stage results and histories so far, and a fingerprint of stage count, optimizer classes, segment labels/lengths, and seed); `run(checkpoint_dir=..., resume=True)` loads the highest-numbered file and reruns from the next stage.
 
+`run(deadline=...)` takes an absolute `time.time()` deadline. Optimizers that opt in via `_supports_early_stop = True` (MCMC, genetic algorithm, cycling, gradient, rejection sampling) stop mid-stage; others (e.g. beam search, whose partial beams are shorter than the target) only stop between stages. The deadline is deliberately wall-clock, unlike proto-tools' monotonic in-process timeouts, so it survives checkpoint/resume and supports "stop at 5pm" semantics.
+
 ## Persistent Storage
 
 Persistent storage — model weights, tool environments, micromamba, databases, and package caches — is handled in the tools layer of the larger proto framework. The `proto-tools` submodule owns the `PROTO_*` environment variables that control these locations, and language generators/constraints inherit them through the tool calls they make.
