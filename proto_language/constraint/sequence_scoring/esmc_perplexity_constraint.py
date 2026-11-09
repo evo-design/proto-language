@@ -1,8 +1,8 @@
 """ESM C protein perplexity constraint (dual-mode: discrete scoring + gradient).
 
 Takes one protein ``Segment`` and scores it by ESM C masked pseudo-log-likelihood,
-following ``esm2-perplexity`` scoring (without ``logit_scale`` or ``sequence_bias``): the default score is mean negative log-likelihood
-(lower is more natural), perplexity ``exp(mean_nll)`` is reported in metadata,
+following ``esm2-perplexity`` scoring (without its ``logit_scale`` or ``sequence_bias``):
+the default score is mean negative log-likelihood (lower is more natural), perplexity ``exp(mean_nll)`` is reported in metadata,
 and ``score_mode="ppl"`` makes forward and gradient modes use perplexity instead.
 """
 
