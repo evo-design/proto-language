@@ -123,6 +123,11 @@ class TestBackward:
             (result,) = parade_utr_stability_gradient_backward(
                 [(seq,)], config=ParadeUTRStabilityConfig(direction="max", temperature=0.7, device="cpu")
             )
+        with patch(f"{_MODULE}.run_parade_stability") as mock_fwd:
+            mock_fwd.return_value = _stability_output([1.0])
+            (forward,) = parade_utr_stability_constraint(
+                [(seq,)], ParadeUTRStabilityConfig(direction="max", device="cpu")
+            )
         tool_input, tool_config = mock_run.call_args[0]
         assert tool_input.temperature == 0.7 and tool_config.compute_gradient is True
         # forward 'max' loss is 1 - sigmoid(log_ratio); gradient scales by -p (1 - p)
@@ -130,6 +135,7 @@ class TestBackward:
         assert len(result.gradient) == 1 and result.gradient[0].shape == (5, 4)
         np.testing.assert_allclose(result.gradient[0], -p * (1.0 - p) * np.asarray(grad_LxC))
         assert result.loss == pytest.approx(1.0 - p)
+        assert result.loss == pytest.approx(forward.score)
         assert result.metrics["log_ratio"] == 1.0 and result.metrics["parade_loss"] == result.loss
 
 
