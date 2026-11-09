@@ -24,6 +24,15 @@ def a_fraction(input_sequences: list[tuple[Sequence, ...]], config: EmptyConfig)
     return [ConstraintOutput(score=s.sequence.count("A") / len(s.sequence)) for (s,) in input_sequences]
 
 
+def raw_score(input_sequences: list[tuple[Sequence, ...]], config: EmptyConfig) -> list[ConstraintOutput]:
+    """Return an out-of-range raw score."""
+    del config
+    return [ConstraintOutput(score=1.5) for _ in input_sequences]
+
+
+raw_score._constraint_allow_raw_scores = True  # type: ignore[attr-defined]
+
+
 def _build(descriptors: list[str], num_iterations: int = 20) -> MAPElitesOptimizer:
     segment = Segment(sequence="ACGTACGTACGT", sequence_type="dna", label="dna")
     generator = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig())
@@ -58,11 +67,18 @@ def test_archive_fills_cells_and_results_are_distinct() -> None:
 def test_child_replaces_elite_only_when_better() -> None:
     opt = _build(["gc"], num_iterations=1)
     seq = [Sequence("AAAA", sequence_type="dna")]
-    assert opt._insert((0,), seq, 0.5)
-    assert not opt._insert((0,), seq, 0.7)
+    opt._insert((0,), seq, 0.5)
+    opt._insert((0,), seq, 0.7)
     assert opt.archive[(0,)][1] == 0.5
-    assert opt._insert((0,), seq, 0.1)
+    opt._insert((0,), seq, 0.1)
     assert opt.archive[(0,)][1] == 0.1
+
+
+def test_descriptor_out_of_range_raises() -> None:
+    opt = _build(["gc"])
+    opt.constraints[0]._function = raw_score
+    with pytest.raises(ValueError, match="outside"):
+        opt.run()
 
 
 def test_unknown_descriptor_raises() -> None:

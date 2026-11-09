@@ -117,7 +117,7 @@ class MAPElitesOptimizer(Optimizer):
             clear_tool_cache (int | bool | list[str]): Tool cache size limit, clear flag, or tool names.
 
         Raises:
-            ValueError: If a descriptor label is unknown or names a filter constraint.
+            ValueError: If a descriptor label is unknown, names a filter, or has zero weight.
         """
         self.config = config
         super().__init__(
@@ -143,6 +143,8 @@ class MAPElitesOptimizer(Optimizer):
                 raise ValueError(
                     f"Descriptor constraint {label!r} is a filter; descriptors must be scoring constraints"
                 )
+            if by_label[label].weight == 0:
+                raise ValueError(f"Descriptor constraint {label!r} must have a nonzero weight")
             self._descriptors.append(by_label[label])
         self.archive: dict[Cell, Elite] = {}
 
@@ -150,7 +152,7 @@ class MAPElitesOptimizer(Optimizer):
         """Seed the archive from the starting pool, then iterate mutate-score-insert."""
         self._prepare_run()
         self.archive = {}
-        # A length-only start has empty proposals; archive only real sequences (as MCMC scores only them).
+        # Skip scoring a length-only (empty) starting pool.
         if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
             self._score_and_insert()
         self._save_snapshot(0)
@@ -171,35 +173,43 @@ class MAPElitesOptimizer(Optimizer):
                     self.custom_logging(step, self.segments)
 
     def _score_and_insert(self) -> None:
-        """Score the proposal pool and place each accepted proposal in its descriptor cell."""
+        """Score the proposal pool and place each accepted proposal in its descriptor cell.
+
+        Raises:
+            RuntimeError: If descriptor scores are unavailable (scorers were grouped by the compiler).
+            ValueError: If a descriptor score falls outside [0, 1].
+        """
         self.score_energy()
+        weighted_scores = []
+        for constraint in self._descriptors:
+            if constraint.label not in self._last_constraint_scores:
+                raise RuntimeError(f"No per-constraint scores for descriptor {constraint.label!r}")
+            weighted_scores.append(self._last_constraint_scores[constraint.label])
+        bins = self.config.bins_per_descriptor
         for i, outcome in enumerate(self._proposal_outcomes):
             if outcome != "accepted":
                 continue
             cell: list[int] = []
             fitness = self.energy_scores[i]
-            for constraint in self._descriptors:
-                meta = constraint.inputs[0].proposal_sequences[i]._constraints_metadata[constraint.label]
-                fitness -= meta["weighted_score"]
-                score = min(max(float(meta["score"]), 0.0), 1.0)
-                cell.append(min(int(score * self.config.bins_per_descriptor), self.config.bins_per_descriptor - 1))
+            for constraint, weighted in zip(self._descriptors, weighted_scores, strict=True):
+                fitness -= weighted[i]
+                score = weighted[i] / constraint.weight
+                # Tolerance absorbs rounding from undoing the weight.
+                if not -1e-9 <= score <= 1 + 1e-9:
+                    raise ValueError(f"Descriptor {constraint.label!r} score {score} is outside [0, 1]")
+                cell.append(min(int(max(score, 0.0) * bins), bins - 1))
             self._insert(tuple(cell), [copy.deepcopy(s.proposal_sequences[i]) for s in self.segments], fitness)
 
-    def _insert(self, cell: Cell, sequences: list[Sequence], fitness: float) -> bool:
+    def _insert(self, cell: Cell, sequences: list[Sequence], fitness: float) -> None:
         """Place a candidate in ``cell`` if the cell is empty or its elite has higher energy.
 
         Args:
             cell (Cell): Descriptor bin indices.
             sequences (list[Sequence]): Candidate sequences, one per segment.
             fitness (float): Candidate energy excluding descriptor constraints.
-
-        Returns:
-            bool: Whether the candidate became the cell's elite.
         """
-        if math.isnan(fitness) or (cell in self.archive and self.archive[cell][1] <= fitness):
-            return False
-        self.archive[cell] = (sequences, fitness)
-        return True
+        if not math.isnan(fitness) and (cell not in self.archive or self.archive[cell][1] > fitness):
+            self.archive[cell] = (sequences, fitness)
 
     def _save_snapshot(self, step: int) -> None:
         """Write the best elites (best energy first, padded by cycling) to results and snapshot."""
