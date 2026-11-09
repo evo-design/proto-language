@@ -30,7 +30,7 @@ from pydantic import field_validator, model_validator
 from typing_extensions import Self
 
 from proto_language.constraint.constraint_registry import constraint
-from proto_language.core import ConstraintOutput, Sequence
+from proto_language.core import ConstraintOutput, Sequence, return_invalid_dna_chars
 from proto_language.utils.base import BaseConfig, ConfigField
 
 logger = logging.getLogger(__name__)
@@ -131,8 +131,12 @@ class SpliceSiteConfig(BaseConfig):
     @field_validator("left_context", "right_context")
     @classmethod
     def normalize_context(cls, v: str) -> str:
-        """Uppercase context and strip whitespace."""
-        return "".join(v.upper().split())
+        """Uppercase context, strip whitespace, and require A/C/G/T/N."""
+        v = "".join(v.upper().split())
+        invalid = return_invalid_dna_chars(v, additional_valid_chars="N")
+        if invalid:
+            raise ValueError(f"Context has invalid nucleotide characters: {', '.join(sorted(invalid))}")
+        return v
 
     @model_validator(mode="after")
     def validate_positions(self) -> Self:
