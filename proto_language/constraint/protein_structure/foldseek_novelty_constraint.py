@@ -6,8 +6,8 @@ searched with the proto-tools ``foldseek-search`` tool, either on the public Fol
 
 - ``metric="tm_score"`` (local only; the server returns no TM-scores): 0.0 while the top
   query-normalized TM-score is at or below ``max_tm_score``, rising linearly to 1.0 at TM 1.0.
-- ``metric="evalue"``: 0.0 while the best e-value is at or above ``max_evalue``, rising
-  linearly in log10 to 1.0 at ``evalue_tolerance_decades`` orders of magnitude below it.
+- ``metric="evalue"``: 1.0 if any hit has an e-value at or below ``max_evalue``, else 0.0.
+  Filtered here because the public server ignores ``foldseek_config.evalue``.
 
 No hits scores 0.0.
 
@@ -20,7 +20,6 @@ Examples:
     >>> c.config.metric  # 'evalue'
 """
 
-import math
 from typing import Any, Literal
 
 from proto_tools import Complex, FoldseekSearchConfig, FoldseekSearchInput, predict_structures, run_foldseek_search
@@ -46,9 +45,7 @@ class FoldseekNoveltyConfig(StructureBasedConstraintConfig):
         metric (Literal['evalue', 'tm_score']): Hit statistic to score; ``tm_score`` needs local search.
         max_tm_score (float): Query-normalized TM-score to the closest hit above which the
             proposal is penalized.
-        max_evalue (float): Best-hit e-value below which the proposal is penalized.
-        evalue_tolerance_decades (float): Orders of magnitude below ``max_evalue`` at which the
-            penalty reaches 1.0.
+        max_evalue (float): E-value at or below which a hit counts as a known homolog (evalue metric).
         foldseek_config (FoldseekSearchConfig): Foldseek settings, including ``search_mode``
             (remote server or local) and ``local_db``.
     """
@@ -76,13 +73,7 @@ class FoldseekNoveltyConfig(StructureBasedConstraintConfig):
         default=1e-3,
         gt=0.0,
         title="Max E-value",
-        description="Best-hit e-value below which proposals are penalized.",
-    )
-    evalue_tolerance_decades: float = ConfigField(
-        default=10.0,
-        gt=0.0,
-        title="E-value Tolerance (decades)",
-        description="Orders of magnitude below max_evalue where the penalty reaches 1.",
+        description="E-value at or below which a hit counts as a known homolog (evalue metric).",
     )
     foldseek_config: FoldseekSearchConfig = ConfigField(
         default_factory=FoldseekSearchConfig,
@@ -145,8 +136,7 @@ def foldseek_novelty_constraint(
             score = calculate_percentage_range_deviation(100.0 * (top_tm or 0.0), 0.0, 100.0 * config.max_tm_score)
         else:
             top_id = best.target_id if best else None
-            decades = math.log10(config.max_evalue / max(best.evalue, 1e-300)) if best else 0.0
-            score = min(max(decades / config.evalue_tolerance_decades, 0.0), 1.0)
+            score = 1.0 if best and best.evalue <= config.max_evalue else 0.0
         metadata: dict[str, Any] = {
             "best_evalue": best.evalue if best else None,
             "top_tm_score": top_tm,

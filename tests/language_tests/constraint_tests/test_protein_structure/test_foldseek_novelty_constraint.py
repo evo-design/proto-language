@@ -38,7 +38,8 @@ def _hit(target_id: str, query_tm: float, evalue: float = 1e-3) -> FoldseekHit:
     ("config", "hits", "expected_score"),
     [
         (FoldseekNoveltyConfig(), [], 0.0),  # no hits: novel
-        (FoldseekNoveltyConfig(), [_hit("a", 0.6, 1e-2), _hit("b", 0.8, 1e-8)], 0.5),  # 5 of 10 decades
+        (FoldseekNoveltyConfig(), [_hit("a", 0.6, 1e-2)], 0.0),  # no hit at or below max_evalue
+        (FoldseekNoveltyConfig(), [_hit("a", 0.6, 1e-2), _hit("b", 0.8, 1e-8)], 1.0),  # significant hit
         (
             FoldseekNoveltyConfig(metric="tm_score", foldseek_config={"search_mode": "local", "local_db": "/dbs/pdb"}),
             [_hit("a", 0.6), _hit("b", 0.8)],
