@@ -16,7 +16,7 @@ from tests.helpers.mock_structure import MockStructure
 _MODULE = "proto_language.constraint.protein_structure.foldseek_novelty_constraint"
 
 
-def _hit(target_id: str, query_tm: float) -> FoldseekHit:
+def _hit(target_id: str, query_tm: float, evalue: float = 1e-3) -> FoldseekHit:
     return FoldseekHit(
         database="local_db",
         target_id=target_id,
@@ -28,32 +28,40 @@ def _hit(target_id: str, query_tm: float) -> FoldseekHit:
         query_end=50,
         target_start=1,
         target_end=50,
-        evalue=1e-3,
+        evalue=evalue,
         bit_score=40.0,
         metrics=FoldseekHitMetrics(alignment_tm_score=0.9, query_tm_score=query_tm, target_tm_score=0.6),
     )
 
 
 @pytest.mark.parametrize(
-    ("hits", "expected_score"),
+    ("config", "hits", "expected_score"),
     [
-        ([], 0.0),  # no hits: novel
-        ([_hit("a", 0.6), _hit("b", 0.8)], 0.6),  # top query TM 0.8 -> (80 - 50) / 50
+        (FoldseekNoveltyConfig(), [], 0.0),  # no hits: novel
+        (FoldseekNoveltyConfig(), [_hit("a", 0.6, 1e-2), _hit("b", 0.8, 1e-8)], 0.5),  # 5 of 10 decades
+        (
+            FoldseekNoveltyConfig(metric="tm_score", foldseek_config={"search_mode": "local", "local_db": "/dbs/pdb"}),
+            [_hit("a", 0.6), _hit("b", 0.8)],
+            0.6,  # top query TM 0.8 -> (80 - 50) / 50
+        ),
     ],
 )
-def test_foldseek_novelty_scores_top_query_tm(hits, expected_score):
-    """Folds the proposal, searches the local DB and scores the top query TM-score."""
+def test_foldseek_novelty_scores_closest_hit(config, hits, expected_score):
+    """Folds the proposal, runs Foldseek with the given search mode and scores the closest hit."""
     structure = MockStructure()
     prediction = StructurePredictionOutput(structures=[structure])
     search = FoldseekSearchOutput(ticket_id="", hits=hits, num_hits=len(hits), databases_queried=["db"], result_url="")
-    config = FoldseekNoveltyConfig(foldseek_db="/dbs/pdb")
     with (
         patch(f"{_MODULE}.predict_structures", return_value=prediction),
         patch(f"{_MODULE}.run_foldseek_search", return_value=search) as mock_search,
     ):
         (out,) = foldseek_novelty_constraint([(Sequence("MKTAYIAKQRQISFVK", "protein"),)], config)
 
-    search_config = mock_search.call_args.args[1]
-    assert (search_config.search_mode, search_config.local_db) == ("local", "/dbs/pdb")
+    assert mock_search.call_args.args[1] is config.foldseek_config
     assert out.score == pytest.approx(expected_score)
     assert out.structures == (structure,)
+
+
+def test_foldseek_novelty_tm_score_requires_local():
+    with pytest.raises(ValueError, match="search_mode='local'"):
+        FoldseekNoveltyConfig(metric="tm_score")
