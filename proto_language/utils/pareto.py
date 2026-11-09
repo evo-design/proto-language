@@ -2,6 +2,8 @@
 
 import math
 
+import numpy as np
+
 from proto_language.core import Constraint, Segment, Sequence
 
 
@@ -43,31 +45,28 @@ def non_dominated_sort(objective_vectors: list[list[float]], violations: list[fl
     n = len(objective_vectors)
     if n == 0:
         return []
-    if violations is None:
-        violations = [0.0] * n
+    objectives = np.asarray(objective_vectors, dtype=float).reshape(n, -1)
+    violation = np.zeros(n) if violations is None else np.asarray(violations, dtype=float)
 
-    domination_counts = [0] * n
-    dominated_by: list[list[int]] = [[] for _ in range(n)]
-    for i in range(n):
-        for j in range(i + 1, n):
-            if constrained_dominates(objective_vectors[i], objective_vectors[j], violations[i], violations[j]):
-                dominated_by[i].append(j)
-                domination_counts[j] += 1
-            elif constrained_dominates(objective_vectors[j], objective_vectors[i], violations[j], violations[i]):
-                dominated_by[j].append(i)
-                domination_counts[i] += 1
+    # dominates[i, j]: i constrained-dominates j. ~any(>) rather than all(<=) keeps NaN semantics.
+    a, b = objectives[:, None, :], objectives[None, :, :]
+    pareto = ~(a > b).any(axis=2) & (a < b).any(axis=2)
+    feasible = violation <= 0
+    dominates_matrix = np.where(feasible[:, None] & feasible[None, :], pareto, violation[:, None] < violation[None, :])
 
+    counts = dominates_matrix.sum(axis=0)
+    remaining = np.ones(n, dtype=bool)
+    front = np.flatnonzero(counts == 0)
     fronts: list[list[int]] = []
-    current_front = [idx for idx, count in enumerate(domination_counts) if count == 0]
-    while current_front:
-        fronts.append(current_front)
-        next_front = []
-        for idx in current_front:
-            for dominated_idx in dominated_by[idx]:
-                domination_counts[dominated_idx] -= 1
-                if domination_counts[dominated_idx] == 0:
-                    next_front.append(dominated_idx)
-        current_front = next_front
+    while front.size:
+        fronts.append(front.tolist())
+        remaining[front] = False
+        sub = dominates_matrix[front]
+        counts = counts - sub.sum(axis=0)
+        nxt = np.flatnonzero(remaining & (counts == 0))
+        # Order like sequential peeling: by position of the last dominator in this front, then index.
+        last_dominator = front.size - 1 - np.argmax(sub[::-1, nxt], axis=0)
+        front = nxt[np.lexsort((nxt, last_dominator))]
     return fronts
 
 

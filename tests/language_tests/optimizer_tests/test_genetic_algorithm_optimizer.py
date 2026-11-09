@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 
+import numpy as np
 import pytest
 from pydantic import BaseModel
 
@@ -18,6 +19,7 @@ from proto_language.core import (
 from proto_language.generator import ESM2Generator, ESM2GeneratorConfig
 from proto_language.optimizer import GeneticAlgorithmOptimizer, GeneticAlgorithmOptimizerConfig
 from proto_language.utils.pareto import (
+    constrained_dominates,
     crowding_distance,
     dominates,
     non_dominated_sort,
@@ -483,6 +485,43 @@ def test_constrained_dominance_ranks_feasible_then_lower_violation() -> None:
     fronts = non_dominated_sort(objectives, [2.0, 0.0, 0.5, 1.0])
     assert fronts == [[1], [2], [3], [0]]
     assert nsga2_select_survivors(objectives, 2, [2.0, 0.0, 0.5, 1.0]) == [1, 2]
+
+
+def _reference_non_dominated_sort(objectives: list[list[float]], violations: list[float]) -> list[list[int]]:
+    """Original pure-Python non-dominated sort, kept as the equivalence oracle."""
+    n = len(objectives)
+    counts = [0] * n
+    dominated_by: list[list[int]] = [[] for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            if constrained_dominates(objectives[i], objectives[j], violations[i], violations[j]):
+                dominated_by[i].append(j)
+                counts[j] += 1
+            elif constrained_dominates(objectives[j], objectives[i], violations[j], violations[i]):
+                dominated_by[j].append(i)
+                counts[i] += 1
+    fronts, front = [], [idx for idx, count in enumerate(counts) if count == 0]
+    while front:
+        fronts.append(front)
+        nxt = []
+        for idx in front:
+            for dominated_idx in dominated_by[idx]:
+                counts[dominated_idx] -= 1
+                if counts[dominated_idx] == 0:
+                    nxt.append(dominated_idx)
+        front = nxt
+    return fronts
+
+
+def test_non_dominated_sort_matches_reference_on_ties_and_non_finite() -> None:
+    rng = np.random.default_rng(0)
+    values = [0.0, 0.5, 1.0, float("inf"), float("nan")]
+    for _ in range(50):
+        n, m = int(rng.integers(1, 41)), int(rng.integers(1, 4))
+        objectives = rng.choice(values, size=(n, m)).tolist()
+        violations = rng.choice([0.0, 0.0, 0.5, 1.0, float("inf"), float("nan")], size=n).tolist()
+        assert non_dominated_sort(objectives, violations) == _reference_non_dominated_sort(objectives, violations)
+        assert non_dominated_sort(objectives) == _reference_non_dominated_sort(objectives, [0.0] * n)
 
 
 def test_genetic_algorithm_constrained_dominance_changes_survivors() -> None:
