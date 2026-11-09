@@ -4,8 +4,7 @@ Folds each protein(s) + ligand complex with the proto-tools ``boltz2-affinity`` 
 predicted binding. ``metric="probability"`` scores ``1 - affinity_probability_binary`` (the binder
 probability); ``metric="affinity"`` linearly penalizes the predicted ``affinity_pred_value``
 (log10 IC50 in μM) above ``target_affinity``, reaching 1.0 at ``target_affinity + affinity_tolerance``.
-Input chains are passed through like ``boltz2-binding-strength``; each complex needs at least one
-protein and exactly one ligand (SMILES) segment.
+Each complex needs at least one protein and exactly one ligand (SMILES) segment.
 
 Examples:
     Score a designed protein against a fixed ligand by binder probability:
