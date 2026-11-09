@@ -1,0 +1,122 @@
+"""Primer3 oligo thermodynamics constraint (Tm, hairpin and homodimer stability).
+
+Scores DNA oligos with the proto-tools ``primer3-thermodynamics`` tool. Three penalties in ``[0, 1]``
+are averaged: Tm outside ``[tm_min, tm_max]`` (linear, 1.0 at ``tm_tolerance`` °C outside), and
+hairpin / homodimer ΔG below ``hairpin_dg_min`` / ``homodimer_dg_min`` (linear, 1.0 at
+``dg_tolerance`` kcal/mol more stable than the threshold).
+
+Examples:
+    Keep a 20-nt primer at Tm 58-62 °C without stable hairpins or self-dimers:
+    >>> from proto_language.constraint import ConstraintRegistry
+    >>> from proto_language.core import Segment
+    >>> primer = Segment(sequence="ACCCACTCCTCCACCTTTGA", sequence_type="dna")
+    >>> c = ConstraintRegistry.create(
+    ...     "primer3-thermodynamics", segments=[primer], config_dict={"tm_min": 58.0, "tm_max": 62.0}
+    ... )
+    >>> c.config.hairpin_dg_min  # -2.0
+"""
+
+from proto_tools import Primer3ThermodynamicsConfig, Primer3ThermodynamicsInput, run_primer3_thermodynamics
+from pydantic import model_validator
+
+from proto_language.constraint.constraint_registry import constraint
+from proto_language.core import ConstraintOutput, Sequence
+from proto_language.utils import MAX_ENERGY
+from proto_language.utils.base import BaseConfig, ConfigField
+
+
+class Primer3ThermodynamicsConstraintConfig(BaseConfig):
+    """Configuration for the Primer3 thermodynamics constraint.
+
+    Attributes:
+        tm_min (float): Minimum acceptable melting temperature (°C).
+        tm_max (float): Maximum acceptable melting temperature (°C).
+        tm_tolerance (float): °C outside ``[tm_min, tm_max]`` at which the Tm penalty reaches 1.0.
+        hairpin_dg_min (float): Hairpin ΔG (kcal/mol) below which the oligo is penalized.
+        homodimer_dg_min (float): Homodimer ΔG (kcal/mol) below which the oligo is penalized.
+        dg_tolerance (float): kcal/mol below a ΔG threshold at which that penalty reaches 1.0.
+        primer3_config (Primer3ThermodynamicsConfig): Ionic and oligo conditions for Primer3.
+    """
+
+    tm_min: float = ConfigField(default=55.0, title="Min Tm (°C)", description="Minimum acceptable Tm (°C).")
+    tm_max: float = ConfigField(default=65.0, title="Max Tm (°C)", description="Maximum acceptable Tm (°C).")
+    tm_tolerance: float = ConfigField(
+        default=10.0,
+        gt=0.0,
+        title="Tm Tolerance (°C)",
+        description="°C outside [tm_min, tm_max] at which the Tm penalty reaches 1.0.",
+    )
+    hairpin_dg_min: float = ConfigField(
+        default=-2.0,
+        title="Min Hairpin ΔG (kcal/mol)",
+        description="Hairpin ΔG (kcal/mol) below which the oligo is penalized.",
+    )
+    homodimer_dg_min: float = ConfigField(
+        default=-6.0,
+        title="Min Homodimer ΔG (kcal/mol)",
+        description="Homodimer ΔG (kcal/mol) below which the oligo is penalized.",
+    )
+    dg_tolerance: float = ConfigField(
+        default=5.0,
+        gt=0.0,
+        title="ΔG Tolerance (kcal/mol)",
+        description="kcal/mol below a ΔG threshold at which that penalty reaches 1.0.",
+    )
+    primer3_config: Primer3ThermodynamicsConfig = ConfigField(
+        default_factory=Primer3ThermodynamicsConfig,
+        title="Primer3 Config",
+        description="Ionic and oligo conditions for Primer3.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_tm_range(self) -> "Primer3ThermodynamicsConstraintConfig":
+        if self.tm_min > self.tm_max:
+            raise ValueError(f"tm_min ({self.tm_min}) must be <= tm_max ({self.tm_max}).")
+        return self
+
+
+@constraint(
+    key="primer3-thermodynamics",
+    label="Primer3 Thermodynamics",
+    config=Primer3ThermodynamicsConstraintConfig,
+    description="Penalize DNA oligo Tm outside a range and stable hairpins/homodimers via Primer3.",
+    tools_called=["primer3-thermodynamics"],
+    category="sequence_composition",
+    supported_sequence_types=["dna"],
+)
+def primer3_thermodynamics_constraint(
+    input_sequences: list[tuple[Sequence, ...]], config: Primer3ThermodynamicsConstraintConfig
+) -> list[ConstraintOutput]:
+    """Score DNA oligos on Tm range and hairpin/homodimer stability.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples holding one DNA oligo.
+        config (Primer3ThermodynamicsConstraintConfig): Tm range, ΔG thresholds, tolerances and
+            Primer3 conditions.
+
+    Returns:
+        list[ConstraintOutput]: Mean of the Tm, hairpin and homodimer penalties in ``[0, 1]``
+            (0 = all within thresholds). ``metadata`` carries ``tm``, ``hairpin_dg``,
+            ``homodimer_dg`` and the per-term penalties.
+    """
+    output = run_primer3_thermodynamics(
+        Primer3ThermodynamicsInput(oligos=[seq.sequence for (seq,) in input_sequences]), config.primer3_config
+    )
+
+    results: list[ConstraintOutput] = []
+    for res in output.results:
+        tm_dev = max(config.tm_min - res.tm, res.tm - config.tm_max, 0.0)
+        penalties = {
+            "tm_penalty": min(MAX_ENERGY, tm_dev / config.tm_tolerance),
+            "hairpin_penalty": min(MAX_ENERGY, max(0.0, config.hairpin_dg_min - res.hairpin_dg) / config.dg_tolerance),
+            "homodimer_penalty": min(
+                MAX_ENERGY, max(0.0, config.homodimer_dg_min - res.homodimer_dg) / config.dg_tolerance
+            ),
+        }
+        results.append(
+            ConstraintOutput(
+                score=sum(penalties.values()) / len(penalties),
+                metadata={"tm": res.tm, "hairpin_dg": res.hairpin_dg, "homodimer_dg": res.homodimer_dg, **penalties},
+            )
+        )
+    return results

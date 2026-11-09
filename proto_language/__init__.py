@@ -81,6 +81,7 @@ from proto_language.constraint import (
     parade_utr_specificity_constraint,
     parade_utr_specificity_gradient_backward,
     parade_utr_stability_constraint,
+    primer3_thermodynamics_constraint,
     promoter_strength_constraint,
     protein_complexity_constraint,
     protein_diversity_constraint,
@@ -227,6 +228,7 @@ __all__ = [
     # Sequence composition constraints
     "sequence_length_constraint",
     "gc_content_constraint",
+    "primer3_thermodynamics_constraint",
     "max_homopolymer_constraint",
     "kmer_frequency_constraint",
     "specific_kmer_constraint",

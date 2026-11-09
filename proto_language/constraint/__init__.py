@@ -142,6 +142,7 @@ from proto_language.constraint.sequence_composition import (
     gc_content_constraint,
     kmer_frequency_constraint,
     max_homopolymer_constraint,
+    primer3_thermodynamics_constraint,
     sequence_length_constraint,
     specific_kmer_constraint,
 )
@@ -170,6 +171,7 @@ __all__ = [
     # Sequence composition
     "sequence_length_constraint",
     "gc_content_constraint",
+    "primer3_thermodynamics_constraint",
     "max_homopolymer_constraint",
     "kmer_frequency_constraint",
     "specific_kmer_constraint",
