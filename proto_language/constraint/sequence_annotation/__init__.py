@@ -41,6 +41,7 @@ from proto_language.constraint.sequence_annotation.promoter_strength_constraint 
 from proto_language.constraint.sequence_annotation.puffin_promoter_activity_constraint import (
     PuffinPromoterActivityConfig,
     puffin_promoter_activity_constraint,
+    puffin_promoter_activity_gradient_backward,
 )
 from proto_language.constraint.sequence_annotation.seq_motif_constraint import seq_motif_constraint
 from proto_language.constraint.sequence_annotation.sigma70_promoter_constraint import (
@@ -76,6 +77,7 @@ __all__ = [
     "mmseqs_similarity_constraint",
     "PuffinPromoterActivityConfig",
     "puffin_promoter_activity_constraint",
+    "puffin_promoter_activity_gradient_backward",
     "sigma70_promoter_constraint",
     "seq_motif_constraint",
     "promoter_strength_constraint",

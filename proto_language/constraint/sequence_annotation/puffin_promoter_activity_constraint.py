@@ -1,8 +1,20 @@
-"""Puffin promoter activity and TSS sharpness constraint."""
+"""Puffin promoter activity and TSS sharpness constraint.
 
-from typing import Literal
+Dual-mode: the forward scores Puffin predictions; the backward differentiates the activity
+component through ``puffin-gradient``. TSS sharpness (a peak fraction) is not differentiable,
+so the backward requires ``sharpness_weight=0``, in which case its loss equals the forward score.
+"""
+
+import math
+from typing import Any, Literal
 
 import numpy as np
+from proto_tools.tools.sequence_scoring.puffin.puffin_gradient import (
+    PuffinGradientConfig,
+    PuffinGradientInput,
+    PuffinSignalTerm,
+    run_puffin_gradient,
+)
 from proto_tools.tools.sequence_scoring.puffin.puffin_prediction import (
     PUFFIN_PADDING,
     TRACK_NAMES,
@@ -10,12 +22,18 @@ from proto_tools.tools.sequence_scoring.puffin.puffin_prediction import (
     PuffinPredictionInput,
     run_puffin_prediction,
 )
+from proto_tools.utils import ClippedLinearGoal, MinimizeGoal, compose_terms
 from pydantic import field_validator, model_validator
 
-from proto_language.constraint.constraint_registry import constraint
+from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.core import ConstraintOutput, Sequence
+from proto_language.core.constraint import GradientConstraintOutput
+from proto_language.core.sequence import DNA_NUCLEOTIDES
 from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import BaseConfig, ConfigField
+
+# Logit given to fixed context bases so they stay one-hot under the optimizer's softmax.
+_CONTEXT_LOGIT = 1.0e4
 
 
 class PuffinPromoterActivityConfig(BaseConfig):
@@ -31,6 +49,7 @@ class PuffinPromoterActivityConfig(BaseConfig):
         sharpness_threshold (float): Peak-fraction value treated as saturating success.
         activity_weight (float): Weight for activity loss.
         sharpness_weight (float): Weight for TSS sharpness loss.
+        temperature (float): Fallback softmax temperature for direct backward calls.
         puffin_config (PuffinPredictionConfig): Runtime settings for Puffin.
     """
 
@@ -83,6 +102,13 @@ class PuffinPromoterActivityConfig(BaseConfig):
         title="Sharpness Weight",
         description="Weight for the TSS sharpness component.",
     )
+    temperature: float = ConfigField(
+        default=1.0,
+        gt=0.0,
+        allow_inf_nan=False,
+        title="Gradient Temperature",
+        description="Fallback softmax temperature for direct gradient calls; optimizer schedules take precedence.",
+    )
     puffin_config: PuffinPredictionConfig = ConfigField(
         default_factory=PuffinPredictionConfig,
         title="Puffin Config",
@@ -120,11 +146,123 @@ class PuffinPromoterActivityConfig(BaseConfig):
         return self
 
 
-def _component_score(value: float, threshold: float, direction: str) -> float:
-    bounded = min(max(value, 0.0), threshold) / threshold
+def _component_goal(threshold: float, direction: str) -> ClippedLinearGoal:
+    """Map a raw component to ``[0, 1]``, saturating at ``threshold`` (lower is better)."""
     if direction == "maximize":
-        return 1.0 - bounded
-    return bounded
+        return ClippedLinearGoal(scale=-1.0 / threshold, offset=1.0, floor=0.0, ceiling=1.0)
+    return ClippedLinearGoal(scale=1.0 / threshold, floor=0.0, ceiling=1.0)
+
+
+def _validate_score_interval(config: PuffinPromoterActivityConfig, length: int, idx: int) -> tuple[int, int]:
+    """Return the scored interval for a target of ``length`` bp, raising if it does not fit."""
+    if config.score_interval is None:
+        return 0, length
+    start, end = config.score_interval
+    if start < 0 or end <= start or end > length:
+        raise ValueError(f"score_interval {config.score_interval} is invalid for target {idx}.")
+    return start, end
+
+
+def _context_logits(context: str) -> np.ndarray:
+    """Encode fixed context as near-one-hot logits; ``N`` becomes a uniform (zero) row."""
+    rows = np.zeros((len(context), 4), dtype=np.float64)
+    for row, base in enumerate(context):
+        if base != "N":
+            rows[row, DNA_NUCLEOTIDES.index(base)] = _CONTEXT_LOGIT
+    return rows
+
+
+def puffin_promoter_activity_gradient_backward(
+    input_sequences: list[tuple[Sequence, ...]],
+    *,
+    config: PuffinPromoterActivityConfig,
+    temperature: float | None = None,
+    soft: float = 1.0,
+    hard: float = 0.0,
+    **kwargs: Any,  # noqa: ARG001
+) -> list[GradientConstraintOutput]:
+    """Gradient of the Puffin activity score w.r.t. relaxed target logits.
+
+    The per-track mean signals from ``puffin-gradient`` are averaged with ``compose_terms`` and
+    the result is passed through the same clipped-linear goal as the forward activity score.
+    Fixed contexts are encoded as near-one-hot logits; ``N`` context bases relax to uniform.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One single-segment tuple per proposal;
+            each segment carries ``L x 4`` DNA logits in ``A,C,G,T`` order.
+        config (PuffinPromoterActivityConfig): Validated constraint configuration.
+        temperature (float | None): Optimizer-scheduled relaxation temperature; when omitted,
+            uses ``config.temperature``.
+        soft (float): Optimizer-scheduled soft-sequence mixing coefficient.
+        hard (float): Optimizer-scheduled straight-through hard-forward coefficient.
+        kwargs (Any): Ignored; absorbs extra keyword arguments from the backward
+            calling convention.
+
+    Returns:
+        list[GradientConstraintOutput]: One result per proposal with the target's ``(L, 4)``
+            gradient and the activity loss in ``[0, 1]`` (lower is better).
+
+    Raises:
+        ValueError: If ``sharpness_weight`` is positive, logits are malformed, or Puffin
+            returns non-finite values.
+    """
+    if not input_sequences:
+        return []
+    if config.sharpness_weight > 0.0:
+        raise ValueError("Puffin TSS sharpness is not differentiable; set sharpness_weight=0 for gradient mode.")
+
+    effective_temperature = config.temperature if temperature is None else temperature
+    left = _context_logits(config.left_context[-PUFFIN_PADDING:])
+    right = _context_logits(config.right_context[:PUFFIN_PADDING])
+    goal = _component_goal(config.activity_threshold, config.direction)
+    n_tracks = len(config.track_names)
+
+    results: list[GradientConstraintOutput] = []
+    for idx, (seq,) in enumerate(input_sequences):
+        logits = np.asarray(seq.logits, dtype=np.float64)
+        if seq.ordered_vocab() != list(DNA_NUCLEOTIDES) or logits.shape != (len(seq.sequence), 4):
+            raise ValueError(
+                f"Puffin requires DNA logits of shape (L, 4) in A,C,G,T order; got {logits.shape} for proposal {idx}."
+            )
+        start, end = _validate_score_interval(config, len(seq.sequence), idx)
+        output = run_puffin_gradient(
+            PuffinGradientInput(
+                inputs=[np.concatenate([left, logits, right]).tolist()], temperature=effective_temperature
+            ),
+            PuffinGradientConfig(
+                gradient_terms=[
+                    PuffinSignalTerm(track=name, position_start=start + 1, position_end=end)
+                    for name in config.track_names
+                ],
+                compute_gradient=True,
+                device=config.puffin_config.device,
+                soft=soft,
+                hard=hard,
+            ),
+        )
+        (result,) = output.results
+        # Mean signal over tracks, then the forward's clipped-linear activity goal.
+        mean = compose_terms(list(result.terms), goals=[MinimizeGoal()] * n_tracks, weights=[1.0 / n_tracks] * n_tracks)
+        activity = mean.objective_loss
+        if not math.isfinite(activity):
+            raise ValueError(f"Puffin returned non-finite activity {activity!r} for proposal {idx}.")
+        full_gradient = goal.dloss_dvalue(activity) * np.asarray(mean.gradient, dtype=np.float64)
+        loss = goal.loss(activity)
+        results.append(
+            GradientConstraintOutput(
+                gradient=(full_gradient[PUFFIN_PADDING : PUFFIN_PADDING + len(seq.sequence)],),
+                loss=loss,
+                metrics={
+                    "puffin_activity": activity,
+                    "puffin_activity_score": loss,
+                    "puffin_score": loss,
+                    "puffin_direction": config.direction,
+                    "puffin_tracks": list(config.track_names),
+                    "puffin_score_interval": [start, end],
+                },
+            )
+        )
+    return results
 
 
 @constraint(
@@ -133,9 +271,12 @@ def _component_score(value: float, threshold: float, direction: str) -> float:
     config=PuffinPromoterActivityConfig,
     description="Score promoter activity and TSS sharpness from Puffin predictions.",
     uses_gpu=True,
-    tools_called=["puffin-prediction"],
+    tools_called=["puffin-prediction", "puffin-gradient"],
     category="sequence_annotation",
     supported_sequence_types=["dna"],
+    input_labels=[InputSlot(label="Sequence", requires_logits=True)],
+    backward=puffin_promoter_activity_gradient_backward,
+    backward_config=PuffinPromoterActivityConfig,
 )
 def puffin_promoter_activity_constraint(
     input_sequences: list[tuple[Sequence, ...]],
@@ -147,10 +288,7 @@ def puffin_promoter_activity_constraint(
 
     target_sequences = [sequence.sequence for (sequence,) in input_sequences]
     for idx, target_sequence in enumerate(target_sequences):
-        if config.score_interval is not None:
-            start, end = config.score_interval
-            if start < 0 or end <= start or end > len(target_sequence):
-                raise ValueError(f"score_interval {config.score_interval} is invalid for target {idx}.")
+        _validate_score_interval(config, len(target_sequence), idx)
 
     left = config.left_context[-PUFFIN_PADDING:]
     right = config.right_context[:PUFFIN_PADDING]
@@ -184,8 +322,8 @@ def puffin_promoter_activity_constraint(
         total_signal = float(np.sum(np.maximum(position_signal, 0.0)))
         sharpness = 0.0 if total_signal <= 0.0 else float(np.max(position_signal) / total_signal)
 
-        activity_score = _component_score(activity, config.activity_threshold, config.direction)
-        sharpness_score = _component_score(sharpness, config.sharpness_threshold, config.direction)
+        activity_score = _component_goal(config.activity_threshold, config.direction).loss(activity)
+        sharpness_score = _component_goal(config.sharpness_threshold, config.direction).loss(sharpness)
         total_weight = config.activity_weight + config.sharpness_weight
         score = min(
             MAX_ENERGY,
