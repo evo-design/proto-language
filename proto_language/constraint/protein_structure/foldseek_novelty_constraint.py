@@ -18,7 +18,6 @@ Examples:
     >>> protein = Segment(length=100, sequence_type="protein")
     >>> c = ConstraintRegistry.create("foldseek-novelty", segments=[protein])
     >>> c.config.metric  # 'evalue'
-
 """
 
 import math
@@ -131,7 +130,7 @@ def foldseek_novelty_constraint(
     Returns:
         list[ConstraintOutput]: Score in ``[0, 1]`` (0 = novel fold). The predicted structure is
             attached to the input. ``metadata`` carries ``best_evalue`` (None if no hits),
-            ``max_tm_score`` (top query TM-score, None unless local), ``top_hit_id`` and ``num_hits``.
+            ``top_tm_score`` (top query TM-score, None unless local), ``top_hit_id`` and ``num_hits``.
     """
     complexes = [Complex(chains=[{"sequence": seq.sequence, "entity_type": "protein"}]) for (seq,) in input_sequences]
     prediction = predict_structures(complexes, config.structure_tool, config.tool_config)
@@ -150,7 +149,7 @@ def foldseek_novelty_constraint(
             score = min(max(decades / config.evalue_tolerance_decades, 0.0), 1.0)
         metadata: dict[str, Any] = {
             "best_evalue": best.evalue if best else None,
-            "max_tm_score": top_tm,
+            "top_tm_score": top_tm,
             "top_hit_id": top_id,
             "num_hits": len(hits),
         }

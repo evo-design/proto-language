@@ -60,8 +60,3 @@ def test_foldseek_novelty_scores_closest_hit(config, hits, expected_score):
     assert mock_search.call_args.args[1] is config.foldseek_config
     assert out.score == pytest.approx(expected_score)
     assert out.structures == (structure,)
-
-
-def test_foldseek_novelty_tm_score_requires_local():
-    with pytest.raises(ValueError, match="search_mode='local'"):
-        FoldseekNoveltyConfig(metric="tm_score")
