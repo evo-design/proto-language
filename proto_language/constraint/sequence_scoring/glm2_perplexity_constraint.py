@@ -149,7 +149,7 @@ def glm2_perplexity_gradient_backward(
         assert seq.logits is not None  # noqa: S101 -- input slot validation guarantees logits
         nll, grad, metrics = _run_mixed_gradient(seq, config.logit_scale * seq.logits, config, compute_gradient=True)
         assert grad is not None  # noqa: S101 -- compute_gradient=True guarantees it
-        score, _ = lm_score(nll, config.score_mode)
+        score = lm_score(nll, config.score_mode)
         results.append(
             GradientConstraintOutput(
                 gradient=(scale_lm_gradient(grad * config.logit_scale, nll, config.score_mode, "gLM2"),),
@@ -192,9 +192,11 @@ def glm2_perplexity_constraint(
     results: list[ConstraintOutput] = []
     for (seq,) in input_sequences:
         _, alphabet = _TYPE_LAYOUT[seq.sequence_type]
+        if invalid := set(seq.sequence.upper()) - set(alphabet):
+            raise ValueError(f"glm2-perplexity cannot score {seq.sequence_type} symbols {sorted(invalid)}")
         one_hot = np.eye(len(alphabet))[[alphabet.index(c) for c in seq.sequence.upper()]]
         nll, _, metrics = _run_mixed_gradient(seq, one_hot, config, compute_gradient=False)
-        score, _ = lm_score(nll, config.score_mode)
+        score = lm_score(nll, config.score_mode)
         results.append(
             ConstraintOutput(
                 score=score,

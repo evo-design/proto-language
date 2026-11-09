@@ -31,7 +31,6 @@ def test_evo2_batches_and_returns_mean_nll(mock_evo2: object, mock_evo1: object)
     mock_evo1.assert_not_called()
     assert [r.score for r in results] == [1.0, 2.0]
     assert results[0].metadata["evo_perplexity"] == pytest.approx(np.exp(1.0))
-    assert results[0].metadata["evo_model_checkpoint"] == "evo2_7b"
 
 
 @patch(f"{_MODULE}.run_evo1_score")

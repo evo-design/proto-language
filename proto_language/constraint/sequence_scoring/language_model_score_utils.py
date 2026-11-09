@@ -6,7 +6,7 @@ apply the ``score_mode`` choice, build prefixed metadata, scale gradients for
 perplexity mode, and convert causal-LM scoring metrics into constraint outputs.
 
 Examples:
-    >>> lm_score(0.0, "ppl")  # (1.0, 1.0)
+    >>> lm_score(0.0, "ppl")  # 1.0
 """
 
 from collections.abc import Iterable, Mapping
@@ -47,18 +47,17 @@ class CausalLMPerplexityConfig(BaseConfig):
     )
 
 
-def lm_score(nll: float, score_mode: ScoreMode) -> tuple[float, float]:
-    """Return ``(score, perplexity)`` for a mean NLL under ``score_mode``.
+def lm_score(nll: float, score_mode: ScoreMode) -> float:
+    """Return the score for a mean NLL under ``score_mode``.
 
     Args:
         nll (float): Mean negative log-likelihood.
         score_mode (ScoreMode): ``"nll"`` or ``"ppl"``.
 
     Returns:
-        tuple[float, float]: The selected score and ``exp(nll)``.
+        float: ``nll`` or ``exp(nll)``.
     """
-    perplexity = float(np.exp(nll))
-    return (nll if score_mode == "nll" else perplexity), perplexity
+    return nll if score_mode == "nll" else float(np.exp(nll))
 
 
 def lm_metadata(
@@ -140,10 +139,9 @@ def causal_lm_outputs(
     for metrics in scores:
         scalar_metrics = {k: v for k, v in metrics.items() if not k.endswith("_pp")}
         nll = -float(scalar_metrics["avg_log_likelihood"])
-        score, _ = lm_score(nll, score_mode)
         outputs.append(
             ConstraintOutput(
-                score=score,
+                score=lm_score(nll, score_mode),
                 metadata=lm_metadata(
                     prefix, nll, scalar_metrics, score_mode=score_mode, model_checkpoint=model_checkpoint
                 ),
