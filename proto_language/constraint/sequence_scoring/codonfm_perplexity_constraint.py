@@ -108,6 +108,8 @@ def codonfm_perplexity_gradient_backward(
     **kwargs: Any,  # noqa: ARG001
 ) -> list[GradientConstraintOutput]:
     """Compute CodonFM mean-NLL gradients w.r.t. ``(L, 4)`` nucleotide logits."""
+    if not input_sequences:
+        return []
     codon_logits: list[list[list[float]]] = []
     for (cds,) in input_sequences:
         nt_logits = cds.logits
@@ -152,6 +154,8 @@ def codonfm_perplexity_constraint(
     config: CodonFMPerplexityConfig,
 ) -> list[ConstraintOutput]:
     """Forward CodonFM coding-sequence scoring via masked pseudo-log-likelihood."""
+    if not input_sequences:
+        return []
     for (cds,) in input_sequences:
         _check_frame(len(cds.sequence))
     tool_results = run_codonfm_gradient(
