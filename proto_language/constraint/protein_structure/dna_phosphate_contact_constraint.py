@@ -122,7 +122,7 @@ class DNAPhosphateContactConfig(StructureBasedConstraintConfig):
         phosphate_atoms (list[str]): DNA backbone phosphate atom names treated as eligible
             phosphate H-bond acceptors (default the two non-bridging oxygens OP1/OP2 plus
             their legacy O1P/O2P aliases).
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): Structure-prediction tool; must be DNA-capable (default alphafold3).
+        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): Structure-prediction tool; must be DNA-capable (default alphafold3).
         esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -152,11 +152,11 @@ class DNAPhosphateContactConfig(StructureBasedConstraintConfig):
         description="DNA backbone phosphate atom names treated as eligible H-bond acceptors (OP1/OP2 + legacy O1P/O2P).",
     )
     structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2", "alphafold2_binder"
+        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2", "alphafold2_binder"
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix).",
+        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix/opendde).",
     )
 
 

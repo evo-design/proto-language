@@ -110,7 +110,7 @@ class AF3OffTargetIPTMSpecificityConfig(StructureBasedConstraintConfig):
         desired_margin (float): Desired ``target_iptm - best_off_target_iptm`` margin.
         include_reverse_complement (bool): Include the reverse-complement DNA
             strand so the operator folds as double-stranded DNA.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): DNA-capable structure-prediction tool for the protein-DNA complex (default alphafold3).
+        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): DNA-capable structure-prediction tool for the protein-DNA complex (default alphafold3).
         esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -150,11 +150,11 @@ class AF3OffTargetIPTMSpecificityConfig(StructureBasedConstraintConfig):
         description="Include reverse-complement DNA strand for dsDNA AF3 folding.",
     )
     structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2", "alphafold2_binder"
+        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2", "alphafold2_binder"
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix).",
+        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix/opendde).",
     )
 
     @field_validator("target_dna_sequence", "target_motif", mode="before")

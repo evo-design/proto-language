@@ -184,7 +184,7 @@ class DBPDesignMetricsConfig(StructureBasedConstraintConfig):
         max_mpnn_score (float): Maximum allowed MPNN score when available in candidate metadata.
         missing_mpnn_score_penalty (float): Penalty used when MPNN score is unavailable.
         mpnn_score_weight (float): Weight for the MPNN score threshold penalty.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): DNA-capable structure-prediction tool (default alphafold3).
+        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): DNA-capable structure-prediction tool (default alphafold3).
         esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -197,11 +197,11 @@ class DBPDesignMetricsConfig(StructureBasedConstraintConfig):
     """
 
     structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2", "alphafold2_binder"
+        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2", "alphafold2_binder"
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix).",
+        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix/opendde).",
     )
     dbp_design_repo_path: str = ConfigField(
         title="dbp_design Repo",
