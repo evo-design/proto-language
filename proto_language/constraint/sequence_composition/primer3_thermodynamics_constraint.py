@@ -1,7 +1,7 @@
 """Primer3 oligo thermodynamics constraint (Tm, hairpin and homodimer stability).
 
 Scores DNA oligos with the proto-tools ``primer3-thermodynamics`` tool. Three penalties in ``[0, 1]``
-are averaged: Tm outside ``[tm_min, tm_max]`` (linear, 1.0 at ``tm_tolerance`` °C outside), and
+are averaged: Tm outside ``[tm_min, tm_max]`` (linear, capped at 1.0 at ``tm_tolerance`` °C outside), and
 hairpin / homodimer ΔG below ``hairpin_dg_min`` / ``homodimer_dg_min`` (linear, 1.0 at
 ``dg_tolerance`` kcal/mol more stable than the threshold).
 
@@ -75,6 +75,11 @@ class Primer3ThermodynamicsConstraintConfig(BaseConfig):
         return self
 
 
+def _linear_penalty(excess: float, tolerance: float) -> float:
+    """Map a threshold violation to ``[0, 1]``, reaching 1.0 at ``tolerance``."""
+    return min(MAX_ENERGY, max(0.0, excess) / tolerance)
+
+
 @constraint(
     key="primer3-thermodynamics",
     label="Primer3 Thermodynamics",
@@ -107,11 +112,9 @@ def primer3_thermodynamics_constraint(
     for res in output.results:
         tm_dev = max(config.tm_min - res.tm, res.tm - config.tm_max, 0.0)
         penalties = {
-            "tm_penalty": min(MAX_ENERGY, tm_dev / config.tm_tolerance),
-            "hairpin_penalty": min(MAX_ENERGY, max(0.0, config.hairpin_dg_min - res.hairpin_dg) / config.dg_tolerance),
-            "homodimer_penalty": min(
-                MAX_ENERGY, max(0.0, config.homodimer_dg_min - res.homodimer_dg) / config.dg_tolerance
-            ),
+            "tm_penalty": _linear_penalty(tm_dev, config.tm_tolerance),
+            "hairpin_penalty": _linear_penalty(config.hairpin_dg_min - res.hairpin_dg, config.dg_tolerance),
+            "homodimer_penalty": _linear_penalty(config.homodimer_dg_min - res.homodimer_dg, config.dg_tolerance),
         }
         results.append(
             ConstraintOutput(
