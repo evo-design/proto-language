@@ -18,10 +18,10 @@ from proto_tools.tools.masked_models.esm2.esm2_gradient import (
 from proto_tools.tools.masked_models.esm2.esm2_sample import ESM2_MODEL_CHECKPOINTS
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
-from proto_language.constraint.sequence_scoring._masked_lm import (
-    masked_lm_gradient,
-    masked_lm_metadata,
-    masked_lm_score,
+from proto_language.constraint.sequence_scoring.language_model_score_utils import (
+    lm_metadata,
+    lm_score,
+    scale_lm_gradient,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.core.constraint import GradientConstraintOutput
@@ -102,9 +102,7 @@ class ESM2PerplexityConfig(BaseConfig):
 
 def _esm2_metadata(nll: float, metrics: dict[str, Any], config: ESM2PerplexityConfig) -> dict[str, Any]:
     """Return normalized ESM2 metadata while preserving backend metrics."""
-    return masked_lm_metadata(
-        "esm2", nll, metrics, score_mode=config.score_mode, model_checkpoint=config.model_checkpoint
-    )
+    return lm_metadata("esm2", nll, metrics, score_mode=config.score_mode, model_checkpoint=config.model_checkpoint)
 
 
 def esm2_perplexity_gradient_backward(
@@ -140,7 +138,8 @@ def esm2_perplexity_gradient_backward(
         grad = np.array(term.gradient, dtype=np.float64) * config.logit_scale
 
         nll = term.term_value
-        score, grad = masked_lm_gradient(nll, grad, config.score_mode, model="ESM2")
+        score = lm_score(nll, config.score_mode)
+        grad = scale_lm_gradient(grad, nll, config.score_mode, "ESM2")
         results.append(
             GradientConstraintOutput(gradient=(grad,), loss=score, metrics=_esm2_metadata(nll, result.metrics, config))
         )
@@ -179,7 +178,7 @@ def esm2_perplexity_constraint(
             ),
         ).results
         nll = result.terms[0].term_value
-        score = masked_lm_score(nll, config.score_mode)
+        score = lm_score(nll, config.score_mode)
         results.append(ConstraintOutput(score=score, metadata=_esm2_metadata(nll, result.metrics, config)))
     return results
 
