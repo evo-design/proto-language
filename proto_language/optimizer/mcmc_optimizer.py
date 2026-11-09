@@ -91,9 +91,7 @@ class MCMCOptimizerConfig(BaseOptimizerConfig):
 
         replica_temperatures (list[float] | None): Parallel tempering: one positive multiplier
             on the scheduled temperature per trajectory (length ``num_results``). ``None``
-            disables replica exchange. Default: ``None``.
-
-        swap_interval (int): Steps between replica-exchange swap attempts. Default: 1.
+            disables replica exchange. Swaps are attempted every step. Default: ``None``.
 
         verbose (bool): Whether to print detailed progress information at each
             step, including energy statistics and temperature. Default: ``False``.
@@ -151,12 +149,6 @@ class MCMCOptimizerConfig(BaseOptimizerConfig):
         title="Replica Temperatures",
         description="Per-trajectory multipliers on the scheduled temperature; enables parallel tempering.",
     )
-    swap_interval: int = ConfigField(
-        default=1,
-        ge=1,
-        title="Swap Interval",
-        description="Steps between parallel-tempering swap attempts between adjacent temperatures.",
-    )
 
     @model_validator(mode="after")
     def validate_cross_field_constraints(self) -> "MCMCOptimizerConfig":
@@ -165,14 +157,8 @@ class MCMCOptimizerConfig(BaseOptimizerConfig):
             raise ValueError(
                 f"min_temperature ({self.min_temperature}) must be < max_temperature ({self.max_temperature})"
             )
-        if self.replica_temperatures is not None:
-            if any(t <= 0 for t in self.replica_temperatures):
-                raise ValueError("replica_temperatures must all be > 0")
-            if self.num_results is not None and len(self.replica_temperatures) != self.num_results:
-                raise ValueError(
-                    f"replica_temperatures length ({len(self.replica_temperatures)}) "
-                    f"must equal num_results ({self.num_results})"
-                )
+        if self.replica_temperatures is not None and any(t <= 0 for t in self.replica_temperatures):
+            raise ValueError("replica_temperatures must all be > 0")
         return self
 
 
@@ -272,7 +258,6 @@ class MCMCOptimizer(Optimizer):
         self.min_temperature: float = config.min_temperature
         self._temperature_schedule = self._build_temperature_schedule(config)
         self._replica_temperatures = config.replica_temperatures
-        self._swap_counts = [0, 0]  # attempted, accepted
 
     def run(self) -> None:
         """Execute Metropolis-Hastings MCMC sampling for sequence optimization.
@@ -297,7 +282,8 @@ class MCMCOptimizer(Optimizer):
                 f"replica_temperatures length ({len(self._replica_temperatures)}) "
                 f"must equal num_results ({self.num_results})"
             )
-        self._swap_counts = [0, 0]
+        self._swap_count = 0
+        self._accepted_swap_count = 0
 
         n_filter = sum(1 for c in self.constraints if c.threshold is not None)
         n_score = len(self.constraints) - n_filter
@@ -331,17 +317,7 @@ class MCMCOptimizer(Optimizer):
         # Track initial state
         self._save_progress_snapshot(
             time_step=0,
-            optimizer_metadata=self._with_swap_counts(
-                {
-                    "type": "mcmc",
-                    "num_steps": self.num_steps,
-                    "num_results": self.num_results,
-                    "proposals_per_result": self._proposals_per_result,
-                    "temperature": self._temperature_schedule(0, self.num_steps),
-                    "proposal_count": len(self._proposal_outcomes),
-                    "accepted_proposal_count": self._proposal_outcomes.count("accepted"),
-                }
-            ),
+            optimizer_metadata=self._snapshot_metadata(0),
         )
 
         # MCMC loop
@@ -363,24 +339,14 @@ class MCMCOptimizer(Optimizer):
             self._select_topk_with_mcmc_acceptance(step, old_result_sequences)
 
             # 6. Parallel tempering: swap states between adjacent temperatures
-            if self._replica_temperatures is not None and step % self.config.swap_interval == 0:
+            if self._replica_temperatures is not None:
                 self._attempt_replica_swaps(step)
 
             # Save snapshot and log at tracking interval or final step
             if step % self.tracking_interval == 0 or step == self.num_steps:
                 self._save_progress_snapshot(
                     time_step=step,
-                    optimizer_metadata=self._with_swap_counts(
-                        {
-                            "type": "mcmc",
-                            "num_steps": self.num_steps,
-                            "num_results": self.num_results,
-                            "proposals_per_result": self._proposals_per_result,
-                            "temperature": self._temperature_schedule(step, self.num_steps),
-                            "proposal_count": len(self._proposal_outcomes),
-                            "accepted_proposal_count": self._proposal_outcomes.count("accepted"),
-                        }
-                    ),
+                    optimizer_metadata=self._snapshot_metadata(step),
                 )
                 self._log_mcmc_progress(step)
 
@@ -489,10 +455,20 @@ class MCMCOptimizer(Optimizer):
         """Return the temperature multiplier of a trajectory (1.0 without parallel tempering)."""
         return 1.0 if self._replica_temperatures is None else self._replica_temperatures[result_idx]
 
-    def _with_swap_counts(self, metadata: dict[str, Any]) -> dict[str, Any]:
-        """Add replica-swap counts to snapshot metadata when parallel tempering is enabled."""
+    def _snapshot_metadata(self, step: int) -> dict[str, Any]:
+        """Build snapshot metadata, adding swap counts when parallel tempering is enabled."""
+        metadata: dict[str, Any] = {
+            "type": "mcmc",
+            "num_steps": self.num_steps,
+            "num_results": self.num_results,
+            "proposals_per_result": self._proposals_per_result,
+            "temperature": self._temperature_schedule(step, self.num_steps),
+            "proposal_count": len(self._proposal_outcomes),
+            "accepted_proposal_count": self._proposal_outcomes.count("accepted"),
+        }
         if self._replica_temperatures is not None:
-            metadata["swap_count"], metadata["accepted_swap_count"] = self._swap_counts
+            metadata["swap_count"] = self._swap_count
+            metadata["accepted_swap_count"] = self._accepted_swap_count
         return metadata
 
     def _attempt_replica_swaps(self, step: int) -> None:
@@ -511,10 +487,10 @@ class MCMCOptimizer(Optimizer):
         for i, j in itertools.pairwise(ladder):
             delta = self.energy_scores[i] - self.energy_scores[j]
             log_ratio = min(delta * (1.0 / (base * temps[i]) - 1.0 / (base * temps[j])), MAX_EXP_ARG)
-            self._swap_counts[0] += 1
+            self._swap_count += 1
             # NaN (inf - inf) compares False and is rejected.
             if self._rng.random() < np.exp(log_ratio):
-                self._swap_counts[1] += 1
+                self._accepted_swap_count += 1
                 for segment in self.segments:
                     seqs = segment.result_sequences
                     seqs[i], seqs[j] = seqs[j], seqs[i]

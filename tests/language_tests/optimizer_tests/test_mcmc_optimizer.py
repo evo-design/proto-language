@@ -129,17 +129,16 @@ class TestMCMCOptimizer:
         with pytest.raises(ValidationError):
             MCMCOptimizerConfig(num_results=-1, num_steps=1)
 
-        # replica_temperatures must be positive and match num_results
+        # replica_temperatures must be positive
         with pytest.raises(ValidationError):
             MCMCOptimizerConfig(num_results=2, num_steps=1, replica_temperatures=[1.0, 0.0])
-        with pytest.raises(ValidationError):
-            MCMCOptimizerConfig(num_results=2, num_steps=1, replica_temperatures=[1.0])
 
     def test_replica_swap_moves_lower_energy_to_colder_replica(self):
         """A swap with a cold, high-energy replica always moves the better state to the cold slot."""
         optimizer, _, _, segment = _setup_mcmc_components(num_results=2)
         optimizer._replica_temperatures = [1.0, 10.0]
         optimizer._prepare_run()
+        optimizer._swap_count = optimizer._accepted_swap_count = 0
         segment.result_sequences[0].sequence = "AAAAAAAAAA"
         segment.result_sequences[1].sequence = "GCGCATATGC"
         optimizer.energy_scores = [5.0, 0.0]
@@ -148,7 +147,7 @@ class TestMCMCOptimizer:
 
         assert segment.result_sequences[0].sequence == "GCGCATATGC"
         assert optimizer.energy_scores == [0.0, 5.0]
-        assert optimizer._swap_counts == [1, 1]
+        assert (optimizer._swap_count, optimizer._accepted_swap_count) == (1, 1)
 
     def test_score_energy(self):
         """Tests the score_energy method."""
