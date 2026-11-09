@@ -103,5 +103,5 @@ def evo_perplexity_constraint(
     )
 
 
-# Intentional exception: raw LM objective, matching esm2-perplexity.
+# Intentional exception: scores are the raw LM objective.
 evo_perplexity_constraint._constraint_allow_raw_scores = True  # type: ignore[attr-defined]
