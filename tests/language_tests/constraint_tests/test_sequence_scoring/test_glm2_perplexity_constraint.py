@@ -1,0 +1,61 @@
+"""Tests for the gLM2/Minerva perplexity constraint."""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from proto_language import GLM2PerplexityConfig, glm2_perplexity_constraint, glm2_perplexity_gradient_backward
+from proto_language.core import Sequence
+
+_MODULE = "proto_language.constraint.sequence_scoring.glm2_perplexity_constraint"
+
+
+def _tool(nll: float, length: int) -> object:
+    """Return a fake gradient tool whose gradient is column index per mixed-vocab entry."""
+
+    def run(tool_input: object, tool_config: object) -> SimpleNamespace:
+        gradient = None
+        if tool_config.compute_gradient:
+            gradient = np.tile(np.arange(24, dtype=float), (length + 1, 1)).tolist()
+        term = SimpleNamespace(term_value=nll, gradient=gradient)
+        return SimpleNamespace(results=[SimpleNamespace(terms=[term], metrics={"avg_log_likelihood": -nll})])
+
+    return run
+
+
+@patch(f"{_MODULE}.run_glm2_gradient")
+def test_backward_loss_matches_forward_on_one_hot_and_slices_protein_gradient(mock_run: object) -> None:
+    mock_run.side_effect = _tool(1.5, 3)
+    seq = Sequence("MKT", "protein")
+    seq.logits = np.eye(20)[[10, 8, 16]]
+    config = GLM2PerplexityConfig(temperature=1.0, device="cpu")
+
+    (forward,) = glm2_perplexity_constraint([(seq,)], config=config)
+    forward_candidate = mock_run.call_args[0][0].inputs[0]
+    (backward,) = glm2_perplexity_gradient_backward([(seq,)], config=config)
+    backward_candidate = mock_run.call_args[0][0].inputs[0]
+
+    assert forward.score == backward.loss == 1.5
+    assert forward_candidate.sequence == backward_candidate.sequence == "+MKT"
+    assert forward_candidate.logits.root == backward_candidate.logits.root
+    np.testing.assert_array_equal(backward.gradient[0], np.tile(np.arange(20.0), (3, 1)))
+
+
+@patch(f"{_MODULE}.run_minerva_gradient")
+def test_minerva_dna_maps_to_dna_columns_with_ppl_scaling(mock_run: object) -> None:
+    mock_run.side_effect = _tool(0.5, 4)
+    seq = Sequence("ACGT", "dna")
+    seq.logits = np.eye(4)
+    config = GLM2PerplexityConfig(
+        model_checkpoint="gbrixi/minerva-mlm", temperature=1.0, score_mode="ppl", logit_scale=2.0, device="cpu"
+    )
+
+    (result,) = glm2_perplexity_gradient_backward([(seq,)], config=config)
+
+    candidate = mock_run.call_args[0][0].inputs[0]
+    assert candidate.sequence == "+acgt"
+    assert np.array(candidate.logits.root)[1, 20] == 2.0
+    assert result.loss == pytest.approx(np.exp(0.5))
+    np.testing.assert_allclose(result.gradient[0][0], np.arange(20.0, 24.0) * 2.0 * np.exp(0.5))
