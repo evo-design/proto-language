@@ -10,7 +10,7 @@ from proto_tools.tools.structure_prediction.esmfold2.inversion_terms import basi
 from proto_tools.utils import PROTEIN_AMINO_ACIDS
 
 from proto_language import ESMFold2InversionConfig, esmfold2_inversion_constraint, esmfold2_inversion_gradient_backward
-from proto_language.core import Sequence
+from proto_language.core import Constraint, Segment, Sequence
 from proto_language.utils import one_hot_protein_matrix
 
 _MODULE = "proto_language.constraint.protein_structure.esmfold2_inversion_binder_constraint"
@@ -57,8 +57,13 @@ def test_backward_composes_requested_terms_with_weights() -> None:
 
 def test_forward_equals_backward_loss_on_one_hot() -> None:
     config = ESMFold2InversionConfig()
+    segment = Segment(sequence=_protein().sequence, sequence_type="protein")
+    segment.proposal_sequences = [_protein()]
+    constraint = Constraint(inputs=[segment], function=esmfold2_inversion_constraint, function_config=config)
     with patch(f"{_MODULE}.run_esmfold2_inversion_gradient", side_effect=_fake_tool):
         (forward,) = esmfold2_inversion_constraint([(_protein(),)], config)
         (backward,) = esmfold2_inversion_gradient_backward([(_protein(),)], config=config)
+        # Through Constraint.evaluate, which rejects raw scores unless the constraint allows them.
+        assert constraint.evaluate() == [pytest.approx(8.0)]
     assert forward.score == pytest.approx(backward.loss) == pytest.approx(8.0)
     assert forward.metadata["globularity"] == 5.0
