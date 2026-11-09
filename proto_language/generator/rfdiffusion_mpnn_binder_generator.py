@@ -98,7 +98,8 @@ class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
         hotspots (list[str] | None): Target epitope residues the binder should contact,
             as ``"<chain><resnum>"`` tokens (e.g. ``["A37", "A39"]``). ``None`` leaves the
             interface unrestricted. Each hotspot's chain must appear in ``target_chains``.
-            When given, RFdiffusion3's generation origin is centered on them.
+            With ``rfdiffusion3`` the generation origin is also centered on them; ``rfd4`` keeps
+            its default origin.
         backbone_model (BackboneModel): Which model diffuses binder backbones:
             ``"rfdiffusion3"`` (default) or ``"rfd4"`` (RFD4-Proteina; its co-designed
             sequence is discarded and redesigned by the inverse-folding model).
