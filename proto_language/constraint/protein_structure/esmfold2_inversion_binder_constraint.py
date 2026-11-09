@@ -409,3 +409,7 @@ def esmfold2_inversion_constraint(
             better) and ``metadata`` carries each raw term value.
     """
     return _forward(input_sequences, config)
+
+
+for _raw_fn in (esmfold2_inversion_binder_constraint, esmfold2_inversion_constraint):
+    _raw_fn._constraint_allow_raw_scores = True  # type: ignore[attr-defined]
