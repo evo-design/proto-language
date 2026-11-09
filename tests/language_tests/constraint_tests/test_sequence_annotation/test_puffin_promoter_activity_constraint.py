@@ -90,8 +90,14 @@ def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatc
     np.testing.assert_allclose(gradient, sign / 4.0 * 2.0)
 
 
-def test_backward_rejects_sharpness_weight() -> None:
-    with pytest.raises(ValueError, match="sharpness_weight=0"):
+@pytest.mark.parametrize(
+    ("overrides", "kwargs", "match"),
+    [({"sharpness_weight": 1.0}, {}, "sharpness_weight=0"), ({}, {"soft": 0.5}, "soft=1 or hard=1")],
+)
+def test_backward_rejects_unsupported_settings(
+    overrides: dict[str, float], kwargs: dict[str, float], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
         puffin_promoter_activity_gradient_backward(
-            [(_one_hot_sequence(_TARGET),)], config=_config(sharpness_weight=1.0)
+            [(_one_hot_sequence(_TARGET),)], config=_config(**overrides), **kwargs
         )

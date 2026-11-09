@@ -203,13 +203,17 @@ def puffin_promoter_activity_gradient_backward(
             gradient and the activity loss in ``[0, 1]`` (lower is better).
 
     Raises:
-        ValueError: If ``sharpness_weight`` is positive, logits are malformed, or Puffin
-            returns non-finite values.
+        ValueError: If ``sharpness_weight`` is positive, ``soft`` and ``hard`` are both below 1,
+            logits are malformed, or Puffin returns non-finite values.
     """
     if not input_sequences:
         return []
     if config.sharpness_weight > 0.0:
         raise ValueError("Puffin TSS sharpness is not differentiable; set sharpness_weight=0 for gradient mode.")
+
+    if soft < 1.0 and hard < 1.0:
+        # puffin-gradient relaxes the whole input, so soft < 1 would feed raw context logits to Puffin.
+        raise ValueError(f"Puffin gradient needs soft=1 or hard=1 to keep fixed context one-hot; got {soft=}, {hard=}.")
 
     effective_temperature = config.temperature if temperature is None else temperature
     left = _context_logits(config.left_context[-PUFFIN_PADDING:])
@@ -217,30 +221,37 @@ def puffin_promoter_activity_gradient_backward(
     goal = _component_goal(config.activity_threshold, config.direction)
     n_tracks = len(config.track_names)
 
-    results: list[GradientConstraintOutput] = []
+    padded: list[list[list[float]]] = []
+    intervals: list[tuple[int, int]] = []
     for idx, (seq,) in enumerate(input_sequences):
         logits = np.asarray(seq.logits, dtype=np.float64)
         if seq.ordered_vocab() != list(DNA_NUCLEOTIDES) or logits.shape != (len(seq.sequence), 4):
             raise ValueError(
                 f"Puffin requires DNA logits of shape (L, 4) in A,C,G,T order; got {logits.shape} for proposal {idx}."
             )
-        start, end = _validate_score_interval(config, len(seq.sequence), idx)
-        output = run_puffin_gradient(
-            PuffinGradientInput(
-                inputs=[np.concatenate([left, logits, right]).tolist()], temperature=effective_temperature
-            ),
-            PuffinGradientConfig(
-                gradient_terms=[
-                    PuffinSignalTerm(track=name, position_start=start + 1, position_end=end)
-                    for name in config.track_names
-                ],
-                compute_gradient=True,
-                device=config.puffin_config.device,
-                soft=soft,
-                hard=hard,
-            ),
-        )
-        (result,) = output.results
+        intervals.append(_validate_score_interval(config, len(seq.sequence), idx))
+        padded.append(np.concatenate([left, logits, right]).tolist())
+    if len(set(intervals)) != 1:
+        raise ValueError("Puffin gradient requires all proposals to share one score interval.")
+    start, end = intervals[0]
+
+    output = run_puffin_gradient(
+        PuffinGradientInput(inputs=padded, temperature=effective_temperature),
+        PuffinGradientConfig(
+            gradient_terms=[
+                PuffinSignalTerm(track=name, position_start=start + 1, position_end=end) for name in config.track_names
+            ],
+            compute_gradient=True,
+            device=config.puffin_config.device,
+            soft=soft,
+            hard=hard,
+        ),
+    )
+    if len(output.results) != len(input_sequences):
+        raise ValueError(f"Puffin gradient returned {len(output.results)} results for {len(input_sequences)} inputs.")
+
+    results: list[GradientConstraintOutput] = []
+    for idx, ((seq,), result) in enumerate(zip(input_sequences, output.results, strict=True)):
         # Mean signal over tracks, then the forward's clipped-linear activity goal.
         mean = compose_terms(list(result.terms), goals=[MinimizeGoal()] * n_tracks, weights=[1.0 / n_tracks] * n_tracks)
         activity = mean.objective_loss
