@@ -16,8 +16,11 @@ from proto_tools.tools.masked_models.codonfm.codonfm_gradient import (
     CodonFMGradientInput,
     run_codonfm_gradient,
 )
-from proto_tools.tools.masked_models.codonfm.shared_data_models import CodonFMCheckpoint, one_hot_codon_logits
-from proto_tools.utils import compose_terms
+from proto_tools.tools.masked_models.codonfm.shared_data_models import (
+    CODONFM_CODON_VOCAB,
+    CodonFMCheckpoint,
+    one_hot_codon_logits,
+)
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.core import ConstraintOutput, Sequence
@@ -65,6 +68,10 @@ class CodonFMPerplexityConfig(BaseConfig):
     )
 
 
+# (3, 64, 4) one-hot of each codon position's nucleotide, in CodonFM's codon vocabulary order.
+_CODON_NT = np.array([[[float(codon[p] == nt) for nt in "ACGT"] for codon in CODONFM_CODON_VOCAB] for p in range(3)])
+
+
 def _tool_config(config: CodonFMPerplexityConfig, *, compute_gradient: bool) -> CodonFMGradientConfig:
     """Build the CodonFM gradient-tool config."""
     return CodonFMGradientConfig(
@@ -105,18 +112,18 @@ def codonfm_perplexity_gradient_backward(
         assert nt_logits is not None  # noqa: S101 -- input slot validation guarantees logits
         _check_frame(nt_logits.shape[0])
         x = np.asarray(nt_logits, dtype=np.float64).reshape(-1, 3, 4)
-        # Codon logit = sum of its three nucleotide logits; lexicographic ACGT order (n, 64).
-        codon_logits = (x[:, 0, :, None, None] + x[:, 1, None, :, None] + x[:, 2, None, None, :]).reshape(-1, 64)
+        # Codon logit = sum of its three nucleotide logits, (n, 64).
+        codon_logits = np.einsum("npk,pck->nc", x, _CODON_NT)
 
         (result,) = run_codonfm_gradient(
             CodonFMGradientInput(inputs=[codon_logits.tolist()], temperature=config.temperature),
             _tool_config(config, compute_gradient=True),
         ).results
-        objective = compose_terms(list(result.terms))
-        g = np.asarray(objective.gradient, dtype=np.float64).reshape(-1, 4, 4, 4)
-        grad = np.stack([g.sum(axis=(2, 3)), g.sum(axis=(1, 3)), g.sum(axis=(1, 2))], axis=1).reshape(-1, 4)
+        (term,) = result.terms
+        g = np.asarray(term.gradient, dtype=np.float64)
+        grad = np.einsum("nc,pck->npk", g, _CODON_NT).reshape(-1, 4)
 
-        nll = objective.objective_loss
+        nll = term.term_value
         results.append(
             GradientConstraintOutput(gradient=(grad,), loss=nll, metrics=_codonfm_metadata(nll, result.metrics, config))
         )
