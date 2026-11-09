@@ -15,9 +15,13 @@ from proto_tools.tools.masked_models.esmc.esmc_gradient import (
     ESMCGradientInput,
     run_esmc_gradient,
 )
-from proto_tools.utils import compose_terms
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.sequence_scoring._masked_lm import (
+    masked_lm_gradient,
+    masked_lm_metadata,
+    masked_lm_score,
+)
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils import one_hot_protein_matrix
@@ -71,7 +75,7 @@ class ESMCPerplexityConfig(BaseConfig):
     )
 
 
-def _run(logits: list[list[float]], config: ESMCPerplexityConfig, *, compute_gradient: bool) -> Any:
+def _run_esmc(logits: list[list[float]], config: ESMCPerplexityConfig, *, compute_gradient: bool) -> Any:
     """Run ESM C masked PLL on one relaxed ``(L, 20)`` state and return its result."""
     (result,) = run_esmc_gradient(
         ESMCGradientInput(inputs=[logits], temperature=config.temperature),
@@ -88,15 +92,9 @@ def _run(logits: list[list[float]], config: ESMCPerplexityConfig, *, compute_gra
 
 def _esmc_metadata(nll: float, metrics: dict[str, Any], config: ESMCPerplexityConfig) -> dict[str, Any]:
     """Return normalized ESM C metadata while preserving backend metrics."""
-    return {
-        **metrics,
-        "esmc_log_likelihood": metrics.get("log_likelihood"),
-        "esmc_avg_log_likelihood": metrics.get("avg_log_likelihood"),
-        "esmc_nll": nll,
-        "esmc_perplexity": float(np.exp(nll)),
-        "esmc_score_mode": config.score_mode,
-        "esmc_model_checkpoint": config.model_checkpoint,
-    }
+    return masked_lm_metadata(
+        "esmc", nll, metrics, score_mode=config.score_mode, model_checkpoint=config.model_checkpoint
+    )
 
 
 def esmc_perplexity_gradient_backward(
@@ -105,21 +103,17 @@ def esmc_perplexity_gradient_backward(
     config: ESMCPerplexityConfig,
     **kwargs: Any,  # noqa: ARG001
 ) -> list[GradientConstraintOutput]:
-    """Compute ESM C mean-NLL (or perplexity) gradients via ``compose_terms``."""
+    """Compute ESM C mean-NLL (or perplexity) gradients."""
     results: list[GradientConstraintOutput] = []
     for (binder_seq,) in input_sequences:
         assert binder_seq.logits is not None  # noqa: S101 -- input slot validation guarantees logits
-        result = _run(binder_seq.logits.tolist(), config, compute_gradient=True)
-        # Default goal for the masked-PLL term is minimize, so loss == mean NLL.
-        objective = compose_terms(result)
-        nll = objective.objective_loss
-        grad = np.array(objective.gradient, dtype=np.float64)
-        score = nll
-        if config.score_mode == "ppl":
-            score = float(np.exp(nll))
-            if not np.isfinite(score):
-                raise ValueError(f"ESM C perplexity is non-finite (mean NLL={nll}); cannot scale gradient.")
-            grad = grad * score
+        result = _run_esmc(binder_seq.logits.tolist(), config, compute_gradient=True)
+        (term,) = result.terms
+        assert term.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
+        nll = term.term_value
+        score, grad = masked_lm_gradient(
+            nll, np.array(term.gradient, dtype=np.float64), config.score_mode, model="ESM C"
+        )
         results.append(
             GradientConstraintOutput(gradient=(grad,), loss=score, metrics=_esmc_metadata(nll, result.metrics, config))
         )
@@ -147,9 +141,9 @@ def esmc_perplexity_constraint(
     """Forward ESM C protein scoring via masked pseudo-log-likelihood."""
     results: list[ConstraintOutput] = []
     for (binder_seq,) in input_sequences:
-        result = _run(one_hot_protein_matrix(binder_seq.sequence), config, compute_gradient=False)
+        result = _run_esmc(one_hot_protein_matrix(binder_seq.sequence), config, compute_gradient=False)
         nll = result.terms[0].term_value
-        score = nll if config.score_mode == "nll" else float(np.exp(nll))
+        score = masked_lm_score(nll, config.score_mode)
         results.append(ConstraintOutput(score=score, metadata=_esmc_metadata(nll, result.metrics, config)))
     return results
 
