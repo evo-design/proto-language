@@ -1,7 +1,9 @@
-"""Sequence alignment constraints (gap Gini)."""
+"""Sequence alignment constraints (gap Gini, BLAST novelty)."""
 
+from proto_language.constraint.sequence_alignment.blast_novelty_constraint import blast_novelty_constraint
 from proto_language.constraint.sequence_alignment.gap_gini_constraint import gap_gini_constraint
 
 __all__ = [
     "gap_gini_constraint",
+    "blast_novelty_constraint",
 ]

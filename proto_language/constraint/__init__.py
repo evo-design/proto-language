@@ -33,6 +33,7 @@ from proto_language.constraint.protein_structure import (
     DNABaseContactQualityConfig,
     DNAMotifContactCountConfig,
     DNAPhosphateContactConfig,
+    FoldseekNoveltyConfig,
     Metal3DProbabilityConfig,
     NAMPNNMotifSpecificityConfig,
     ProteinDNAIpsaeConfig,
@@ -47,6 +48,7 @@ from proto_language.constraint.protein_structure import (
     dna_base_contact_quality_constraint,
     dna_motif_contact_count_constraint,
     dna_phosphate_contact_constraint,
+    foldseek_novelty_constraint,
     gyration_radius_constraint,
     metal3d_probability_constraint,
     na_mpnn_motif_specificity_constraint,
@@ -103,7 +105,7 @@ from proto_language.constraint.rna_splicing import (
 )
 
 # Sequence alignment constraints
-from proto_language.constraint.sequence_alignment import gap_gini_constraint
+from proto_language.constraint.sequence_alignment import blast_novelty_constraint, gap_gini_constraint
 
 # Sequence annotation constraints
 from proto_language.constraint.sequence_annotation import (
@@ -181,6 +183,7 @@ __all__ = [
     "AF3ChainPairProtDNAIPTMConfig",
     "af3_chain_pair_prot_dna_iptm_constraint",
     "AF3OffTargetIPTMSpecificityConfig",
+    "FoldseekNoveltyConfig",
     "af3_offtarget_iptm_specificity_constraint",
     "DNABaseContactQualityConfig",
     "dna_base_contact_quality_constraint",
@@ -201,6 +204,7 @@ __all__ = [
     "Metal3DProbabilityConfig",
     "metal3d_probability_constraint",
     "gyration_radius_constraint",
+    "foldseek_novelty_constraint",
     "structure_rmsd_constraint",
     "structure_tmscore_constraint",
     "structure_ensemble_rmsd_constraint",
@@ -235,6 +239,7 @@ __all__ = [
     "protein_profile_hmm_constraint",
     # Sequence alignment
     "gap_gini_constraint",
+    "blast_novelty_constraint",
     # Sequence annotation
     "BorzoiChromatinAccessibilityMorseConfig",
     "borzoi_chromatin_accessibility_morse_constraint",

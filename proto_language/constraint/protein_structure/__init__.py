@@ -37,6 +37,10 @@ from proto_language.constraint.protein_structure.dna_phosphate_contact_constrain
     DNAPhosphateContactConfig,
     dna_phosphate_contact_constraint,
 )
+from proto_language.constraint.protein_structure.foldseek_novelty_constraint import (
+    FoldseekNoveltyConfig,
+    foldseek_novelty_constraint,
+)
 from proto_language.constraint.protein_structure.gyration_radius_constraint import gyration_radius_constraint
 from proto_language.constraint.protein_structure.ipsae_constraint import (
     ProteinDNAIpsaeConfig,
@@ -95,6 +99,7 @@ __all__ = [
     "StructureBasedConstraintConfig",
     "AlphaFold2BinderStructureConfig",
     "gyration_radius_constraint",
+    "foldseek_novelty_constraint",
     "structure_rmsd_constraint",
     "structure_tmscore_constraint",
     "structure_ensemble_rmsd_constraint",
@@ -120,6 +125,7 @@ __all__ = [
     "AF3ChainPairProtDNAIPTMConfig",
     "af3_chain_pair_prot_dna_iptm_constraint",
     "AF3OffTargetIPTMSpecificityConfig",
+    "FoldseekNoveltyConfig",
     "af3_offtarget_iptm_specificity_constraint",
     "DNABaseContactQualityConfig",
     "dna_base_contact_quality_constraint",
