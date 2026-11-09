@@ -28,20 +28,19 @@ def _result(tm: float, hairpin_dg: float, homodimer_dg: float) -> Primer3OligoRe
     )
 
 
-@pytest.mark.parametrize(
-    ("result", "expected"),
-    [
-        (_result(tm=60.0, hairpin_dg=0.0, homodimer_dg=-3.0), 0.0),  # all within thresholds
-        (_result(tm=50.0, hairpin_dg=-4.5, homodimer_dg=-16.0), (0.5 + 0.5 + 1.0) / 3),  # Tm 5 °C low, clipped dimer
-    ],
-)
-def test_primer3_thermodynamics_scoring(result, expected):
-    """Score averages the linear Tm, hairpin and homodimer penalties."""
-    output = Primer3ThermodynamicsOutput(results=[result])
-    with patch(_PATCH, return_value=output) as mock_run:
-        (out,) = primer3_thermodynamics_constraint(
-            [(Sequence("ACCCACTCCTCCACCTTTGA", "dna"),)], Primer3ThermodynamicsConstraintConfig()
+def test_primer3_thermodynamics_scoring():
+    """One batched tool call; score averages the capped linear Tm, hairpin and homodimer penalties."""
+    results = [
+        _result(tm=60.0, hairpin_dg=0.0, homodimer_dg=-3.0),  # all within thresholds
+        _result(tm=50.0, hairpin_dg=-4.5, homodimer_dg=-16.0),  # Tm 5 °C low, clipped dimer
+        _result(tm=70.0, hairpin_dg=-1.0, homodimer_dg=-6.0),  # Tm 5 °C high
+    ]
+    oligos = ["ACCCACTCCTCCACCTTTGA", "GGGGCCCCGGGGCCCCGGGG", "ATATATATATATATATATAT"]
+    with patch(_PATCH, return_value=Primer3ThermodynamicsOutput(results=results)) as mock_run:
+        outs = primer3_thermodynamics_constraint(
+            [(Sequence(o, "dna"),) for o in oligos], Primer3ThermodynamicsConstraintConfig()
         )
-    assert mock_run.call_args.args[0].oligos[0].sequence == "ACCCACTCCTCCACCTTTGA"
-    assert out.score == pytest.approx(expected)
-    assert out.metadata["tm"] == result.tm
+    mock_run.assert_called_once()
+    assert [o.sequence for o in mock_run.call_args.args[0].oligos] == oligos
+    assert [out.score for out in outs] == pytest.approx([0.0, (0.5 + 0.5 + 1.0) / 3, 0.5 / 3])
+    assert [out.metadata["tm"] for out in outs] == [60.0, 50.0, 70.0]
