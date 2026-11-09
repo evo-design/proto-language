@@ -32,13 +32,18 @@ def _final(program: Program) -> tuple[list[str], list[float]]:
     return [s.sequence for s in program.constructs[0].joined_sequences], list(program.energy_scores)
 
 
+def _crash() -> None:
+    raise RuntimeError("crash")
+
+
 def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> None:
     reference = _make_program()
     reference.run()
 
     interrupted = _make_program()
-    interrupted.run(checkpoint_dir=tmp_path)
-    (tmp_path / "stage_1.json").unlink()  # simulate a crash during stage 2
+    interrupted.optimizers[1].run = _crash  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="crash"):
+        interrupted.run(checkpoint_dir=tmp_path)
 
     resumed = _make_program()
     resumed.run(checkpoint_dir=tmp_path, resume=True)
@@ -47,7 +52,7 @@ def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> 
     assert _final(resumed) == _final(reference)
     assert resumed.get_stage_results(0)["results"][0]["energy_score"] is not None
     assert len(resumed.extract_results(resumed.energy_scores)["results"]) == 2
-    assert (tmp_path / "stage_1.json").exists()
+    assert [p.name for p in tmp_path.glob("stage_*.json")] == ["stage_1.json"]
 
 
 def test_resume_fingerprint_mismatch_raises(tmp_path: Path) -> None:

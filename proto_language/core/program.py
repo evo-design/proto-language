@@ -470,8 +470,9 @@ class Program:
                 it only between stages.
 
         Raises:
-            ValueError: If ``resume`` is set without ``checkpoint_dir``, or the checkpoint
-                fingerprint does not match this program.
+            ValueError: If ``resume`` is set without ``checkpoint_dir``, or the checkpoint's
+                stage count, optimizer types, segment lengths or seed differ from this program
+                (configs and constraints are not compared).
             TimeoutError: If the deadline passes before the last stage starts.
         """
         if resume and checkpoint_dir is None:
@@ -533,6 +534,9 @@ class Program:
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(make_json_safe(payload)))
         os.replace(tmp, path)
+        for old in checkpoint_dir.glob("stage_*.json"):
+            if old != path:
+                old.unlink()
         logger.info(f"Checkpoint written: {path}")
 
     def _load_checkpoint(self, checkpoint_dir: Path) -> None:
