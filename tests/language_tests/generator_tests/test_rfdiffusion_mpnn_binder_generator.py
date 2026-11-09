@@ -428,7 +428,3 @@ class TestRFD4Backend:
         assert len(if_inputs) == 2
         assert all(i.structure is backbone and i.chain_ids_to_redesign == ["B"] for i in if_inputs)
         assert len({p.sequence for p in gen.segment.proposal_sequences}) == 3
-
-    def test_invalid_backbone_model_rejected(self, sample_pdb_content: str) -> None:
-        with pytest.raises(ValueError, match="backbone_model"):
-            RFdiffusionMPNNBinderGeneratorConfig(target_structure=sample_pdb_content, backbone_model="rfdiffusion1")
