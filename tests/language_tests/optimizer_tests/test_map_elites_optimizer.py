@@ -1,5 +1,7 @@
 """Tests for the MAP-Elites optimizer."""
 
+import importlib
+
 import pytest
 from pydantic import BaseModel
 
@@ -106,3 +108,17 @@ def test_descriptor_out_of_range_raises() -> None:
 def test_unknown_descriptor_raises() -> None:
     with pytest.raises(ValueError, match="Unknown descriptor"):
         _build(["missing"])
+
+
+def test_descriptors_survive_compiler_grouping(monkeypatch: pytest.MonkeyPatch) -> None:
+    compiler = importlib.import_module("proto_language.optimizer.constraint_compiler")
+
+    real = compiler.evaluate_scoring_constraints
+
+    def grouped(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return [[sum(col) for col in zip(*real(*args, **kwargs), strict=True)]]  # one unit for all scorers
+
+    monkeypatch.setattr(compiler, "evaluate_scoring_constraints", grouped)
+    opt = _build(["gc"])
+    opt.run()
+    assert len(opt.archive) > 1

@@ -82,6 +82,7 @@ Elite = tuple[list[Sequence], float, list[float]]
     label="MAP-Elites Optimizer",
     config=MAPElitesOptimizerConfig,
     description="Quality-diversity search: bins designs by one or two descriptor constraint scores and keeps the lowest-energy design per cell, returning a diverse panel of elites instead of near-duplicates.",
+    required_constraint_mode="discrete",
 )
 @final
 class MAPElitesOptimizer(Optimizer):
@@ -184,16 +185,13 @@ class MAPElitesOptimizer(Optimizer):
     def _score_and_insert(self) -> None:
         """Score the proposal pool and place each accepted proposal in its descriptor cell.
 
+        Descriptor scores are read from each proposal's constraint metadata, which is written
+        even when the compiler groups scorers into one backend call.
+
         Raises:
-            RuntimeError: If descriptor scores are unavailable (scorers were grouped by the compiler).
             ValueError: If a descriptor score falls outside [0, 1].
         """
         self.score_energy()
-        weighted_scores = []
-        for constraint in self._descriptors:
-            if constraint.label not in self._last_constraint_scores:
-                raise RuntimeError(f"No per-constraint scores for descriptor {constraint.label!r}")
-            weighted_scores.append(self._last_constraint_scores[constraint.label])
         bins = self.config.bins_per_descriptor
         for i, outcome in enumerate(self._proposal_outcomes):
             if outcome != "accepted":
@@ -201,14 +199,13 @@ class MAPElitesOptimizer(Optimizer):
             cell: list[int] = []
             scores: list[float] = []
             fitness = self.energy_scores[i]
-            for constraint, weighted in zip(self._descriptors, weighted_scores, strict=True):
-                fitness -= weighted[i]
-                score = weighted[i] / constraint.weight
-                # Tolerance absorbs rounding from undoing the weight.
-                if not -1e-9 <= score <= 1 + 1e-9:
+            for constraint in self._descriptors:
+                score = constraint.inputs[0].proposal_sequences[i]._constraints_metadata[constraint.label]["score"]
+                fitness -= score * constraint.weight
+                if score is None or not 0.0 <= score <= 1.0:
                     raise ValueError(f"Descriptor {constraint.label!r} score {score} is outside [0, 1]")
                 scores.append(score)
-                cell.append(min(int(max(score, 0.0) * bins), bins - 1))
+                cell.append(min(int(score * bins), bins - 1))
             sequences = [copy.deepcopy(s.proposal_sequences[i]) for s in self.segments]
             self._insert(tuple(cell), sequences, fitness, scores)
 
