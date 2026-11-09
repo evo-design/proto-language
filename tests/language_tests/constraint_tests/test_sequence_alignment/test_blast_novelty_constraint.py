@@ -48,7 +48,7 @@ def test_blast_novelty_scores_top_covered_identity(hits, expected_score, expecte
         (out,) = blast_novelty_constraint([(Sequence(_QUERY, "protein"),)], config)
     assert mock_run.call_args.args[0].query == _QUERY
     assert out.score == pytest.approx(expected_score)
-    assert out.metadata["max_identity"] == expected_identity
+    assert out.metadata["top_identity"] == expected_identity
 
 
 def test_blast_novelty_rejects_program_type_mismatch():

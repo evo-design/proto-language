@@ -87,7 +87,7 @@ def blast_novelty_constraint(
 
     Returns:
         list[ConstraintOutput]: Score in ``[0, 1]`` (0 = novel). ``metadata`` carries
-            ``max_identity`` (top qualifying percent identity, 0.0 if none), ``top_hit_id``
+            ``top_identity`` (top qualifying percent identity, 0.0 if none), ``top_hit_id``
             and ``num_hits`` (qualifying hits).
 
     Raises:
@@ -100,11 +100,11 @@ def blast_novelty_constraint(
             raise ValueError(f"blast_config.program={program!r} cannot search a {seq.sequence_type} query.")
         output = run_blast_search(BlastSearchInput(query=seq.sequence), config.blast_config)
         query_len = len(seq.sequence)
-        hits = [hit for hit in output.hits if (hit.qend - hit.qstart + 1) / query_len >= config.min_query_coverage]
+        hits = [hit for hit in output.hits if (abs(hit.qend - hit.qstart) + 1) / query_len >= config.min_query_coverage]
         top = max(hits, key=lambda hit: hit.pident, default=None)
         identity = top.pident if top is not None else 0.0
         metadata: dict[str, Any] = {
-            "max_identity": identity,
+            "top_identity": identity,
             "top_hit_id": top.sseqid if top is not None else None,
             "num_hits": len(hits),
         }
