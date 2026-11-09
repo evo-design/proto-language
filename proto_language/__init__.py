@@ -104,7 +104,9 @@ from proto_language.constraint import (
     sigma70_promoter_constraint,
     specific_kmer_constraint,
     splice_transformer_intron_boundary,
+    splice_transformer_intron_boundary_backward,
     splice_transformer_specificity,
+    splice_transformer_specificity_backward,
     structure_beta_strand_constraint,
     structure_composite_constraint,
     structure_contact_constraint,
@@ -352,7 +354,9 @@ __all__ = [
     "alphagenome_splice_junction_constraint",
     "alphagenome_splice_site_usage",
     "splice_transformer_intron_boundary",
+    "splice_transformer_intron_boundary_backward",
     "splice_transformer_specificity",
+    "splice_transformer_specificity_backward",
     # Masking strategies
     "MaskingStrategy",
     # Generator registry

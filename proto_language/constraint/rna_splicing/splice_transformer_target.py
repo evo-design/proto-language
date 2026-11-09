@@ -1,5 +1,8 @@
 """Window concatenated three-segment targets to the SpliceTransformer length.
 
+Also hosts the shared backward pass that differentiates the same window through
+``splice-transformer-gradient``.
+
 SpliceTransformer requires a fixed ``TARGET_LENGTH`` (1000 bp) target window, but
 some constructs concatenate real gene fragments (e.g. the HSV-TK intron-boundary
 flanks) whose combined length exceeds that. This helper extracts a
@@ -12,9 +15,26 @@ Examples:
     >>> remap_positions([564], start)  # [349]
 """
 
+import itertools
 import logging
+import math
+from collections.abc import Callable
+from typing import Any, Literal
 
+import numpy as np
+from proto_tools import CONTEXT_LENGTH as SPLICE_TRANSFORMER_CONTEXT_LENGTH
 from proto_tools import TARGET_LENGTH as SPLICE_TRANSFORMER_TARGET_LENGTH
+from proto_tools import (
+    SpliceTransformerGradientCandidate,
+    SpliceTransformerGradientConfig,
+    SpliceTransformerGradientInput,
+    SpliceTransformerProbabilityTerm,
+    run_splice_transformer_gradient,
+)
+from proto_tools.utils import ClippedLinearGoal, NucleotideSequenceLogits, compose_terms
+
+from proto_language.core import Sequence
+from proto_language.core.constraint import GradientConstraintOutput
 
 logger = logging.getLogger(__name__)
 
@@ -107,3 +127,124 @@ def remap_positions(positions: list[int], start: int) -> list[int]:
         list[int]: Positions relative to the start of the windowed target.
     """
     return [pos - start for pos in positions]
+
+
+#: One differentiable quantity: (channel name, 0-indexed windowed position).
+ChannelPosition = tuple[str, int]
+#: Maps each requested quantity's probability to its objective weight (weights sum to 1).
+TermWeigher = Callable[[dict[ChannelPosition, float]], dict[ChannelPosition, float]]
+#: Given the concatenated target length: window start, requested quantities, and their weigher.
+WindowPlan = Callable[[int], tuple[int, list[ChannelPosition], TermWeigher, dict[str, Any]]]
+
+
+def splice_transformer_window_backward(
+    input_sequences: list[tuple[Sequence, ...]],
+    *,
+    left_context: str,
+    right_context: str,
+    plan: WindowPlan,
+    direction: Literal["max", "min"],
+    temperature: float,
+    soft: float,
+    hard: float,
+    device: str,
+) -> list[GradientConstraintOutput]:
+    """Differentiate a weighted mean of windowed SpliceTransformer channel probabilities.
+
+    Each proposal's three segment logits are concatenated, windowed to ``TARGET_LENGTH``
+    rows, and sent to ``splice-transformer-gradient`` with one single-position term per
+    requested quantity. The loss is ``1 - sum(w * p)`` for ``"max"`` and ``sum(w * p)`` for
+    ``"min"``, composed with :func:`compose_terms`, so it equals the forward score on one-hot
+    input. Rows outside the window receive zero gradient.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One ``(left_flank, intron_core,
+            right_flank)`` tuple per proposal, each carrying ``(L, 4)`` A,C,G,T logits.
+        left_context (str): 5' flanking context, exactly ``CONTEXT_LENGTH`` bp.
+        right_context (str): 3' flanking context, exactly ``CONTEXT_LENGTH`` bp.
+        plan (WindowPlan): Window start, quantities, weigher and extra metrics for a target length.
+        direction (Literal['max', 'min']): Whether higher probability lowers the loss.
+        temperature (float): Softmax temperature applied to the logits.
+        soft (float): Soft-sequence mixing coefficient.
+        hard (float): Straight-through hard-forward coefficient.
+        device (str): Device for SpliceTransformer inference.
+
+    Returns:
+        list[GradientConstraintOutput]: One result per proposal with per-segment gradients.
+
+    Raises:
+        ValueError: On wrong context lengths, non-canonical logits, or non-finite tool output.
+    """
+    if not input_sequences:
+        return []
+    if not (len(left_context) == len(right_context) == SPLICE_TRANSFORMER_CONTEXT_LENGTH):
+        raise ValueError(
+            f"splice-transformer: left/right context must each be {SPLICE_TRANSFORMER_CONTEXT_LENGTH} bp; "
+            f"got left={len(left_context)}, right={len(right_context)}"
+        )
+
+    goal = (
+        ClippedLinearGoal(scale=-1.0, offset=1.0, floor=0.0, ceiling=1.0)
+        if direction == "max"
+        else ClippedLinearGoal(scale=1.0, floor=0.0, ceiling=1.0)
+    )
+    results: list[GradientConstraintOutput] = []
+    for proposal_idx, segments in enumerate(input_sequences):
+        blocks = []
+        for seq in segments:
+            logits = np.asarray(seq.logits, dtype=float)
+            if seq.ordered_vocab() != ["A", "C", "G", "T"] or logits.shape != (len(seq.sequence), 4):
+                raise ValueError(
+                    "SpliceTransformer requires DNA logits with shape (L, 4) in A,C,G,T order; "
+                    f"got shape {logits.shape} with vocabulary {seq.ordered_vocab()}."
+                )
+            blocks.append(logits)
+        target = np.concatenate(blocks, axis=0)
+        window_start, keys, weigh, extra_metrics = plan(target.shape[0])
+        window = target[window_start : window_start + SPLICE_TRANSFORMER_TARGET_LENGTH]
+
+        output = run_splice_transformer_gradient(
+            SpliceTransformerGradientInput(
+                inputs=[
+                    SpliceTransformerGradientCandidate(
+                        left_context=left_context,
+                        right_context=right_context,
+                        logits=NucleotideSequenceLogits(window.tolist()),
+                    )
+                ],
+                temperature=temperature,
+            ),
+            SpliceTransformerGradientConfig(
+                gradient_terms=[
+                    SpliceTransformerProbabilityTerm(channel=channel, position_start=pos + 1, position_end=pos + 1)
+                    for channel, pos in keys
+                ],
+                compute_gradient=True,
+                device=device,
+                soft=soft,
+                hard=hard,
+            ),
+        )
+        if len(output.results) != 1:
+            raise ValueError(f"SpliceTransformer gradient returned {len(output.results)} results, expected 1.")
+        answers = output.results[0].terms
+        values = {key: answer.term_value for key, answer in zip(keys, answers, strict=True)}
+        if not all(math.isfinite(value) for value in values.values()):
+            raise ValueError(f"SpliceTransformer returned a non-finite probability for proposal {proposal_idx}.")
+        weights = weigh(values)
+        objective = compose_terms(list(answers), goals=[goal] * len(keys), weights=[weights.get(k, 0.0) for k in keys])
+
+        window_gradient = np.asarray(objective.gradient, dtype=np.float64)
+        if window_gradient.shape != window.shape or not np.isfinite(window_gradient).all():
+            raise ValueError(f"SpliceTransformer returned an invalid gradient for proposal {proposal_idx}.")
+        full_gradient = np.zeros_like(target)
+        full_gradient[window_start : window_start + SPLICE_TRANSFORMER_TARGET_LENGTH] = window_gradient
+        bounds = np.cumsum([0] + [block.shape[0] for block in blocks])
+        results.append(
+            GradientConstraintOutput(
+                gradient=tuple(full_gradient[lo:hi] for lo, hi in itertools.pairwise(bounds)),
+                loss=objective.objective_loss,
+                metrics={"loss": objective.objective_loss, "target_window_start": window_start, **extra_metrics},
+            )
+        )
+    return results

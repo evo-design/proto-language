@@ -2,14 +2,16 @@
 
 Accepts three segments (left_flank, intron_core, right_flank), concatenates
 them, windows the result to the fixed SpliceTransformer target length centred
-on the donor/acceptor sites, and scores donor/acceptor splice sites.
+on the donor/acceptor sites, and scores donor/acceptor splice sites. The backward
+mode differentiates the same windowed objective through ``splice-transformer-gradient``.
 """
 
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from proto_tools import CONTEXT_LENGTH as SPLICE_TRANSFORMER_CONTEXT_LENGTH
+from proto_tools import TARGET_LENGTH as SPLICE_TRANSFORMER_TARGET_LENGTH
 from proto_tools import (
     SpliceTransformerConfig,
     SpliceTransformerInput,
@@ -18,13 +20,17 @@ from proto_tools import (
 )
 from pydantic import field_validator
 
-from proto_language.constraint.constraint_registry import constraint
+from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.rna_splicing.splice_transformer_target import (
+    ChannelPosition,
+    TermWeigher,
     apply_target_window,
     remap_positions,
     splice_target_window_start,
+    splice_transformer_window_backward,
 )
 from proto_language.core import ConstraintOutput, Sequence
+from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils.base import BaseConfig, ConfigField
 
 logger = logging.getLogger(__name__)
@@ -71,6 +77,9 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
             'mean' (average) or 'min' (the weaker site must be strong).
         peak_search_radius (int): Max-probability search window (+/- positions) around
             each donor/acceptor; 0 scores exactly at the requested index.
+
+        temperature (float): Fallback softmax temperature for direct backward calls;
+            optimizer-scheduled temperatures take precedence. Ignored by the forward mode.
 
         splice_transformer_config (SpliceTransformerConfig): Advanced SpliceTransformer
             configuration including context length, device settings, and model
@@ -129,11 +138,100 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
         description="Max donor/acceptor probability within +/- this many positions of the index; 0 = exact index.",
     )
 
+    temperature: float = ConfigField(
+        title="Gradient Temperature",
+        default=1.0,
+        gt=0.0,
+        allow_inf_nan=False,
+        description="Fallback softmax temperature for direct backward calls; optimizer schedules win.",
+    )
+
     # Optional parameter
     splice_transformer_config: SpliceTransformerConfig = ConfigField(
         title="SpliceTransformer Config",
         default_factory=SpliceTransformerConfig,
         description="Advanced parameter configuration for SpliceTransformer.",
+    )
+
+
+def _site_windows(positions: list[int], radius: int) -> list[list[int]]:
+    """Return each site's peak-search rows, mirroring the forward ``_peak_prob`` window."""
+    seq_len = SPLICE_TRANSFORMER_TARGET_LENGTH
+    windows = []
+    for pos in positions:
+        abs_pos = pos if pos >= 0 else seq_len + pos
+        lo = max(0, abs_pos - radius)
+        hi = max(lo + 1, min(seq_len, abs_pos + radius + 1))
+        windows.append(list(range(lo, hi)))
+    return windows
+
+
+def splice_transformer_intron_boundary_backward(
+    input_sequences: list[tuple[Sequence, ...]],
+    *,
+    config: SpliceTransformerIntronBoundaryConfig,
+    temperature: float | None = None,
+    soft: float = 1.0,
+    hard: float = 0.0,
+    **kwargs: Any,  # noqa: ARG001
+) -> list[GradientConstraintOutput]:
+    """Gradient of the intron-boundary score w.r.t. the three segments' logits.
+
+    The loss is the forward score ``1 - combined``. Peak search (``max`` over each site's
+    window) and ``reduction="min"`` are piecewise linear, so the gradient flows through the
+    active row and the active site group (a subgradient); the loss stays exact.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One ``(left_flank, intron_core,
+            right_flank)`` tuple per proposal, each with ``(L, 4)`` logits.
+        config (SpliceTransformerIntronBoundaryConfig): Validated constraint configuration.
+        temperature (float | None): Optimizer-scheduled temperature; defaults to ``config.temperature``.
+        soft (float): Optimizer-scheduled soft-sequence mixing coefficient.
+        hard (float): Optimizer-scheduled straight-through hard-forward coefficient.
+        kwargs (Any): Ignored; absorbs extra backward keyword arguments.
+
+    Returns:
+        list[GradientConstraintOutput]: One result per proposal; ``gradient`` is a three-tuple
+            aligned with the segments and ``loss`` equals the forward score.
+    """
+
+    def plan(target_length: int) -> tuple[int, list[ChannelPosition], TermWeigher, dict[str, Any]]:
+        window_start = splice_target_window_start(target_length, config.donor_pos, config.acceptor_pos)
+        donor_windows = _site_windows(remap_positions(config.donor_pos, window_start), config.peak_search_radius)
+        acceptor_windows = _site_windows(remap_positions(config.acceptor_pos, window_start), config.peak_search_radius)
+        groups = [("DONOR", donor_windows), ("ACCEPTOR", acceptor_windows)]
+        keys = list(dict.fromkeys((channel, row) for channel, windows in groups for w in windows for row in w))
+
+        def weigh(values: dict[ChannelPosition, float]) -> dict[ChannelPosition, float]:
+            # Per site, the first row attaining the max (np.max semantics); per group, the site mean.
+            peaks = [
+                [(channel, w[int(np.argmax([values[(channel, row)] for row in w]))]) for w in windows]
+                for channel, windows in groups
+            ]
+            means = [sum(values[key] for key in group) / len(group) for group in peaks]
+            if config.reduction == "min":
+                # min() keeps the donor on ties, as in forward.
+                group_shares = [1.0, 0.0] if means[0] <= means[1] else [0.0, 1.0]
+            else:
+                group_shares = [0.5, 0.5]
+            weights: dict[ChannelPosition, float] = {}
+            for group, share in zip(peaks, group_shares, strict=True):
+                for key in group:
+                    weights[key] = weights.get(key, 0.0) + share / len(group)
+            return weights
+
+        return window_start, keys, weigh, {"reduction": config.reduction}
+
+    return splice_transformer_window_backward(
+        input_sequences,
+        left_context=config.left_context,
+        right_context=config.right_context,
+        plan=plan,
+        direction="max",
+        temperature=config.temperature if temperature is None else temperature,
+        soft=soft,
+        hard=hard,
+        device=config.splice_transformer_config.device,
     )
 
 
@@ -143,10 +241,15 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
     config=SpliceTransformerIntronBoundaryConfig,
     description="Score intron-boundary prediction with SpliceTransformer on three segments concatenated into one 1-kb target.",
     uses_gpu=True,
-    tools_called=["splice-transformer-prediction"],
+    tools_called=["splice-transformer-prediction", "splice-transformer-gradient"],
     category="rna_splicing",
     supported_sequence_types=["dna"],
-    input_labels=["Left Flank", "Intron Core", "Right Flank"],
+    input_labels=[
+        InputSlot(label="Left Flank", requires_logits=True),
+        InputSlot(label="Intron Core", requires_logits=True),
+        InputSlot(label="Right Flank", requires_logits=True),
+    ],
+    backward=splice_transformer_intron_boundary_backward,
 )
 def splice_transformer_intron_boundary(
     input_sequences: list[tuple[Sequence, ...]],

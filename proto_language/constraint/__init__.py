@@ -99,7 +99,9 @@ from proto_language.constraint.rna_splicing import (
     alphagenome_splice_junction_constraint,
     alphagenome_splice_site_usage,
     splice_transformer_intron_boundary,
+    splice_transformer_intron_boundary_backward,
     splice_transformer_specificity,
+    splice_transformer_specificity_backward,
 )
 
 # Sequence alignment constraints
@@ -294,5 +296,7 @@ __all__ = [
     "alphagenome_splice_junction_constraint",
     "alphagenome_splice_site_usage",
     "splice_transformer_intron_boundary",
+    "splice_transformer_intron_boundary_backward",
     "splice_transformer_specificity",
+    "splice_transformer_specificity_backward",
 ]
