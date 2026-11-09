@@ -155,7 +155,7 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
 
 
 def _site_windows(positions: list[int], radius: int) -> list[list[int]]:
-    """Return each site's peak-search rows, mirroring the forward ``_peak_prob`` window."""
+    """Return each site's peak-search rows (always non-empty; negative positions index from the end)."""
     seq_len = SPLICE_TRANSFORMER_TARGET_LENGTH
     windows = []
     for pos in positions:
@@ -316,6 +316,11 @@ def splice_transformer_intron_boundary(
             f"SpliceTransformer batch size mismatch: {output.shape[0]} outputs for {len(target_seqs)} inputs."
         )
 
+    donor_windows = _site_windows(donor_pos, config.peak_search_radius)
+    acceptor_windows = _site_windows(acceptor_pos, config.peak_search_radius)
+    donor_channel = SpliceTransformerType.DONOR.value
+    acceptor_channel = SpliceTransformerType.ACCEPTOR.value
+
     results: list[ConstraintOutput] = []
     for batch_idx in range(len(input_sequences)):
         if output.shape[1] != len(target_seqs[batch_idx]):
@@ -323,27 +328,10 @@ def splice_transformer_intron_boundary(
                 f"SpliceTransformer output length mismatch: {output.shape[1]} != {len(target_seqs[batch_idx])}."
             )
 
-        radius = config.peak_search_radius
-        seq_len = output.shape[1]
-
-        def _peak_prob(
-            positions: list[int], channel: int, radius: int = radius, seq_len: int = seq_len, batch_idx: int = batch_idx
-        ) -> float:
-            # Score each requested site as the max probability within +/- radius
-            # (robust to the SpliceAI donor off-by-one), then average across sites.
-            # radius/seq_len/batch_idx are bound as defaults so the closure captures
-            # this iteration's values (avoids late-binding of the loop variables).
-            site_probs = []
-            for pos in positions:
-                # Support Python-style negative indexing (e.g. -1 = last position).
-                abs_pos = pos if pos >= 0 else seq_len + pos
-                lo = max(0, abs_pos - radius)
-                hi = max(lo + 1, min(seq_len, abs_pos + radius + 1))  # always a non-empty window
-                site_probs.append(float(output[batch_idx, lo:hi, channel].max()))
-            return sum(site_probs) / len(site_probs)
-
-        donor_prob = _peak_prob(donor_pos, SpliceTransformerType.DONOR.value)
-        acceptor_prob = _peak_prob(acceptor_pos, SpliceTransformerType.ACCEPTOR.value)
+        # Max probability within +/- peak_search_radius per site (robust to the SpliceAI
+        # donor off-by-one), averaged across sites.
+        donor_prob = float(np.mean([output[batch_idx, w, donor_channel].max() for w in donor_windows]))
+        acceptor_prob = float(np.mean([output[batch_idx, w, acceptor_channel].max() for w in acceptor_windows]))
         if config.reduction == "min":
             # Reward the weaker of the two sites so a strong acceptor cannot mask a dead donor.
             combined_prob = min(donor_prob, acceptor_prob)
