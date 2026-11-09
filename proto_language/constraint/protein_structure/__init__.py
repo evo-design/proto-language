@@ -8,6 +8,10 @@ from proto_language.constraint.protein_structure.af3_offtarget_iptm_specificity_
     AF3OffTargetIPTMSpecificityConfig,
     af3_offtarget_iptm_specificity_constraint,
 )
+from proto_language.constraint.protein_structure.boltz2_affinity_constraint import (
+    Boltz2AffinityConstraintConfig,
+    boltz2_affinity_constraint,
+)
 from proto_language.constraint.protein_structure.boltz_binding_strength_constraint import (
     boltz_binding_strength_constraint,
 )
@@ -115,11 +119,13 @@ __all__ = [
     "protein_symmetry_ring_constraint",
     "protein_globularity_constraint",
     "boltz_binding_strength_constraint",
+    "boltz2_affinity_constraint",
     "PyRosettaInterfaceConfig",
     "pyrosetta_interface_constraint",
     "AF3ChainPairProtDNAIPTMConfig",
     "af3_chain_pair_prot_dna_iptm_constraint",
     "AF3OffTargetIPTMSpecificityConfig",
+    "Boltz2AffinityConstraintConfig",
     "af3_offtarget_iptm_specificity_constraint",
     "DNABaseContactQualityConfig",
     "dna_base_contact_quality_constraint",
