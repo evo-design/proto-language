@@ -9,22 +9,8 @@ the ``PositionWeightGenerator`` into discrete proposals, scores them with the st
 has no gradient.
 
 Examples:
-    >>> from proto_language.constraint import gc_content_constraint
-    >>> from proto_language.core import Constraint, Construct, Program, Segment
-    >>> from proto_language.generator import PositionWeightGenerator, PositionWeightGeneratorConfig
-    >>> from proto_language.optimizer import CMAESOptimizer, CMAESOptimizerConfig
-    >>> seg = Segment(sequence="A" * 20, sequence_type="dna")
-    >>> gen = PositionWeightGenerator(PositionWeightGeneratorConfig(sampling_mode="argmax"))
-    >>> gen.assign(seg)
-    >>> gc = Constraint(inputs=[seg], function=gc_content_constraint, function_config={"min_gc": 80, "max_gc": 90})
-    >>> optimizer = CMAESOptimizer(
-    ...     target_segment=seg,
-    ...     constructs=[Construct([seg])],
-    ...     generators=[gen],
-    ...     constraints=[gc],
-    ...     config=CMAESOptimizerConfig(num_results=1, num_steps=20, population_size=16),
-    ... )
-    >>> Program(optimizers=[optimizer], num_results=1).run()
+    >>> CMAESOptimizerConfig(num_steps=20).population_size
+    16
 """
 
 import copy
@@ -34,7 +20,6 @@ from collections.abc import Callable
 from typing import Any, final
 
 import numpy as np
-from pydantic import model_validator
 
 from proto_language.core import Constraint, Construct, Generator, Optimizer, Segment, Sequence
 from proto_language.generator import PositionWeightGenerator
@@ -51,7 +36,6 @@ class CMAESOptimizerConfig(BaseOptimizerConfig):
         num_steps (int): Number of CMA-ES generations.
         num_results (int | None): Independent trajectories; each yields its best decoded sequence.
         population_size (int): Logit samples per trajectory per generation (lambda).
-        mu (int | None): Parents used for recombination; defaults to ``population_size // 2``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
         sigma0 (float): Initial global step size in logit units.
@@ -74,24 +58,12 @@ class CMAESOptimizerConfig(BaseOptimizerConfig):
         title="Population Size",
         description="Logit samples per trajectory per generation (lambda).",
     )
-    mu: int | None = ConfigField(
-        default=None,
-        ge=1,
-        title="Parents",
-        description="Best samples recombined into the new mean; defaults to population_size // 2.",
-    )
     sigma0: float = ConfigField(
         default=1.0,
         gt=0.0,
         title="Initial Step Size",
         description="Initial global step size (standard deviation) in logit units.",
     )
-
-    @model_validator(mode="after")
-    def _check_mu(self) -> "CMAESOptimizerConfig":
-        if self.mu is not None and self.mu > self.population_size:
-            raise ValueError(f"mu ({self.mu}) must be <= population_size ({self.population_size})")
-        return self
 
 
 @optimizer(
@@ -105,23 +77,16 @@ class CMAESOptimizerConfig(BaseOptimizerConfig):
 )
 @final
 class CMAESOptimizer(Optimizer):
-    """Separable CMA-ES (Ros & Hansen, 2008) over a single segment's logits.
+    """Separable (diagonal) CMA-ES over a single segment's logits.
 
-    Each of ``num_results`` trajectories keeps a mean ``m``, diagonal covariance ``C``,
-    step size ``sigma`` and evolution paths ``p_s``/``p_c`` over the flattened logits
-    (``n = L * |vocab|``); ``m`` starts from the target's logits (zeros if unset). Per
-    generation it samples ``x_i = m + sigma * sqrt(C) * z_i`` (``z_i ~ N(0, I)``), decodes
-    each with the ``PositionWeightGenerator``, scores with ``score_energy`` (filters give
-    ``inf``) and, with ``y_w = sum_i w_i y_i`` over the best ``mu`` (``y_i = (x_i - m) / sigma``):
-
-    - ``m += sigma * y_w``
-    - ``p_s = (1 - c_s) p_s + sqrt(c_s (2 - c_s) mu_eff) * y_w / sqrt(C)``
-    - ``sigma *= exp(c_s / d_s * (|p_s| / E|N(0, I)| - 1))``
-    - ``p_c = (1 - c_c) p_c + h_s sqrt(c_c (2 - c_c) mu_eff) * y_w``
-    - ``C = (1 - c_1 - c_mu) C + c_1 p_c^2 + c_mu sum_i w_i y_i^2``
-
-    with ``c_1``/``c_mu`` scaled by ``(n + 2) / 3`` for the separable variant. Results are each
+    Each trajectory adapts a Gaussian mean, diagonal covariance and step size over the
+    flattened ``(L, |vocab|)`` logits, starting from the target's logits (zeros if unset).
+    Samples are decoded by the ``PositionWeightGenerator`` and scored with ``score_energy``;
+    the best half of each generation updates the distribution. Results are each
     trajectory's best decoded sequence (with its sampled logits) and energy.
+
+    Reference: Ros & Hansen (2008), "A Simple Modification in CMA-ES Achieving Linear
+    Time and Space Complexity", PPSN X.
 
     Attributes:
         config (CMAESOptimizerConfig): Optimizer configuration.
@@ -200,7 +165,7 @@ class CMAESOptimizer(Optimizer):
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         assert self.num_proposals is not None  # noqa: S101 -- mypy type narrowing
         K, lam = self.num_results, self.config.population_size
-        mu = self.config.mu or lam // 2
+        mu = lam // 2
         target = self.target_segment
         shape = (target.sequence_length, len(target.ordered_vocab()))
         n = shape[0] * shape[1]

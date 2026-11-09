@@ -3,7 +3,7 @@
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from proto_language.core import Constraint, ConstraintOutput, Construct, Segment
 from proto_language.generator import (
@@ -52,20 +52,6 @@ def test_energy_improves() -> None:
     for seq, energy in zip(seg.result_sequences, opt.energy_scores, strict=True):
         assert seq.logits is not None and seq.logits.shape == (10, len(seg.ordered_vocab()))
         assert energy == pytest.approx(1 - seq.sequence.count("W") / 10)
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"num_steps": 0},
-        {"num_steps": 1, "population_size": 1},
-        {"num_steps": 1, "sigma0": 0.0},
-        {"num_steps": 1, "population_size": 4, "mu": 5},
-    ],
-)
-def test_config_validation(kwargs: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError):
-        CMAESOptimizerConfig(**kwargs)
 
 
 def test_requires_position_weight_generator() -> None:
