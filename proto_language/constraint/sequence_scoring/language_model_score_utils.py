@@ -84,6 +84,7 @@ def lm_metadata(
         **metrics,
         f"{prefix}_log_likelihood": metrics.get("log_likelihood"),
         f"{prefix}_avg_log_likelihood": metrics.get("avg_log_likelihood"),
+        f"{prefix}_loss": nll,
         f"{prefix}_nll": nll,
         f"{prefix}_perplexity": float(np.exp(nll)),
         f"{prefix}_score_mode": score_mode,
