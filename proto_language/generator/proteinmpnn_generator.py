@@ -219,7 +219,7 @@ class ProteinMPNNHomooligomerGeneratorConfig(ProteinMPNNGeneratorConfig):
 
     Attributes:
         model_choice (Literal["proteinmpnn", "v_48_002", "v_48_010", "v_48_030", "abmpnn", "soluble"]): Model
-            weights, as in ``ProteinMPNNGeneratorConfig``.
+            weights.
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) whose redesigned
             chains are the protomers to tie.
         output_chain_id (str | None): Write only this protomer chain's sequence to the segment.
