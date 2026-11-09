@@ -245,7 +245,7 @@ def _to_homooligomer_input(struct_input: InverseFoldingStructureInput) -> Protei
     per_chain = {tuple(sorted(fixed.get(c, []))) for c in chains}
     if len(per_chain) > 1:
         raise ValueError(f"homooligomer requires identical fixed_positions across chains {chains}; got {fixed}")
-    protomer_fixed = list(per_chain.pop()) or None
+    protomer_fixed = list(per_chain.pop()) or None if per_chain else None
     return ProteinMPNNHomooligomerStructureInput(
         structure=struct_input.structure,
         protomer_chains=chains,
@@ -489,14 +489,6 @@ class ProteinMPNNHomooligomerGenerator(_ProteinMPNNBase):
         >>> gen.assign(Segment(length=100, sequence_type="protein"))
         >>> gen.sample()  # Each proposal is the shared protomer sequence, e.g. "MKV.../MKV..."
     """
-
-    def __init__(self, config: ProteinMPNNHomooligomerGeneratorConfig) -> None:
-        """Initialize the homooligomer generator.
-
-        Args:
-            config (ProteinMPNNHomooligomerGeneratorConfig): Generator configuration.
-        """
-        super().__init__(config)
 
     def _run_tool(self, structure_inputs: list[InverseFoldingStructureInput], tool_kwargs: dict[str, Any]) -> Any:
         """Run ProteinMPNN's homooligomer sampler.
