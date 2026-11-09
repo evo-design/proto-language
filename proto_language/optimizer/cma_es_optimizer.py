@@ -216,7 +216,7 @@ class CMAESOptimizer(Optimizer):
         best_idx = [k * lam + int(np.argmin(energies0[k])) for k in range(K)]
         best_energies = [float(self.energy_scores[i]) for i in best_idx]
         best = [copy.deepcopy(target.proposal_sequences[i]) for i in best_idx]
-        self._snapshot(0, best, best_energies, mean, sigma)
+        self._snapshot(0, best, best_energies, mean.reshape(K, *shape), sigma)
 
         for step in range(1, self.config.num_steps + 1):
             z = rng.standard_normal((K, lam, n))
@@ -247,17 +247,20 @@ class CMAESOptimizer(Optimizer):
                 sigma[k] *= math.exp(c_s / d_s * (ps_norm / chi_n - 1))
 
             if step % self.tracking_interval == 0 or step == self.config.num_steps:
-                self._snapshot(step, best, best_energies, mean, sigma)
+                self._snapshot(step, best, best_energies, mean.reshape(K, *shape), sigma)
                 logger.info(f"CMAESOptimizer step {step}: best energy {min(best_energies):.4f}")
             self._clear_tool_cache()
 
     def _snapshot(
         self, step: int, best: list[Sequence], best_energies: list[float], mean: np.ndarray, sigma: np.ndarray
     ) -> None:
-        """Sync best-so-far sequences to results, carrying each trajectory's mean as logits, and snapshot."""
+        """Sync best-so-far sequences to results, carrying each trajectory's mean as logits, and snapshot.
+
+        The mean is serialized with the results (``_logits``), so the history records it next to ``sigma``.
+        """
         results = [copy.deepcopy(seq) for seq in best]
         for seq, mu_k in zip(results, mean, strict=True):
-            seq.logits = mu_k.reshape(len(seq), -1).copy()
+            seq.logits = mu_k.copy()
         self.target_segment.result_sequences = results
         self.energy_scores = list(best_energies)
         self._save_progress_snapshot(
