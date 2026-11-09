@@ -55,7 +55,8 @@ class SpliceSiteConfig(BaseConfig):
             site; 0 scores exactly at the requested index.
         left_context (str): Optional genomic DNA placed 5' of the target. SpliceAI and
             SpliceAI2 pad missing context internally; Pangolin context is N-padded to
-            ``PANGOLIN_FLANK`` (5000 bp) per side.
+            ``PANGOLIN_FLANK`` (5000 bp) per side. SpliceAI2 needs real flanking sequence:
+            on a short target with N padding it predicts near-zero probabilities everywhere.
         right_context (str): Optional genomic DNA placed 3' of the target.
         spliceai_config (SpliceAIPredictConfig): Config used when ``splice_tool == "spliceai"``.
         spliceai2_config (SpliceAI2PredictConfig): Config used when ``splice_tool == "spliceai2"``.
@@ -96,12 +97,12 @@ class SpliceSiteConfig(BaseConfig):
     left_context: str = ConfigField(
         title="Left Context",
         default="",
-        description="Optional genomic DNA placed 5' of the target",
+        description="Genomic DNA 5' of the target; supply real flanks for spliceai2",
     )
     right_context: str = ConfigField(
         title="Right Context",
         default="",
-        description="Optional genomic DNA placed 3' of the target",
+        description="Genomic DNA 3' of the target; supply real flanks for spliceai2",
     )
     spliceai_config: SpliceAIPredictConfig = ConfigField(
         title="SpliceAI Config",
