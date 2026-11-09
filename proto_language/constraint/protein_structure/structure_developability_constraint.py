@@ -153,7 +153,7 @@ def dssp_secondary_structure_constraint(
     """Score predicted secondary-structure composition against target ranges.
 
     The score is the mean of the helix, sheet and loop range deviations, each
-    computed like ``gc-content`` (0 inside the range, linear outside, capped at 1).
+    0 inside the range, linear outside it, capped at 1.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples; the
@@ -256,7 +256,7 @@ def pyrosetta_sap_constraint(
     """Score the predicted structure's SAP score (lower is more soluble).
 
     SAP is summed over every chain of the folded complex and mapped to
-    ``min(1, sap / max_sap_score)``, mirroring ``protein-globularity``.
+    ``min(1, sap / max_sap_score)``.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples folded as one complex.
