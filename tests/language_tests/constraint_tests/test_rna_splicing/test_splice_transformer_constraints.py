@@ -24,12 +24,12 @@ from proto_language.constraint import ConstraintRegistry
 from proto_language.constraint.rna_splicing.splice_transformer_intron_boundary import (
     SpliceTransformerIntronBoundaryConfig,
     splice_transformer_intron_boundary,
-    splice_transformer_intron_boundary_backward,
+    splice_transformer_intron_boundary_gradient_backward,
 )
 from proto_language.constraint.rna_splicing.splice_transformer_specificity import (
     SpliceTransformerSpecificityConfig,
     splice_transformer_specificity,
-    splice_transformer_specificity_backward,
+    splice_transformer_specificity_gradient_backward,
 )
 from proto_language.core import Segment, Sequence
 
@@ -390,7 +390,7 @@ def test_specificity_backward_loss_matches_forward(tissue, direction):
     forward_result, backward_result, mock_run = _forward_and_backward(
         "proto_language.constraint.rna_splicing.splice_transformer_specificity",
         splice_transformer_specificity,
-        splice_transformer_specificity_backward,
+        splice_transformer_specificity_gradient_backward,
         segments,
         config,
     )
@@ -412,7 +412,7 @@ def test_specificity_backward_gradient_is_windowed_per_segment():
     _, backward_result, _ = _forward_and_backward(
         "proto_language.constraint.rna_splicing.splice_transformer_specificity",
         splice_transformer_specificity,
-        splice_transformer_specificity_backward,
+        splice_transformer_specificity_gradient_backward,
         segments,
         config,
     )
@@ -442,7 +442,7 @@ def test_boundary_backward_loss_matches_forward(reduction):
     forward_result, backward_result, _ = _forward_and_backward(
         "proto_language.constraint.rna_splicing.splice_transformer_intron_boundary",
         splice_transformer_intron_boundary,
-        splice_transformer_intron_boundary_backward,
+        splice_transformer_intron_boundary_gradient_backward,
         segments,
         config,
     )
@@ -462,7 +462,7 @@ def test_boundary_backward_gradient_follows_peak_rows():
     _, backward_result, _ = _forward_and_backward(
         "proto_language.constraint.rna_splicing.splice_transformer_intron_boundary",
         splice_transformer_intron_boundary,
-        splice_transformer_intron_boundary_backward,
+        splice_transformer_intron_boundary_gradient_backward,
         segments,
         config,
     )

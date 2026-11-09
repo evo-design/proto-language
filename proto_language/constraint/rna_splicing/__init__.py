@@ -7,11 +7,11 @@ from proto_language.constraint.rna_splicing.alphagenome_splice_junction import (
 from proto_language.constraint.rna_splicing.alphagenome_splice_site_usage import alphagenome_splice_site_usage
 from proto_language.constraint.rna_splicing.splice_transformer_intron_boundary import (
     splice_transformer_intron_boundary,
-    splice_transformer_intron_boundary_backward,
+    splice_transformer_intron_boundary_gradient_backward,
 )
 from proto_language.constraint.rna_splicing.splice_transformer_specificity import (
     splice_transformer_specificity,
-    splice_transformer_specificity_backward,
+    splice_transformer_specificity_gradient_backward,
 )
 
 __all__ = [
@@ -19,7 +19,7 @@ __all__ = [
     "alphagenome_splice_junction_constraint",
     "alphagenome_splice_site_usage",
     "splice_transformer_intron_boundary",
-    "splice_transformer_intron_boundary_backward",
+    "splice_transformer_intron_boundary_gradient_backward",
     "splice_transformer_specificity",
-    "splice_transformer_specificity_backward",
+    "splice_transformer_specificity_gradient_backward",
 ]

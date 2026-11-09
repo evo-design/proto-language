@@ -140,7 +140,7 @@ class SpliceTransformerSpecificityConfig(BaseConfig):
 _TISSUE_CHANNELS = [name for name, index in SPLICE_TISSUE_CHANNEL_INDEX.items() if index is not None]
 
 
-def splice_transformer_specificity_backward(
+def splice_transformer_specificity_gradient_backward(
     input_sequences: list[tuple[Sequence, ...]],
     *,
     config: SpliceTransformerSpecificityConfig,
@@ -208,7 +208,7 @@ def splice_transformer_specificity_backward(
         InputSlot(label="Intron Core", requires_logits=True),
         InputSlot(label="Right Flank", requires_logits=True),
     ],
-    backward=splice_transformer_specificity_backward,
+    backward=splice_transformer_specificity_gradient_backward,
 )
 def splice_transformer_specificity(
     input_sequences: list[tuple[Sequence, ...]],

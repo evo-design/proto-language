@@ -166,7 +166,7 @@ def _site_windows(positions: list[int], radius: int) -> list[list[int]]:
     return windows
 
 
-def splice_transformer_intron_boundary_backward(
+def splice_transformer_intron_boundary_gradient_backward(
     input_sequences: list[tuple[Sequence, ...]],
     *,
     config: SpliceTransformerIntronBoundaryConfig,
@@ -249,7 +249,7 @@ def splice_transformer_intron_boundary_backward(
         InputSlot(label="Intron Core", requires_logits=True),
         InputSlot(label="Right Flank", requires_logits=True),
     ],
-    backward=splice_transformer_intron_boundary_backward,
+    backward=splice_transformer_intron_boundary_gradient_backward,
 )
 def splice_transformer_intron_boundary(
     input_sequences: list[tuple[Sequence, ...]],
