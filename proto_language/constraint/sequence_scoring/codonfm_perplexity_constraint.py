@@ -37,7 +37,8 @@ class CodonFMPerplexityConfig(BaseConfig):
         use_ste (bool): Use straight-through estimation: a hard one-hot forward
             pass with gradients through soft probabilities.
         device (str): Device for CodonFM execution, for example ``"cuda"``.
-        batch_size (int): Codon positions per CodonFM forward pass.
+        batch_size (int | None): Codon positions per CodonFM forward pass. ``None``
+            selects the proto-tools backend default.
     """
 
     model_checkpoint: CodonFMCheckpoint = ConfigField(
@@ -60,8 +61,8 @@ class CodonFMPerplexityConfig(BaseConfig):
         title="Device",
         description="Device for CodonFM execution, e.g. 'cuda' or 'cuda:0'.",
     )
-    batch_size: int = ConfigField(
-        default=32,
+    batch_size: int | None = ConfigField(
+        default=None,
         title="PLL Batch Size",
         description="Codon positions per CodonFM forward pass. Lower if OOM, higher for throughput.",
         gt=0,
@@ -74,12 +75,13 @@ _CODON_NT = np.array([[[float(codon[p] == nt) for nt in "ACGT"] for codon in COD
 
 def _tool_config(config: CodonFMPerplexityConfig, *, compute_gradient: bool) -> CodonFMGradientConfig:
     """Build the CodonFM gradient-tool config."""
+    batch_size = {} if config.batch_size is None else {"batch_size": config.batch_size}
     return CodonFMGradientConfig(
         model_checkpoint=config.model_checkpoint,
         hard=1.0 if config.use_ste else 0.0,
         compute_gradient=compute_gradient,
-        batch_size=config.batch_size,
         device=config.device,
+        **batch_size,
     )
 
 
@@ -106,23 +108,24 @@ def codonfm_perplexity_gradient_backward(
     **kwargs: Any,  # noqa: ARG001
 ) -> list[GradientConstraintOutput]:
     """Compute CodonFM mean-NLL gradients w.r.t. ``(L, 4)`` nucleotide logits."""
-    results: list[GradientConstraintOutput] = []
+    codon_logits: list[list[list[float]]] = []
     for (cds,) in input_sequences:
         nt_logits = cds.logits
         assert nt_logits is not None  # noqa: S101 -- input slot validation guarantees logits
         _check_frame(nt_logits.shape[0])
         x = np.asarray(nt_logits, dtype=np.float64).reshape(-1, 3, 4)
         # Codon logit = sum of its three nucleotide logits, (n, 64).
-        codon_logits = np.einsum("npk,pck->nc", x, _CODON_NT)
+        codon_logits.append(np.einsum("npk,pck->nc", x, _CODON_NT).tolist())
 
-        (result,) = run_codonfm_gradient(
-            CodonFMGradientInput(inputs=[codon_logits.tolist()], temperature=config.temperature),
-            _tool_config(config, compute_gradient=True),
-        ).results
+    tool_results = run_codonfm_gradient(
+        CodonFMGradientInput(inputs=codon_logits, temperature=config.temperature),
+        _tool_config(config, compute_gradient=True),
+    ).results
+    results: list[GradientConstraintOutput] = []
+    for result in tool_results:
         (term,) = result.terms
         g = np.asarray(term.gradient, dtype=np.float64)
         grad = np.einsum("nc,pck->npk", g, _CODON_NT).reshape(-1, 4)
-
         nll = term.term_value
         results.append(
             GradientConstraintOutput(gradient=(grad,), loss=nll, metrics=_codonfm_metadata(nll, result.metrics, config))
@@ -149,13 +152,16 @@ def codonfm_perplexity_constraint(
     config: CodonFMPerplexityConfig,
 ) -> list[ConstraintOutput]:
     """Forward CodonFM coding-sequence scoring via masked pseudo-log-likelihood."""
-    results: list[ConstraintOutput] = []
     for (cds,) in input_sequences:
         _check_frame(len(cds.sequence))
-        (result,) = run_codonfm_gradient(
-            CodonFMGradientInput(inputs=[one_hot_codon_logits(cds.sequence)], temperature=config.temperature),
-            _tool_config(config, compute_gradient=False),
-        ).results
+    tool_results = run_codonfm_gradient(
+        CodonFMGradientInput(
+            inputs=[one_hot_codon_logits(cds.sequence) for (cds,) in input_sequences], temperature=config.temperature
+        ),
+        _tool_config(config, compute_gradient=False),
+    ).results
+    results: list[ConstraintOutput] = []
+    for result in tool_results:
         nll = result.terms[0].term_value
         results.append(ConstraintOutput(score=nll, metadata=_codonfm_metadata(nll, result.metrics, config)))
     return results
