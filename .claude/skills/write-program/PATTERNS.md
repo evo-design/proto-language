@@ -57,6 +57,17 @@ program = Program(optimizers=[opt1, opt2], num_results=5)
 # opt2 uses num_results=5 (from program default, since config.num_results is None)
 ```
 
+## Checkpoints, Deadline, and Plateau Stop
+
+`run(checkpoint_dir=...)` writes `stage_{i}.json` after each completed stage; `resume=True` continues after the last one (same program and seed). `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively. MCMC, GA, gradient, and rejection-sampling configs accept `plateau_patience` / `plateau_min_delta` to end a stage once the best energy stops improving.
+
+```python
+program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)
+program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages
+
+MCMCOptimizerConfig(num_results=1, num_steps=5000, plateau_patience=500)
+```
+
 ## Multi-Segment: Fixed Flanks + Variable Region
 
 See `examples/scripts/program_intron_design.py`.
