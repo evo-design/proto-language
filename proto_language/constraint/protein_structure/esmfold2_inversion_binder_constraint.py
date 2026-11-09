@@ -1,4 +1,8 @@
-"""Hallucinate a protein binder against a fixed target with ESMFold2 inversion terms.
+"""Hallucinate proteins with composed ESMFold2 inversion terms, as binders or monomers.
+
+``esmfold2-inversion-binder`` designs a chain against a fixed target; ``esmfold2-inversion``
+designs a single chain alone. Both score discrete sequences with the same weighted term sum
+their backward differentiates.
 
 Examples:
     >>> from proto_language.core import Constraint, Segment
@@ -11,14 +15,19 @@ Examples:
     >>> scores = c.evaluate()  # list[float], one per proposal; lower = better binder
 """
 
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 from proto_tools import (
     ESMFold2BinderCandidate,
     ESMFold2BinderGradientConfig,
     ESMFold2BinderGradientInput,
+    ESMFold2Chain,
+    ESMFold2ComplexCandidate,
+    ESMFold2InversionGradientConfig,
+    ESMFold2InversionGradientInput,
     run_esmfold2_inversion_binder_gradient,
+    run_esmfold2_inversion_gradient,
 )
 from proto_tools.utils import PROTEIN_AMINO_ACIDS, ProteinSequenceLogits, compose_terms
 from pydantic import model_validator
@@ -32,45 +41,31 @@ from proto_language.utils.base import BaseConfig, ConfigField
 _TOOL_FIELDS = ESMFold2BinderGradientConfig.model_fields
 
 
-class ESMFold2InversionBinderConfig(BaseConfig):
-    """Configuration for the ESMFold2 inversion binder constraint.
+def _default_weights(
+    tool_config: type[ESMFold2BinderGradientConfig | ESMFold2InversionGradientConfig],
+) -> dict[str, float]:
+    """Weight 1 for each of the tool's default terms."""
+    terms = tool_config.model_fields["gradient_terms"].get_default(call_default_factory=True)
+    return {term.id: 1.0 for term in terms}
+
+
+class _ESMFold2InversionBaseConfig(BaseConfig):
+    """Settings shared by the ESMFold2 inversion constraints.
 
     Attributes:
-        target_sequence (str): Fixed target chain in canonical one-letter amino acids.
-        target_hotspot_ids (list[str] | None): Target residues to contact, such as ``"L15"``.
-            Required when ``term_weights`` includes ``"epitope"``.
-        term_weights (dict[str, float]): Weight per tool term to compose; keys must be in
-            the tool's catalog (``inter_contact``, ``epitope``, ``intra_contact``,
-            ``globularity``, ``plm_nll``). Defaults to the tool's default terms at weight 1.
-        epitope_contact_distance (float): Distance in angstroms defining a hotspot contact.
+        term_weights (dict[str, float]): Weight per tool term to compose.
         model_checkpoint (Literal["esmfold2", "esmfold2-fast"]): ESMFold2 variant.
         plm_passes (int): Mask draws for the pseudo-perplexity term.
         temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
         device (str): Device used for ESMFold2 inference.
     """
 
-    target_sequence: str = ConfigField(
-        title="Target Sequence",
-        description="Fixed target chain in canonical one-letter amino acids.",
-    )
-    target_hotspot_ids: list[str] | None = ConfigField(
-        default=None,
-        title="Target Hotspots",
-        description="Target residues to contact, residue letter plus 1-indexed position (L15).",
-    )
+    TOOL_TERMS: ClassVar[tuple[str, ...]] = ()
+
     term_weights: dict[str, float] = ConfigField(
-        default_factory=lambda: {
-            term.id: 1.0 for term in _TOOL_FIELDS["gradient_terms"].get_default(call_default_factory=True)
-        },
         min_length=1,
         title="Term Weights",
-        description="Weight per tool term: inter_contact, epitope, intra_contact, globularity, plm_nll.",
-    )
-    epitope_contact_distance: float = ConfigField(
-        default=_TOOL_FIELDS["epitope_contact_distance"].default,
-        gt=0,
-        title="Epitope Contact Distance",
-        description="Distance in angstroms defining a hotspot-binder contact.",
+        description="Weight per tool term to compose.",
     )
     model_checkpoint: Literal["esmfold2", "esmfold2-fast"] = ConfigField(
         default="esmfold2",
@@ -96,29 +91,143 @@ class ESMFold2InversionBinderConfig(BaseConfig):
     )
 
     @model_validator(mode="after")
-    def validate_terms(self) -> "ESMFold2InversionBinderConfig":
-        """Reject unknown terms and an epitope term without hotspots."""
-        unknown = sorted(set(self.term_weights) - set(ESMFold2BinderGradientConfig.TERMS))
+    def validate_term_names(self) -> "_ESMFold2InversionBaseConfig":
+        """Reject terms outside the tool's catalog."""
+        unknown = sorted(set(self.term_weights) - set(self.TOOL_TERMS))
         if unknown:
-            raise ValueError(
-                f"unknown ESMFold2 binder terms {unknown}; choose from {list(ESMFold2BinderGradientConfig.TERMS)}"
-            )
+            raise ValueError(f"unknown ESMFold2 terms {unknown}; choose from {list(self.TOOL_TERMS)}")
+        return self
+
+
+class ESMFold2InversionBinderConfig(_ESMFold2InversionBaseConfig):
+    """Configuration for the ESMFold2 inversion binder constraint.
+
+    Attributes:
+        target_sequence (str): Fixed target chain in canonical one-letter amino acids.
+        target_hotspot_ids (list[str] | None): Target residues to contact, such as ``"L15"``.
+            Required when ``term_weights`` includes ``"epitope"``.
+        term_weights (dict[str, float]): Weight per tool term to compose; keys must be in
+            the tool's catalog (``inter_contact``, ``epitope``, ``intra_contact``,
+            ``globularity``, ``plm_nll``). Defaults to the tool's default terms at weight 1.
+        epitope_contact_distance (float): Distance in angstroms defining a hotspot contact.
+        model_checkpoint (Literal["esmfold2", "esmfold2-fast"]): ESMFold2 variant.
+        plm_passes (int): Mask draws for the pseudo-perplexity term.
+        temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
+        device (str): Device used for ESMFold2 inference.
+    """
+
+    TOOL_TERMS: ClassVar[tuple[str, ...]] = tuple(ESMFold2BinderGradientConfig.TERMS)
+
+    target_sequence: str = ConfigField(
+        title="Target Sequence",
+        description="Fixed target chain in canonical one-letter amino acids.",
+    )
+    target_hotspot_ids: list[str] | None = ConfigField(
+        default=None,
+        title="Target Hotspots",
+        description="Target residues to contact, residue letter plus 1-indexed position (L15).",
+    )
+    term_weights: dict[str, float] = ConfigField(
+        default_factory=lambda: _default_weights(ESMFold2BinderGradientConfig),
+        min_length=1,
+        title="Term Weights",
+        description="Weight per tool term: inter_contact, epitope, intra_contact, globularity, plm_nll.",
+    )
+    epitope_contact_distance: float = ConfigField(
+        default=_TOOL_FIELDS["epitope_contact_distance"].default,
+        gt=0,
+        title="Epitope Contact Distance",
+        description="Distance in angstroms defining a hotspot-binder contact.",
+    )
+
+    @model_validator(mode="after")
+    def validate_epitope(self) -> "ESMFold2InversionBinderConfig":
+        """Reject an epitope term without hotspots."""
         if "epitope" in self.term_weights and not self.target_hotspot_ids:
             raise ValueError("the epitope term requires target_hotspot_ids")
         return self
 
 
+class ESMFold2InversionConfig(_ESMFold2InversionBaseConfig):
+    """Configuration for the single-chain ESMFold2 inversion constraint.
+
+    Attributes:
+        term_weights (dict[str, float]): Weight per tool term to compose; keys must be in
+            the tool's catalog (``intra_contact``, ``globularity``, ``plm_nll``). Defaults to
+            the tool's default terms at weight 1.
+        model_checkpoint (Literal["esmfold2", "esmfold2-fast"]): ESMFold2 variant.
+        plm_passes (int): Mask draws for the pseudo-perplexity term.
+        temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
+        device (str): Device used for ESMFold2 inference.
+    """
+
+    TOOL_TERMS: ClassVar[tuple[str, ...]] = tuple(ESMFold2InversionGradientConfig.TERMS)
+
+    term_weights: dict[str, float] = ConfigField(
+        default_factory=lambda: _default_weights(ESMFold2InversionGradientConfig),
+        min_length=1,
+        title="Term Weights",
+        description="Weight per tool term: intra_contact, globularity, plm_nll.",
+    )
+
+
 def _run_and_compose(
     matrices: list[tuple[list[list[float]], str]],
-    config: ESMFold2InversionBinderConfig,
+    config: _ESMFold2InversionBaseConfig,
     *,
     temperature: float,
     soft: float,
     hard: float,
     compute_gradient: bool,
 ) -> list[tuple[float, dict[str, Any], np.ndarray | None]]:
-    """Run the binder tool on ``(logits, alphabet)`` pairs; return ``(loss, term values, gradient)``."""
+    """Run the matching tool on ``(logits, alphabet)`` pairs; return ``(loss, term values, gradient)``."""
     names = list(config.term_weights)
+    if isinstance(config, ESMFold2InversionBinderConfig):
+        results = _run_binder(matrices, config, temperature, soft, hard, compute_gradient)
+    else:
+        output = run_esmfold2_inversion_gradient(
+            ESMFold2InversionGradientInput(
+                inputs=[
+                    ESMFold2ComplexCandidate(
+                        chains=[ESMFold2Chain(chain_id="A", logits=ProteinSequenceLogits(logits), alphabet=alphabet)]
+                    )
+                    for logits, alphabet in matrices
+                ],
+                temperature=temperature,
+            ),
+            ESMFold2InversionGradientConfig(
+                gradient_terms=names,
+                model_checkpoint=config.model_checkpoint,
+                plm_passes=config.plm_passes,
+                compute_gradient=compute_gradient,
+                soft=soft,
+                hard=hard,
+                device=config.device,
+            ),
+        )
+        results = list(output.results)
+    composed: list[tuple[float, dict[str, Any], np.ndarray | None]] = []
+    for result in results:
+        by_name = {answer.term.id: answer for answer in result.terms}
+        terms = [by_name[name] for name in names]
+        metrics: dict[str, Any] = {name: answer.term_value for name, answer in zip(names, terms, strict=True)}
+        if compute_gradient:
+            objective = compose_terms(terms, weights=[config.term_weights[name] for name in names])
+            composed.append((objective.objective_loss, metrics, np.asarray(objective.gradient, dtype=np.float64)))
+        else:
+            composed.append((float(sum(config.term_weights[name] * metrics[name] for name in names)), metrics, None))
+    return composed
+
+
+def _run_binder(
+    matrices: list[tuple[list[list[float]], str]],
+    config: ESMFold2InversionBinderConfig,
+    temperature: float,
+    soft: float,
+    hard: float,
+    compute_gradient: bool,
+) -> list[Any]:
+    """Run the binder tool on ``(logits, alphabet)`` pairs; return its per-candidate results."""
     output = run_esmfold2_inversion_binder_gradient(
         ESMFold2BinderGradientInput(
             inputs=[
@@ -133,7 +242,7 @@ def _run_and_compose(
             temperature=temperature,
         ),
         ESMFold2BinderGradientConfig(
-            gradient_terms=names,
+            gradient_terms=list(config.term_weights),
             epitope_contact_distance=config.epitope_contact_distance,
             model_checkpoint=config.model_checkpoint,
             plm_passes=config.plm_passes,
@@ -143,17 +252,7 @@ def _run_and_compose(
             device=config.device,
         ),
     )
-    results: list[tuple[float, dict[str, Any], np.ndarray | None]] = []
-    for result in output.results:
-        by_name = {answer.term.id: answer for answer in result.terms}
-        terms = [by_name[name] for name in names]
-        metrics: dict[str, Any] = {name: answer.term_value for name, answer in zip(names, terms, strict=True)}
-        if compute_gradient:
-            objective = compose_terms(terms, weights=[config.term_weights[name] for name in names])
-            results.append((objective.objective_loss, metrics, np.asarray(objective.gradient, dtype=np.float64)))
-        else:
-            results.append((float(sum(config.term_weights[name] * metrics[name] for name in names)), metrics, None))
-    return results
+    return list(output.results)
 
 
 def esmfold2_inversion_binder_gradient_backward(
@@ -180,6 +279,17 @@ def esmfold2_inversion_binder_gradient_backward(
         list[GradientConstraintOutput]: One per proposal; ``loss`` is the weighted term sum and
             ``gradient`` a one-tuple of the binder's ``(L, 20)`` gradient.
     """
+    return _backward(input_sequences, config, temperature, soft, hard)
+
+
+def _backward(
+    input_sequences: list[tuple[Sequence, ...]],
+    config: _ESMFold2InversionBaseConfig,
+    temperature: float | None,
+    soft: float,
+    hard: float,
+) -> list[GradientConstraintOutput]:
+    """Shared backward: weighted term loss and gradient per single-segment proposal."""
     matrices = []
     for (seq,) in input_sequences:
         assert seq.logits is not None  # noqa: S101 -- the requires_logits input slot guarantees it
@@ -228,6 +338,13 @@ def esmfold2_inversion_binder_constraint(
         list[ConstraintOutput]: One per proposal; ``score`` is the weighted term sum (lower is
             better) and ``metadata`` carries each raw term value.
     """
+    return _forward(input_sequences, config)
+
+
+def _forward(
+    input_sequences: list[tuple[Sequence, ...]], config: _ESMFold2InversionBaseConfig
+) -> list[ConstraintOutput]:
+    """Shared forward: weighted term sum on the one-hot discrete sequence."""
     if not input_sequences:
         return []
     matrices = [(one_hot_protein_matrix(seq.sequence), PROTEIN_AMINO_ACIDS) for (seq,) in input_sequences]
@@ -235,3 +352,60 @@ def esmfold2_inversion_binder_constraint(
         matrices, config, temperature=config.temperature, soft=1.0, hard=1.0, compute_gradient=False
     )
     return [ConstraintOutput(score=loss, metadata=metrics) for loss, metrics, _ in outputs]
+
+
+def esmfold2_inversion_gradient_backward(
+    input_sequences: list[tuple[Sequence, ...]],
+    *,
+    config: ESMFold2InversionConfig,
+    temperature: float | None = None,
+    soft: float = 1.0,
+    hard: float = 0.0,
+    **kwargs: Any,  # noqa: ARG001
+) -> list[GradientConstraintOutput]:
+    """Gradient of the composed single-chain ESMFold2 objective w.r.t. relaxed logits.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One protein-segment tuple per proposal,
+            each carrying ``(L, 20)`` logits.
+        config (ESMFold2InversionConfig): Validated constraint configuration.
+        temperature (float | None): Optimizer-scheduled temperature; defaults to the config's.
+        soft (float): Optimizer-scheduled soft-sequence mixing coefficient.
+        hard (float): Optimizer-scheduled straight-through coefficient.
+        kwargs (Any): Ignored; absorbs extra backward keyword arguments.
+
+    Returns:
+        list[GradientConstraintOutput]: One per proposal; ``loss`` is the weighted term sum and
+            ``gradient`` a one-tuple of the ``(L, 20)`` gradient.
+    """
+    return _backward(input_sequences, config, temperature, soft, hard)
+
+
+@constraint(
+    key="esmfold2-inversion",
+    label="ESMFold2 Inversion",
+    config=ESMFold2InversionConfig,
+    description="Hallucinate a single protein chain from composed ESMFold2 inversion terms.",
+    uses_gpu=True,
+    tools_called=["esmfold2-inversion-gradient"],
+    category="protein_structure",
+    supported_sequence_types=["protein"],
+    input_labels=[InputSlot(label="Protein", requires_logits=True)],
+    backward=esmfold2_inversion_gradient_backward,
+    backward_config=ESMFold2InversionConfig,
+)
+def esmfold2_inversion_constraint(
+    input_sequences: list[tuple[Sequence, ...]],
+    config: ESMFold2InversionConfig,
+) -> list[ConstraintOutput]:
+    """Score discrete single chains with the same weighted ESMFold2 term composition as backward.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One protein-segment tuple per proposal.
+        config (ESMFold2InversionConfig): Validated constraint configuration.
+
+    Returns:
+        list[ConstraintOutput]: One per proposal; ``score`` is the weighted term sum (lower is
+            better) and ``metadata`` carries each raw term value.
+    """
+    return _forward(input_sequences, config)
