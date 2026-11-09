@@ -22,7 +22,7 @@ Examples:
     ... )  # Constraint
 """
 
-from typing import Any
+from typing import Any, Literal
 
 from proto_tools import Complex, Structure, predict_structures
 from proto_tools.entities.structures.selection import ChainSelection, SingleChainSelection
@@ -299,8 +299,9 @@ class PDockQ2ConstraintConfig(StructureBasedConstraintConfig):
 
     Attributes:
         distance_cutoff (float): CA-CA distance cutoff (Å) for interface contacts.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): Structure predictor; ``alphafold2_binder`` is rejected.
-        esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2']): Structure
+            predictor. ESMFold is excluded: its multimer PAE includes the chain linker.
+        esmfold_config (ESMFoldConfig): Unused; ESMFold is not supported.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
@@ -316,12 +317,11 @@ class PDockQ2ConstraintConfig(StructureBasedConstraintConfig):
         title="Distance Cutoff (Å)",
         description="CA-CA distance cutoff (Å) for interface contacts; 8.0 matches the published calibration.",
     )
-
-    @model_validator(mode="after")
-    def _validate(self) -> "PDockQ2ConstraintConfig":
-        """Ensure the predictor is supported."""
-        _reject_af2_binder(self)
-        return self
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2"] = ConfigField(
+        title="Structure Prediction Tool",
+        default="boltz2",
+        description="Complex predictor: esmfold2/alphafold3/boltz2/chai1/protenix/alphafold2.",
+    )
 
 
 @constraint(

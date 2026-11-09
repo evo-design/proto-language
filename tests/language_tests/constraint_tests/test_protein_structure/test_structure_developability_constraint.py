@@ -88,7 +88,7 @@ def test_sap_clipped_linear_score(sap, expected):
 
 
 def test_pdockq2_enables_pae_and_uses_first_chain_as_binder():
-    config = PDockQ2ConstraintConfig(structure_tool="boltz2")
+    config = PDockQ2ConstraintConfig()
     proposals = [(Sequence("MKTAYIAK", "protein"), Sequence("GSGSGSGS", "protein"), Sequence("AAAA", "protein"))]
     with (
         patch(f"{_MODULE}.predict_structures", return_value=_predicted(_structure("ABC"))) as mock_predict,
