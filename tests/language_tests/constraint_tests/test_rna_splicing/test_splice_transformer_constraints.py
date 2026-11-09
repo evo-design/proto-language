@@ -471,3 +471,21 @@ def test_boundary_backward_gradient_follows_peak_rows():
     acceptor_row = 798 + int(np.argmax(_PROBS[798:803, acceptor]))
     expected = -0.5 * (_term_gradient(donor, donor_row) + _term_gradient(acceptor, acceptor_row))
     np.testing.assert_allclose(np.concatenate(backward_result.gradient), expected)
+
+
+def test_backward_batches_equal_length_proposals():
+    config = SpliceTransformerSpecificityConfig(
+        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+        splice_pos=[400],
+        tissue="BRAIN",
+    )
+    proposals = [
+        _one_hot_segments((300, 700, 200)),
+        _one_hot_segments((300, 700, 200)),
+        _one_hot_segments((200, 600, 200)),
+    ]
+    with patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool) as mock_run:
+        results = splice_transformer_specificity_gradient_backward(proposals, config=config)
+    assert [len(call.args[0].inputs) for call in mock_run.call_args_list] == [2, 1]
+    assert [len(r.gradient) for r in results] == [3, 3, 3]

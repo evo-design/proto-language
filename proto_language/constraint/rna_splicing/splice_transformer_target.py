@@ -152,7 +152,7 @@ def splice_transformer_window_backward(
     """Differentiate a weighted mean of windowed SpliceTransformer channel probabilities.
 
     Each proposal's three segment logits are concatenated, windowed to ``TARGET_LENGTH``
-    rows, and sent to ``splice-transformer-gradient`` with one single-position term per
+    rows, and sent (batched per concatenated length) to ``splice-transformer-gradient`` with one single-position term per
     requested quantity. The loss is ``1 - sum(w * p)`` for ``"max"`` and ``sum(w * p)`` for
     ``"min"``, composed with :func:`compose_terms`, so it equals the forward score on one-hot
     input. Rows outside the window receive zero gradient.
@@ -188,8 +188,8 @@ def splice_transformer_window_backward(
         if direction == "max"
         else ClippedLinearGoal(scale=1.0, floor=0.0, ceiling=1.0)
     )
-    results: list[GradientConstraintOutput] = []
-    for proposal_idx, segments in enumerate(input_sequences):
+    targets: list[list[np.ndarray]] = []
+    for segments in input_sequences:
         blocks = []
         for seq in segments:
             logits = np.asarray(seq.logits, dtype=float)
@@ -199,18 +199,27 @@ def splice_transformer_window_backward(
                     f"got shape {logits.shape} with vocabulary {seq.ordered_vocab()}."
                 )
             blocks.append(logits)
-        target = np.concatenate(blocks, axis=0)
-        window_start, keys, weigh, extra_metrics = plan(target.shape[0])
-        window = target[window_start : window_start + SPLICE_TRANSFORMER_TARGET_LENGTH]
+        targets.append(blocks)
 
+    # One tool call per concatenated length: the window and requested terms depend only on it.
+    by_length: dict[int, list[int]] = {}
+    for proposal_idx, blocks in enumerate(targets):
+        by_length.setdefault(sum(block.shape[0] for block in blocks), []).append(proposal_idx)
+
+    results: dict[int, GradientConstraintOutput] = {}
+    for target_length, proposal_indices in by_length.items():
+        window_start, keys, weigh, extra_metrics = plan(target_length)
+        window_end = window_start + SPLICE_TRANSFORMER_TARGET_LENGTH
+        full_targets = {idx: np.concatenate(targets[idx], axis=0) for idx in proposal_indices}
         output = run_splice_transformer_gradient(
             SpliceTransformerGradientInput(
                 inputs=[
                     SpliceTransformerGradientCandidate(
                         left_context=left_context,
                         right_context=right_context,
-                        logits=NucleotideSequenceLogits(window.tolist()),
+                        logits=NucleotideSequenceLogits(full_targets[idx][window_start:window_end].tolist()),
                     )
+                    for idx in proposal_indices
                 ],
                 temperature=temperature,
             ),
@@ -225,26 +234,28 @@ def splice_transformer_window_backward(
                 hard=hard,
             ),
         )
-        if len(output.results) != 1:
-            raise ValueError(f"SpliceTransformer gradient returned {len(output.results)} results, expected 1.")
-        answers = output.results[0].terms
-        values = {key: answer.term_value for key, answer in zip(keys, answers, strict=True)}
-        if not all(math.isfinite(value) for value in values.values()):
-            raise ValueError(f"SpliceTransformer returned a non-finite probability for proposal {proposal_idx}.")
-        weights = weigh(values)
-        objective = compose_terms(list(answers), goals=[goal] * len(keys), weights=[weights.get(k, 0.0) for k in keys])
-
-        window_gradient = np.asarray(objective.gradient, dtype=np.float64)
-        if window_gradient.shape != window.shape or not np.isfinite(window_gradient).all():
-            raise ValueError(f"SpliceTransformer returned an invalid gradient for proposal {proposal_idx}.")
-        full_gradient = np.zeros_like(target)
-        full_gradient[window_start : window_start + SPLICE_TRANSFORMER_TARGET_LENGTH] = window_gradient
-        bounds = np.cumsum([0] + [block.shape[0] for block in blocks])
-        results.append(
-            GradientConstraintOutput(
+        if len(output.results) != len(proposal_indices):
+            raise ValueError(
+                f"SpliceTransformer gradient returned {len(output.results)} results, expected {len(proposal_indices)}."
+            )
+        for proposal_idx, result in zip(proposal_indices, output.results, strict=True):
+            answers = result.terms
+            values = {key: answer.term_value for key, answer in zip(keys, answers, strict=True)}
+            if not all(math.isfinite(value) for value in values.values()):
+                raise ValueError(f"SpliceTransformer returned a non-finite probability for proposal {proposal_idx}.")
+            weights = weigh(values)
+            objective = compose_terms(
+                list(answers), goals=[goal] * len(keys), weights=[weights.get(k, 0.0) for k in keys]
+            )
+            window_gradient = np.asarray(objective.gradient, dtype=np.float64)
+            if window_gradient.shape != (SPLICE_TRANSFORMER_TARGET_LENGTH, 4) or not np.isfinite(window_gradient).all():
+                raise ValueError(f"SpliceTransformer returned an invalid gradient for proposal {proposal_idx}.")
+            full_gradient = np.zeros_like(full_targets[proposal_idx])
+            full_gradient[window_start:window_end] = window_gradient
+            bounds = np.cumsum([0] + [block.shape[0] for block in targets[proposal_idx]])
+            results[proposal_idx] = GradientConstraintOutput(
                 gradient=tuple(full_gradient[lo:hi] for lo, hi in itertools.pairwise(bounds)),
                 loss=objective.objective_loss,
                 metrics={"loss": objective.objective_loss, "target_window_start": window_start, **extra_metrics},
             )
-        )
-    return results
+    return [results[idx] for idx in range(len(input_sequences))]
