@@ -568,8 +568,8 @@ class Program:
                 # Clear stale initial states from subsequent optimizers
                 for opt in self.optimizers[stage_index + 1 :]:
                     opt._initial_state = None
-
-            if stage_index > 0:
+            elif stage_index > 0:
+                # A re-run restores the already-promoted pool, so promote only on first run.
                 self._promote_candidates(stage_index - 1)
 
             optimizer = self.optimizers[stage_index]
@@ -678,7 +678,8 @@ class Program:
             raise ValueError(
                 f"Stage {prev_stage} pool sizes {[len(p) for p in pools]} != {len(energies)} energy scores"
             )
-        keys = ["".join(str(pool[i]) for pool in pools) for i in range(len(energies))]
+        varying = [pool for pool in pools if len({str(seq) for seq in pool}) > 1]
+        keys = ["".join(str(pool[i]) for pool in varying) for i in range(len(energies))]
         kept = _select_promoted(keys, energies, self.promotion)
         logger.info(f"Promoting {len(kept)}/{len(energies)} candidates from stage {prev_stage + 1}")
         for seg in segments:

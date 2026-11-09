@@ -1372,9 +1372,33 @@ class TestStagePromotion:
         program._promote_candidates(0)
         assert [str(s) for s in segment.result_sequences] == ["TTTTTTTTTT", "CCCCCCCCCC"]
 
-    def test_hamming_diversity_drops_near_duplicate(self):
-        seqs = ["AAAAAAAAAA", "AAAAAAAAAC", "GGGGGGGGGG"]
-        promotion = StagePromotionConfig(max_candidates=2, min_hamming=0.2)
-        program, segment = self._staged_program(seqs, [0.0, 0.1, 0.2], promotion)
-        program._promote_candidates(0)
-        assert [str(s) for s in segment.result_sequences] == ["AAAAAAAAAA", "GGGGGGGGGG"]
+    def test_hamming_ignores_fixed_flank_and_survives_rerun(self):
+        flank = Segment(sequence="A" * 100, sequence_type="dna", label="flank")
+        var = Segment(sequence="AAAA", sequence_type="dna", label="var")
+        construct = Construct([flank, var])
+        optimizers = []
+        for num_results in (3, 2):
+            generator = RandomNucleotideGenerator(
+                RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1))
+            )
+            generator.assign(var)
+            constraint = ConstraintRegistry.create(
+                key="gc-content", segments=[var], config_dict={"min_gc": 0, "max_gc": 100}
+            )
+            config = RejectionSamplingOptimizerConfig(num_samples=3, num_results=num_results)
+            optimizers.append(RejectionSamplingOptimizer([construct], [generator], [constraint], config=config))
+        promotion = StagePromotionConfig(max_candidates=2, min_hamming=0.3)
+        program = Program(optimizers=optimizers, num_results=2, compute=nullcontext(), seed=0, promotion=promotion)
+
+        def stage0_run():
+            flank.result_sequences = [Sequence(sequence="A" * 100, sequence_type="dna") for _ in range(3)]
+            var.result_sequences = [Sequence(sequence=s, sequence_type="dna") for s in ("AAAA", "AAAC", "GGGG")]
+            optimizers[0].energy_scores = [0.0, 0.1, 0.2]
+
+        with patch.object(optimizers[0], "run", side_effect=stage0_run):
+            program.run_stage(0)
+        program.run_stage(1)
+        promoted = [s["sequence"] for s in optimizers[1]._initial_state["segments"][1]["result"]]
+        assert promoted == ["AAAA", "GGGG"]
+        program.run_stage(1)
+        assert [s["sequence"] for s in optimizers[1]._initial_state["segments"][1]["result"]] == promoted
