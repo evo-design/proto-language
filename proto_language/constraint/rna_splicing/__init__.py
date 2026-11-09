@@ -1,10 +1,11 @@
-"""RNA splicing constraints (AlphaGenome splice site, SpliceTransformer)."""
+"""RNA splicing constraints (AlphaGenome splice site, SpliceTransformer, SpliceAI/SpliceAI2/Pangolin)."""
 
 from proto_language.constraint.rna_splicing.alphagenome_splice_junction import (
     AlphaGenomeSpliceJunctionConfig,
     alphagenome_splice_junction_constraint,
 )
 from proto_language.constraint.rna_splicing.alphagenome_splice_site_usage import alphagenome_splice_site_usage
+from proto_language.constraint.rna_splicing.splice_site import SpliceSiteConfig, splice_site_constraint
 from proto_language.constraint.rna_splicing.splice_transformer_intron_boundary import (
     splice_transformer_intron_boundary,
 )
@@ -15,7 +16,9 @@ from proto_language.constraint.rna_splicing.splice_transformer_specificity impor
 __all__ = [
     "AlphaGenomeSpliceJunctionConfig",
     "alphagenome_splice_junction_constraint",
+    "SpliceSiteConfig",
     "alphagenome_splice_site_usage",
+    "splice_site_constraint",
     "splice_transformer_intron_boundary",
     "splice_transformer_specificity",
 ]
