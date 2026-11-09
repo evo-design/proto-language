@@ -26,8 +26,8 @@ _TARGET = "ACGTACGTAC"
 
 def _config(**overrides: object) -> PuffinPromoterActivityConfig:
     fields = {
-        "left_context": "A" * PUFFIN_PADDING,
-        "right_context": "T" * PUFFIN_PADDING,
+        "left_context": "G" * 3 + "C" * PUFFIN_PADDING,
+        "right_context": "A" * PUFFIN_PADDING + "T" * 5,
         "track_names": _TRACKS,
         "score_interval": (2, 6),
         "activity_threshold": 4.0,
@@ -60,13 +60,13 @@ def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatc
         captured["terms"] = tool_config.gradient_terms
         (matrix,) = tool_input.inputs
         length = len(matrix.root)
-        captured["length"] = length
+        captured["input"] = "".join("ACGT"[i] for i in np.argmax(matrix.root, axis=1))
         metadata = GradientMetadata.from_input(matrix.root, vocab=list("ACGT"), temperature=1.0, soft=1.0, hard=0.0)
         terms = [
             PuffinTermGradient(
                 term=term,
                 term_value=track_means[term.track],
-                gradient=np.full((length, 4), raw_gradients[term.track]).tolist(),
+                gradient=(raw_gradients[term.track] * np.arange(length)[:, None] * [1, 2, 3, 4]).tolist(),
                 metadata=metadata,
             )
             for term in tool_config.gradient_terms
@@ -81,13 +81,13 @@ def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatc
     (backward,) = puffin_promoter_activity_gradient_backward([(_one_hot_sequence(_TARGET),)], config=config)
 
     assert backward.loss == pytest.approx(forward.score)
-    assert captured["length"] == len(_TARGET) + 2 * PUFFIN_PADDING
+    assert captured["input"] == "C" * PUFFIN_PADDING + _TARGET + "A" * PUFFIN_PADDING
     assert captured["terms"] == [PuffinSignalTerm(track=name, position_start=3, position_end=6) for name in _TRACKS]
     (gradient,) = backward.gradient
-    assert gradient.shape == (len(_TARGET), 4)
     # Unclamped clipped-linear slope (+-1/threshold) times the mean raw gradient (1 + 3) / 2.
     sign = -1.0 if direction == "maximize" else 1.0
-    np.testing.assert_allclose(gradient, sign / 4.0 * 2.0)
+    positions = PUFFIN_PADDING + np.arange(len(_TARGET))
+    np.testing.assert_allclose(gradient, sign / 4.0 * 2.0 * positions[:, None] * [1, 2, 3, 4])
 
 
 @pytest.mark.parametrize(
