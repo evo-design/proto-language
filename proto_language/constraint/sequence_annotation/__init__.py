@@ -12,6 +12,11 @@ from proto_language.constraint.sequence_annotation.borzoi_track_activity_constra
     BorzoiTrackInterval,
     borzoi_track_activity_constraint,
 )
+from proto_language.constraint.sequence_annotation.cherimoya_activity_constraint import (
+    CherimoyaActivityConfig,
+    cherimoya_activity_constraint,
+    cherimoya_activity_gradient_backward,
+)
 from proto_language.constraint.sequence_annotation.crispr_array_constraint import crispr_array_constraint
 from proto_language.constraint.sequence_annotation.enformer_chromatin_accessibility_morse_constraint import (
     EnformerChromatinAccessibilityMorseConfig,
@@ -59,6 +64,9 @@ __all__ = [
     "BorzoiTrackActivityConfig",
     "BorzoiTrackInterval",
     "borzoi_track_activity_constraint",
+    "CherimoyaActivityConfig",
+    "cherimoya_activity_constraint",
+    "cherimoya_activity_gradient_backward",
     "EnformerChromatinAccessibilityMorseConfig",
     "enformer_chromatin_accessibility_morse_constraint",
     "crispr_array_constraint",
