@@ -46,7 +46,8 @@ class GLM2PerplexityConfig(BaseConfig):
         use_ste (bool): Use straight-through estimation: a hard one-hot forward
             pass with gradients through soft probabilities.
         device (str): Device for model execution, for example ``"cuda"``.
-        batch_size (int): Masked PLL variants per forward pass.
+        batch_size (int | None): Masked PLL variants per forward pass. ``None``
+            selects the proto-tools backend default.
         score_mode (Literal["nll", "ppl"]): Return mean NLL or perplexity as score/loss.
         logit_scale (float): Multiplier applied to raw optimizer logits; gradients
             are scaled back by the same factor.
@@ -74,8 +75,8 @@ class GLM2PerplexityConfig(BaseConfig):
         title="Device",
         description="Device for model execution, e.g. 'cuda' or 'cuda:0'.",
     )
-    batch_size: int = ConfigField(
-        default=1,
+    batch_size: int | None = ConfigField(
+        default=None,
         ge=1,
         title="PLL Batch Size",
         description="Masked PLL variants per forward pass; lower if OOM.",
@@ -109,12 +110,13 @@ def _run_mixed_gradient(
     )
     options = {
         "model_checkpoint": config.model_checkpoint,
-        "batch_size": config.batch_size,
         # Forward scoring always uses the hard one-hot so it matches the discrete score.
         "hard": 1.0 if config.use_ste or not compute_gradient else 0.0,
         "compute_gradient": compute_gradient,
         "device": config.device,
     }
+    if config.batch_size is not None:
+        options["batch_size"] = config.batch_size
     if config.model_checkpoint in GLM2Config.context_limits:
         output = run_glm2_gradient(tool_input, GLM2GradientConfig(**options))
     else:
