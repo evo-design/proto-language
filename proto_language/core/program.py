@@ -534,9 +534,6 @@ class Program:
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(make_json_safe(payload)))
         os.replace(tmp, path)
-        for old in checkpoint_dir.glob("stage_*.json"):
-            if old != path:
-                old.unlink()
         logger.info(f"Checkpoint written: {path}")
 
     def _load_checkpoint(self, checkpoint_dir: Path) -> None:
