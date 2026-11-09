@@ -2,12 +2,11 @@
 
 Provides the ``surrogate`` optimization strategy for expensive scorers. Each round the
 generators propose ``candidates_per_round`` candidates from the current results, a cheap
-surrogate (a bootstrapped ensemble of ridge regressions on one-hot features of the joined
-segment sequences) predicts each candidate's energy with uncertainty, and only the
+surrogate (a bootstrapped ensemble of ridge regressions on per-segment one-hot features) predicts each candidate's energy with uncertainty, and only the
 ``evaluations_per_round`` candidates with the lowest lower confidence bound
 (``mean - beta * std``) are scored with the real constraints. The surrogate is refit on
-all scored data (including the starting results, scored once up front) and the top ``num_results`` by real energy are kept. The first round has
-no surrogate data if the starting results could not be scored, so it scores a random subset.
+all scored data, including the starting results, and the top ``num_results`` by real
+energy are kept. Without scorable starting results, the first round scores a random subset.
 
 Examples:
     >>> from proto_language.constraint import gc_content_constraint
@@ -39,17 +38,14 @@ from pydantic import model_validator
 from proto_language.core import Constraint, Construct, Generator, Optimizer
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.sequence_matrices import one_hot_protein_matrix
 
 logger = logging.getLogger(__name__)
 
-
-def _one_hot(sequences: list[str], vocab: dict[str, int], length: int) -> np.ndarray:
-    """Flattened one-hot features; positions past a sequence's end stay zero."""
-    features = np.zeros((len(sequences), length, len(vocab)))
-    for row, seq in enumerate(sequences):
-        for pos, char in enumerate(seq[:length]):
-            features[row, pos, vocab[char]] = 1.0
-    return features.reshape(len(sequences), -1)
+ENSEMBLE_SIZE = 5
+"""Number of bootstrapped ridge models used to estimate surrogate uncertainty."""
+RIDGE_ALPHA = 1.0
+"""L2 regularization strength of each ridge model in the surrogate."""
 
 
 def _ensemble_predict(
@@ -77,8 +73,6 @@ class SurrogateOptimizerConfig(BaseOptimizerConfig):
         num_results (int | None): Number of best sequences kept. Overrides program-level
             ``num_results`` if set.
         beta (float): Exploration weight in the lower confidence bound ``mean - beta * std``.
-        ensemble_size (int): Number of bootstrapped ridge models in the surrogate.
-        ridge_alpha (float): L2 regularization strength of each ridge model.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
     """
@@ -112,18 +106,6 @@ class SurrogateOptimizerConfig(BaseOptimizerConfig):
         title="Exploration Weight",
         description="Weight on surrogate std in the lower confidence bound mean - beta * std.",
     )
-    ensemble_size: int = ConfigField(
-        default=5,
-        ge=2,
-        title="Ensemble Size",
-        description="Number of bootstrapped ridge models used to estimate surrogate uncertainty.",
-    )
-    ridge_alpha: float = ConfigField(
-        default=1.0,
-        gt=0.0,
-        title="Ridge Alpha",
-        description="L2 regularization strength of each ridge model in the surrogate.",
-    )
 
     @model_validator(mode="after")
     def validate_cross_field_constraints(self) -> "SurrogateOptimizerConfig":
@@ -150,7 +132,7 @@ class SurrogateOptimizer(Optimizer):
         num_rounds: Number of propose-predict-score rounds.
         evaluations_per_round: Candidates scored with the real constraints each round.
 
-    Example:
+    Examples:
         >>> config = SurrogateOptimizerConfig(num_rounds=10, candidates_per_round=500, evaluations_per_round=20)
         >>> opt = SurrogateOptimizer(constructs=[construct], generators=[gen], constraints=[c], config=config)
         >>> opt.run()
@@ -203,15 +185,15 @@ class SurrogateOptimizer(Optimizer):
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         assert self.num_proposals is not None  # noqa: S101 -- mypy type narrowing
         np_rng = np.random.default_rng(self._rng.getrandbits(64))
-        scored_seqs: list[str] = []
+        scored_seqs: list[tuple[str, ...]] = []
         scored_energies: list[float] = []
         result_energies = [float("inf")] * self.num_results
         # Score the starting results once so handed-over designs keep their real energy.
         if all(seq.sequence for segment in self.segments for seq in segment.result_sequences):
             for segment in self.segments:
-                segment.proposal_sequences = segment.result_sequences
+                segment.proposal_sequences = copy.deepcopy(segment.result_sequences)
             self.score_energy()
-            scored_seqs = self._joined_proposals()
+            scored_seqs = self._proposal_strings()
             scored_energies = list(self.energy_scores)
             result_energies = list(self.energy_scores)
         self.energy_scores = list(result_energies)
@@ -226,18 +208,17 @@ class SurrogateOptimizer(Optimizer):
             for generator in self.generators:
                 generator.sample()
 
-            candidates = self._joined_proposals()
+            candidates = self._proposal_strings()
             finite = [i for i, e in enumerate(scored_energies) if math.isfinite(e)]
             if finite:
                 train = [scored_seqs[i] for i in finite]
-                vocab = {c: i for i, c in enumerate(sorted(set("".join(train + candidates))))}
-                length = max(len(s) for s in train + candidates)
+                features = self._features(train + candidates)
                 mean, std = _ensemble_predict(
-                    _one_hot(train, vocab, length),
+                    features[: len(train)],
                     np.array([scored_energies[i] for i in finite]),
-                    _one_hot(candidates, vocab, length),
-                    self.config.ensemble_size,
-                    self.config.ridge_alpha,
+                    features[len(train) :],
+                    ENSEMBLE_SIZE,
+                    RIDGE_ALPHA,
                     np_rng,
                 )
                 chosen = np.argsort(mean - self.config.beta * std, kind="stable")[: self.evaluations_per_round]
@@ -268,12 +249,20 @@ class SurrogateOptimizer(Optimizer):
                 if self.custom_logging:
                     self.custom_logging(round_idx, self.segments)
 
-    def _joined_proposals(self) -> list[str]:
-        """Return each proposal's segment sequences concatenated across all segments."""
-        return [
-            "".join(seqs)
-            for seqs in zip(*([p.sequence for p in s.proposal_sequences] for s in self.segments), strict=True)
-        ]
+    def _proposal_strings(self) -> list[tuple[str, ...]]:
+        """Return each proposal's sequence strings, one per segment."""
+        return list(zip(*([p.sequence for p in s.proposal_sequences] for s in self.segments), strict=True))
+
+    def _features(self, designs: list[tuple[str, ...]]) -> np.ndarray:
+        """One-hot encode each segment over its vocab, padded to a shared per-segment width, and concatenate."""
+        blocks = []
+        for seg_idx, segment in enumerate(self.segments):
+            vocab = segment.ordered_vocab()
+            width = max([segment.sequence_length, *(len(d[seg_idx]) for d in designs)])
+            blocks.append(
+                np.array([one_hot_protein_matrix(d[seg_idx], vocab, width) for d in designs]).reshape(len(designs), -1)
+            )
+        return np.concatenate(blocks, axis=1)
 
     def _metadata(self, round_idx: int) -> dict[str, Any]:
         """Build snapshot metadata for a round."""

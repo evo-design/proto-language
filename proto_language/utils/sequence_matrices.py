@@ -15,28 +15,39 @@ if TYPE_CHECKING:
     from proto_language.core.sequence import Sequence
 
 
-def one_hot_protein_matrix(sequence: str) -> list[list[float]]:
-    """Return an exact (1.0, 0.0) one-hot matrix in ``PROTEIN_AMINO_ACIDS`` order.
+def one_hot_protein_matrix(
+    sequence: str, vocab: list[str] | None = None, length: int | None = None
+) -> list[list[float]]:
+    """Return an exact (1.0, 0.0) one-hot matrix, by default in ``PROTEIN_AMINO_ACIDS`` order.
 
-    Each row has ``1.0`` at the target amino acid and ``0.0`` everywhere else.
-    Use this when encoding a discrete protein sequence for a tool that expects a
+    Each row has ``1.0`` at the target symbol and ``0.0`` everywhere else.
+    Use this when encoding a discrete sequence for a tool that expects a
     probability matrix or one-hot input.
 
     Args:
-        sequence (str): Protein sequence; each character must be in ``PROTEIN_AMINO_ACIDS``.
+        sequence (str): Sequence; each character must be in ``vocab``.
+        vocab (list[str] | None): Symbol order; defaults to ``PROTEIN_AMINO_ACIDS``.
+        length (int | None): Pad with all-zero rows to this many rows; defaults to ``len(sequence)``.
 
     Returns:
-        list[list[float]]: One-hot matrix with shape ``(len(sequence), 20)``.
+        list[list[float]]: One-hot matrix with shape ``(length, len(vocab))``.
+
+    Raises:
+        ValueError: If ``sequence`` is longer than ``length``.
     """
     from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
 
-    aa_index = {aa: i for i, aa in enumerate(PROTEIN_AMINO_ACIDS)}
-    n = len(PROTEIN_AMINO_ACIDS)
+    symbols = list(PROTEIN_AMINO_ACIDS) if vocab is None else vocab
+    index = {symbol: i for i, symbol in enumerate(symbols)}
+    n = len(symbols)
+    if length is not None and len(sequence) > length:
+        raise ValueError(f"Sequence length {len(sequence)} exceeds padded length {length}")
     rows: list[list[float]] = []
-    for aa in sequence:
+    for symbol in sequence:
         row = [0.0] * n
-        row[aa_index[aa]] = 1.0
+        row[index[symbol]] = 1.0
         rows.append(row)
+    rows.extend([0.0] * n for _ in range(len(rows), length or 0))
     return rows
 
 
