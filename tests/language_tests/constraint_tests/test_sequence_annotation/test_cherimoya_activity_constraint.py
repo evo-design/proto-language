@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from proto_tools.tools.sequence_scoring.cherimoya.cherimoya_gradient import CherimoyaGradientOutput
+from proto_tools.tools.sequence_scoring.cherimoya.shared_data_models import CherimoyaScoreMetrics
 
 from proto_language import (
     CherimoyaActivityConfig,
@@ -38,7 +39,9 @@ def _patch(monkeypatch: pytest.MonkeyPatch, signals: dict[str, float], captured:
             {"model": model, "log_counts": value, "target_counts": math.expm1(value)}
             for model, value in signals.items()
         ]
-        return SimpleNamespace(results=[SimpleNamespace(scores=[_Metrics(s) for s in scores])])
+        return SimpleNamespace(
+            results=[SimpleNamespace(scores=[CherimoyaScoreMetrics.model_validate(s) for s in scores])]
+        )
 
     def fake_gradient(tool_input, tool_config):  # type: ignore[no-untyped-def]
         captured["terms"] = tool_config.gradient_terms
@@ -64,14 +67,6 @@ def _patch(monkeypatch: pytest.MonkeyPatch, signals: dict[str, float], captured:
     module_globals = cherimoya_activity_constraint.__globals__
     monkeypatch.setitem(module_globals, "run_cherimoya_score", fake_score)
     monkeypatch.setitem(module_globals, "run_cherimoya_gradient", fake_gradient)
-
-
-class _Metrics(dict):  # type: ignore[type-arg]
-    """Dict-backed stand-in for CherimoyaScoreMetrics (item access plus ``.model``)."""
-
-    @property
-    def model(self) -> str:
-        return str(self["model"])
 
 
 def test_forward_averages_per_model_sigmoid_energies(monkeypatch: pytest.MonkeyPatch) -> None:
