@@ -99,8 +99,11 @@ def test_borzoi_track_activity_rejects_out_of_range_interval(monkeypatch):
 
 @pytest.mark.parametrize("direction", ["maximize", "minimize"])
 def test_borzoi_track_activity_backward_matches_forward(monkeypatch, direction):
-    config = BorzoiTrackActivityConfig(borzoi_output_tracks=[2, 4], direction=direction, activity_threshold=10.0)
+    config = BorzoiTrackActivityConfig(
+        borzoi_output_tracks=[2, 4], direction=direction, activity_threshold=10.0, trim_prefix_bp=2
+    )
     activities = {2: 3.0, 4: 5.0}
+    pattern = np.arange(1, 4)[:, None] * np.array([1.0, 2.0, 3.0, 4.0])  # position-distinct
 
     def fake_run_borzoi_ensemble(tool_input, tool_config):
         preds = np.stack([np.full(BORZOI_CONTEXT, activities[t], dtype=np.float32) for t in tool_config.output_tracks])
@@ -117,7 +120,7 @@ def test_borzoi_track_activity_backward_matches_forward(monkeypatch, direction):
             BorzoiTermGradient(
                 term=term,
                 term_value=activities[term.track],
-                gradient=np.ones((len(item.positions), 4)).tolist(),
+                gradient=pattern.tolist(),
                 metadata=basis,
             )
             for term in tool_config.gradient_terms
@@ -135,6 +138,10 @@ def test_borzoi_track_activity_backward_matches_forward(monkeypatch, direction):
     (backward,) = borzoi_track_activity_gradient_backward([candidate], config=config)
 
     assert backward.loss == pytest.approx(forward.score)
-    assert backward.gradient[1].shape == (5, 4)
-    sign = -1.0 if direction == "maximize" else 1.0
-    assert np.all(np.sign(backward.gradient[1]) == sign)
+    flank_left, target_grad, flank_right = backward.gradient
+    np.testing.assert_array_equal(flank_left, np.zeros((2, 4)))
+    np.testing.assert_array_equal(flank_right, np.zeros((2, 4)))
+    np.testing.assert_array_equal(target_grad[:2], np.zeros((2, 4)))
+    scale = target_grad[2, 0]
+    assert np.sign(scale) == (-1.0 if direction == "maximize" else 1.0)
+    np.testing.assert_allclose(target_grad[2:], scale * pattern)

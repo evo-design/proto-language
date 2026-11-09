@@ -15,8 +15,9 @@ _BINS = np.arange(ENFORMER_OUTPUT, dtype=float)
 _TRACK_SCALE = {1: 1.0, 3: 2.0}
 
 
-def _config() -> EnformerTrackActivityConfig:
+def _config(**overrides: int) -> EnformerTrackActivityConfig:
     return EnformerTrackActivityConfig(
+        **overrides,
         enformer_output_tracks=[1, 3],
         score_intervals=[TrackInterval(start_bp=0, end_bp=256), TrackInterval(start_bp=384, end_bp=400)],
         activity_threshold=10.0,
@@ -38,13 +39,18 @@ def _fake_run_enformer(tool_input, tool_config):
     )
 
 
+def _pattern(n: int) -> np.ndarray:
+    """Position-distinct gradient so offset or packing errors change the result."""
+    return np.arange(1, n + 1)[:, None] * np.array([1.0, 2.0, 3.0, 4.0])
+
+
 def _fake_run_enformer_gradient(tool_input, tool_config):
     (candidate,) = tool_input.inputs
     terms = [
         EnformerTermGradient(
             term=term,
             term_value=float(_BINS[term.bin_start - 1 : term.bin_end].mean() * _TRACK_SCALE[term.track]),
-            gradient=np.full((len(candidate.positions), 4), 0.01 * term.track).tolist(),
+            gradient=_pattern(len(candidate.positions)).tolist(),
             metadata={
                 "vocab": ["A", "C", "G", "T"],
                 "coordinate_space": "logits",
@@ -70,14 +76,19 @@ def test_backward_loss_matches_forward_score(monkeypatch):
     monkeypatch.setitem(
         enformer_track_activity_gradient_backward.__globals__, "run_enformer_gradient", _fake_run_enformer_gradient
     )
-    candidate = _candidate("ACGT" * 100)
-    (forward,) = enformer_track_activity_constraint([candidate], _config())
-    (backward,) = enformer_track_activity_gradient_backward([candidate], config=_config())
+    candidate = _candidate("ACGT" * 102)
+    config = _config(trim_prefix_bp=8)
+    (forward,) = enformer_track_activity_constraint([candidate], config)
+    (backward,) = enformer_track_activity_gradient_backward([candidate], config=config)
 
     assert backward.loss == pytest.approx(forward.score)
-    assert backward.gradient[1].shape == (400, 4)
-    assert backward.gradient[0].shape == (2, 4)
-    assert np.all(backward.gradient[1] < 0)
+    flank_left, target, flank_right = backward.gradient
+    np.testing.assert_array_equal(flank_left, np.zeros((2, 4)))
+    np.testing.assert_array_equal(flank_right, np.zeros((2, 4)))
+    np.testing.assert_array_equal(target[:8], np.zeros((8, 4)))
+    scale = target[8, 0]
+    assert scale < 0
+    np.testing.assert_allclose(target[8:], scale * _pattern(400))
 
 
 def test_invalid_track_raises():
