@@ -1,7 +1,7 @@
 """Shared mean-NLL / perplexity scoring for masked-LM perplexity constraints.
 
-Used by ``esm2-perplexity`` and ``esmc-perplexity``: selects the ``score_mode``
-score, scales gradients by ``exp(NLL)`` for perplexity, and builds metadata.
+Selects the ``score_mode`` score, scales gradients by ``exp(NLL)`` for perplexity, and
+builds metadata.
 
 Examples:
     >>> masked_lm_score(0.0, "ppl")  # 1.0
