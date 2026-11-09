@@ -150,6 +150,14 @@ class CMAESOptimizer(Optimizer):
             seed=config.seed,
         )
 
+    def _seeded_logits_segments(self) -> list[Segment]:
+        """Each generation writes sampled logits onto the target segment's proposals.
+
+        Returns:
+            list[Segment]: The target segment.
+        """
+        return [self.target_segment]
+
     def _validate_optimizer(self) -> None:
         """Extend base validation with target-segment and generator checks."""
         super()._validate_optimizer()
@@ -202,8 +210,11 @@ class CMAESOptimizer(Optimizer):
             seq.logits = mean[i // lam].reshape(shape).copy()
         self.generator.sample()
         self.score_energy()
-        best_energies = [float(self.energy_scores[k * lam]) for k in range(K)]
-        best = [copy.deepcopy(target.proposal_sequences[k * lam]) for k in range(K)]
+        # Logits are shared within a trajectory, but sampling may decode them differently; keep the best.
+        energies0 = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
+        best_idx = [k * lam + int(np.argmin(energies0[k])) for k in range(K)]
+        best_energies = [float(self.energy_scores[i]) for i in best_idx]
+        best = [copy.deepcopy(target.proposal_sequences[i]) for i in best_idx]
         self._snapshot(0, best, best_energies, sigma)
 
         for step in range(1, self.config.num_steps + 1):
@@ -227,7 +238,11 @@ class CMAESOptimizer(Optimizer):
                 ps_norm = float(np.linalg.norm(p_s[k]))
                 h_s = ps_norm / math.sqrt(1 - (1 - c_s) ** (2 * step)) < (1.4 + 2 / (n + 1)) * chi_n
                 p_c[k] = (1 - c_c) * p_c[k] + h_s * math.sqrt(c_c * (2 - c_c) * mu_eff) * y_w
-                cov[k] = (1 - c_1 - c_mu) * cov[k] + c_1 * p_c[k] ** 2 + c_mu * (w @ y[k, order[:mu]] ** 2)
+                # (1 - h_s) term compensates the variance lost when p_c's update is stalled (Hansen 2016).
+                delta_h = (1 - h_s) * c_c * (2 - c_c)
+                cov[k] = (
+                    (1 + c_1 * delta_h - c_1 - c_mu) * cov[k] + c_1 * p_c[k] ** 2 + c_mu * (w @ y[k, order[:mu]] ** 2)
+                )
                 sigma[k] *= math.exp(c_s / d_s * (ps_norm / chi_n - 1))
 
             if step % self.tracking_interval == 0 or step == self.config.num_steps:

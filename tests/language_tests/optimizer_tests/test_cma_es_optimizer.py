@@ -57,3 +57,19 @@ def test_energy_improves() -> None:
 def test_requires_position_weight_generator() -> None:
     with pytest.raises(ValueError, match="position-weight"):
         _build(RandomProteinGenerator(RandomProteinGeneratorConfig()), num_steps=1)
+
+
+def test_step0_keeps_best_sample_per_trajectory() -> None:
+    gen = PositionWeightGenerator(PositionWeightGeneratorConfig(sampling_mode="categorical"))
+    opt, _ = _build(gen, num_results=2, num_steps=1, population_size=8, seed=0)
+    step0: list[list[float]] = []
+    score_energy = opt.score_energy
+
+    def _record() -> None:
+        score_energy()
+        if not step0:
+            step0.extend([list(opt.energy_scores[:8]), list(opt.energy_scores[8:])])
+
+    opt.score_energy = _record  # type: ignore[method-assign]
+    opt.run()
+    assert [r["energy_score"] for r in opt.history[0]["results"]] == [min(e) for e in step0]
