@@ -1,9 +1,9 @@
 """ESM C protein perplexity constraint (dual-mode: discrete scoring + gradient).
 
-Takes one protein ``Segment`` and scores it by ESM C masked pseudo-log-likelihood,
-following ``esm2-perplexity`` scoring (without its ``logit_scale`` or ``sequence_bias``):
-the default score is mean negative log-likelihood (lower is more natural), perplexity ``exp(mean_nll)`` is reported in metadata,
-and ``score_mode="ppl"`` makes forward and gradient modes use perplexity instead.
+Takes one protein ``Segment`` and scores it by ESM C masked pseudo-log-likelihood.
+The default score is mean negative log-likelihood (lower is more natural), perplexity
+``exp(mean_nll)`` is reported in metadata, and ``score_mode="ppl"`` makes forward and
+gradient modes use perplexity instead.
 """
 
 from typing import Any, Literal
@@ -103,6 +103,8 @@ def esmc_perplexity_gradient_backward(
     **kwargs: Any,  # noqa: ARG001
 ) -> list[GradientConstraintOutput]:
     """Compute ESM C mean-NLL (or perplexity) gradients."""
+    if not input_sequences:
+        return []
     logits: list[list[list[float]]] = []
     for (binder_seq,) in input_sequences:
         assert binder_seq.logits is not None  # noqa: S101 -- input slot validation guarantees logits
@@ -140,6 +142,8 @@ def esmc_perplexity_constraint(
     config: ESMCPerplexityConfig,
 ) -> list[ConstraintOutput]:
     """Forward ESM C protein scoring via masked pseudo-log-likelihood."""
+    if not input_sequences:
+        return []
     results: list[ConstraintOutput] = []
     one_hots = [one_hot_protein_matrix(binder_seq.sequence) for (binder_seq,) in input_sequences]
     for result in _run_esmc(one_hots, config, compute_gradient=False):
