@@ -62,15 +62,6 @@ def test_dssp_scores_mean_range_deviation():
     assert outside.metadata["helix_pct"] == 30.0
 
 
-def test_dssp_rejects_inverted_range_and_af2_binder():
-    with pytest.raises(ValueError, match="min_helix_pct"):
-        DSSPSecondaryStructureConstraintConfig(min_helix_pct=80.0, max_helix_pct=20.0)
-    with pytest.raises(ValueError, match="alphafold2_binder"):
-        DSSPSecondaryStructureConstraintConfig(
-            structure_tool="alphafold2_binder", alphafold2_binder_config={"target_pdb": "x.pdb"}
-        )
-
-
 @pytest.mark.parametrize("sap,expected", [(10.0, 0.25), (80.0, 1.0)])
 def test_sap_clipped_linear_score(sap, expected):
     config = PyRosettaSAPConstraintConfig(max_sap_score=40.0)

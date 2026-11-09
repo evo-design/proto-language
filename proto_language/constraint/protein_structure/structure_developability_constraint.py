@@ -60,12 +60,6 @@ _PREDICTION_TOOLS = [
 ]
 
 
-def _reject_af2_binder(config: StructureBasedConstraintConfig) -> None:
-    """Raise when the AF2 binder backend (not a ``predict_structures`` tool) is selected."""
-    if config.structure_tool == "alphafold2_binder":
-        raise ValueError("structure_tool 'alphafold2_binder' is not supported; choose a structure predictor.")
-
-
 def _predict(
     input_sequences: list[tuple[Sequence, ...]],
     config: StructureBasedConstraintConfig,
@@ -106,7 +100,7 @@ class DSSPSecondaryStructureConstraintConfig(StructureBasedConstraintConfig):
         max_sheet_pct (float): Maximum acceptable sheet percentage.
         min_loop_pct (float): Minimum acceptable loop percentage.
         max_loop_pct (float): Maximum acceptable loop percentage.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): Structure predictor; ``alphafold2_binder`` is rejected.
+        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2']): Structure predictor.
         esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -114,7 +108,7 @@ class DSSPSecondaryStructureConstraintConfig(StructureBasedConstraintConfig):
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; alphafold2_binder is rejected.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; alphafold2_binder is not supported.
     """
 
     min_helix_pct: float = ConfigField(default=0.0, ge=0, le=100, title="Min Helix %", description="Min helix %.")
@@ -124,13 +118,20 @@ class DSSPSecondaryStructureConstraintConfig(StructureBasedConstraintConfig):
     min_loop_pct: float = ConfigField(default=0.0, ge=0, le=100, title="Min Loop %", description="Min loop %.")
     max_loop_pct: float = ConfigField(default=100.0, ge=0, le=100, title="Max Loop %", description="Max loop %.")
 
+    structure_tool: Literal["esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2"] = (
+        ConfigField(
+            title="Structure Prediction Tool",
+            default="esmfold",
+            description="Predictor: esmfold/esmfold2/alphafold3/boltz2/chai1/protenix/alphafold2.",
+        )
+    )
+
     @model_validator(mode="after")
-    def _validate(self) -> "DSSPSecondaryStructureConstraintConfig":
-        """Ensure each range is ordered and the predictor is supported."""
+    def _validate_ranges(self) -> "DSSPSecondaryStructureConstraintConfig":
+        """Ensure each min/max range is ordered."""
         for name in ("helix", "sheet", "loop"):
             if getattr(self, f"min_{name}_pct") > getattr(self, f"max_{name}_pct"):
                 raise ValueError(f"min_{name}_pct must be <= max_{name}_pct")
-        _reject_af2_binder(self)
         return self
 
 
@@ -206,7 +207,7 @@ class PyRosettaSAPConstraintConfig(StructureBasedConstraintConfig):
         max_sap_score (float): SAP score mapped to the worst score 1.0; the score is
             ``min(1, sap / max_sap_score)``. SAP is size-dependent, so tune per design length.
         pyrosetta_config (PyRosettaSAPConfig): PyRosetta SAP runtime settings.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): Structure predictor; ``alphafold2_binder`` is rejected.
+        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2']): Structure predictor.
         esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -214,7 +215,7 @@ class PyRosettaSAPConstraintConfig(StructureBasedConstraintConfig):
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; alphafold2_binder is rejected.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; alphafold2_binder is not supported.
     """
 
     max_sap_score: float = ConfigField(
@@ -228,12 +229,13 @@ class PyRosettaSAPConstraintConfig(StructureBasedConstraintConfig):
         title="PyRosetta Config",
         description="PyRosetta SAP configuration.",
     )
-
-    @model_validator(mode="after")
-    def _validate(self) -> "PyRosettaSAPConstraintConfig":
-        """Ensure the predictor is supported."""
-        _reject_af2_binder(self)
-        return self
+    structure_tool: Literal["esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2"] = (
+        ConfigField(
+            title="Structure Prediction Tool",
+            default="esmfold",
+            description="Predictor: esmfold/esmfold2/alphafold3/boltz2/chai1/protenix/alphafold2.",
+        )
+    )
 
 
 @constraint(
@@ -308,7 +310,7 @@ class PDockQ2ConstraintConfig(StructureBasedConstraintConfig):
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; alphafold2_binder is rejected.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; alphafold2_binder is not supported.
     """
 
     distance_cutoff: float = ConfigField(
@@ -330,7 +332,7 @@ class PDockQ2ConstraintConfig(StructureBasedConstraintConfig):
     config=PDockQ2ConstraintConfig,
     description="Reward confident predicted interfaces in multi-chain complexes (pDockQ2)",
     uses_gpu=True,
-    tools_called=[*_PREDICTION_TOOLS, "pdockq2"],
+    tools_called=[*(t for t in _PREDICTION_TOOLS if t != "esmfold-prediction"), "pdockq2"],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,
