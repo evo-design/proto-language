@@ -16,8 +16,8 @@ from proto_language.constraint.rna_splicing.splice_transformer_specificity impor
 __all__ = [
     "AlphaGenomeSpliceJunctionConfig",
     "alphagenome_splice_junction_constraint",
-    "SpliceSiteConfig",
     "alphagenome_splice_site_usage",
+    "SpliceSiteConfig",
     "splice_site_constraint",
     "splice_transformer_intron_boundary",
     "splice_transformer_specificity",
