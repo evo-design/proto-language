@@ -5,6 +5,16 @@ likelihood. Both families are byte-level causal DNA models with identical
 inputs, so one key covers them and ``model_checkpoint`` selects the backend.
 The score is mean negative log-likelihood (lower is more natural);
 ``score_mode="ppl"`` returns perplexity ``exp(NLL)`` instead.
+
+Examples:
+    >>> from proto_language.core import Constraint, Segment
+    >>> seg = Segment(sequence="ATGC" * 10, sequence_type="dna")
+    >>> c = Constraint(
+    ...     inputs=[seg],
+    ...     function=evo_perplexity_constraint,
+    ...     function_config={"model_checkpoint": "evo2_7b"},
+    ... )
+    >>> scores = c.evaluate()  # list[float]; mean NLL, lower = more natural
 """
 
 from typing import get_args

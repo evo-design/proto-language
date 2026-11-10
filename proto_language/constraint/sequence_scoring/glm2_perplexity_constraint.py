@@ -7,6 +7,16 @@ as a single ``+``-strand element (uppercase protein or lowercase DNA), and its
 ``(L, 20)`` or ``(L, 4)`` logits are embedded into the model's ``(L + 1, 24)``
 mixed vocabulary with a zero strand-marker row. The score is mean NLL (lower is
 more natural); ``score_mode="ppl"`` returns perplexity instead.
+
+Examples:
+    >>> from proto_language.core import Constraint, Segment
+    >>> seg = Segment(sequence="MKTAYIAKQR", sequence_type="protein")
+    >>> c = Constraint(
+    ...     inputs=[seg],
+    ...     function=glm2_perplexity_constraint,
+    ...     function_config={"model_checkpoint": "tattabio/gLM2_650M", "temperature": 1.0},
+    ... )
+    >>> scores = c.evaluate()  # list[float]; mean NLL, lower = more natural
 """
 
 from typing import Any, Literal

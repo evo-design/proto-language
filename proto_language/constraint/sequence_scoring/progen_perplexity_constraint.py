@@ -4,6 +4,16 @@ Takes one protein ``Segment`` and scores it by ProGen2 or ProGen3 autoregressive
 likelihood; ``model_checkpoint`` selects the backend. ProGen2 scores N→C only;
 ProGen3 averages N→C and C→N log-likelihoods. The score is mean negative
 log-likelihood (lower is more natural); ``score_mode="ppl"`` returns perplexity.
+
+Examples:
+    >>> from proto_language.core import Constraint, Segment
+    >>> seg = Segment(sequence="MKTAYIAKQR", sequence_type="protein")
+    >>> c = Constraint(
+    ...     inputs=[seg],
+    ...     function=progen_perplexity_constraint,
+    ...     function_config={"model_checkpoint": "progen2-large"},
+    ... )
+    >>> scores = c.evaluate()  # list[float]; mean NLL, lower = more natural
 """
 
 from typing import get_args

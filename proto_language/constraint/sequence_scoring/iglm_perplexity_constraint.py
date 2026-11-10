@@ -5,6 +5,16 @@ likelihood conditioned on chain-type and species tokens. The score is mean
 negative log-likelihood over the chain plus IgLM's terminal token (lower is
 more antibody-like); ``score_mode="ppl"`` returns perplexity instead. Scores
 under different conditioning are not comparable.
+
+Examples:
+    >>> from proto_language.core import Constraint, Segment
+    >>> seg = Segment(sequence="EVQLVESGGGLVQPGG", sequence_type="protein")
+    >>> c = Constraint(
+    ...     inputs=[seg],
+    ...     function=iglm_perplexity_constraint,
+    ...     function_config={"chain": "heavy", "species": "human"},
+    ... )
+    >>> scores = c.evaluate()  # list[float]; mean NLL, lower = more antibody-like
 """
 
 from proto_tools.tools.causal_models.iglm.iglm_score import (
