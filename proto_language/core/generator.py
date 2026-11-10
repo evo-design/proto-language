@@ -327,7 +327,6 @@ class Generator(ABC):
             )
 
         if self.input_type == GeneratorInputType.STRUCTURE and not segment.proposals_populated:
-            unknown_sequence = "X" * segment.sequence_length
             logger.info(
                 "%s: seeding %d positions as 'X' (unknown) on segment %r; structure determines residues.",
                 self.__class__.__name__,
@@ -335,7 +334,7 @@ class Generator(ABC):
                 segment.label or "unlabeled",
             )
             for sequence in segment.proposal_sequences:
-                sequence._sequence = unknown_sequence  # placeholder; skip alphabet check
+                sequence.set_placeholder(segment.sequence_length)
 
         logger.debug(
             "Generator validated: %s, input_type=%s, segments=%d",

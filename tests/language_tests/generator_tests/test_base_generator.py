@@ -291,7 +291,7 @@ class TestGeneratorBase:
         gen._validate_generator()
 
         assert segment.proposal_sequences[0].sequence == "XXXXXX"
-        assert "Invalid characters" not in caplog.text
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
     def test_sample_clears_stale_logits_for_non_logits_generators(self):
         """Non-LOGITS generators must clear ``proposal.logits`` since the new sequence makes them stale."""
