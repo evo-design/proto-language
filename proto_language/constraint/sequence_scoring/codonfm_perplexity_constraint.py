@@ -6,6 +6,16 @@ The score is mean negative log-likelihood per codon (lower is more natural); per
 reported in metadata as ``exp(mean_nll)``. The gradient mode maps ``(L, 4)`` nucleotide logits
 to ``(L/3, 64)`` codon logits by summing the three per-position logits of each codon (so the
 codon softmax is the product of nucleotide softmaxes) and maps the codon gradient back exactly.
+
+Examples:
+    >>> from proto_language.core import Constraint, Segment
+    >>> seg = Segment(sequence="ATG" * 10, sequence_type="dna")
+    >>> c = Constraint(
+    ...     inputs=[seg],
+    ...     function=codonfm_perplexity_constraint,
+    ...     function_config={"model_checkpoint": "encodon_80m", "temperature": 1.0},
+    ... )
+    >>> scores = c.evaluate()  # list[float]; mean NLL per codon, lower = more natural
 """
 
 from typing import Any
