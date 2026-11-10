@@ -160,7 +160,7 @@ class StructureRMSDConfig(StructureSimilarityConfig):
     ``min_target_plddt``) from ``StructureSimilarityConfig`` and tool selection
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
-    ``alphafold2_binder_config``) from ``StructureBasedConstraintConfig``.
+    ``alphafold2_binder_config``, ``opendde_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         inflection_point_angstroms (float):
@@ -212,7 +212,7 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
     ``min_target_plddt``) from ``StructureSimilarityConfig`` and tool selection
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
-    ``alphafold2_binder_config``) from ``StructureBasedConstraintConfig``.
+    ``alphafold2_binder_config``, ``opendde_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         plddt_threshold (float | None):

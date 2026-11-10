@@ -2,7 +2,7 @@
 
 This module provides standardized configuration classes for constraints that
 use structure prediction tools (ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1,
-Protenix, the general AlphaFold2 multimer predictor, and the AlphaFold2
+Protenix, OpenDDE, the general AlphaFold2 multimer predictor, and the AlphaFold2
 binder-design backend).
 """
 
@@ -16,6 +16,7 @@ from proto_tools import (
     Chai1Config,
     ESMFold2Config,
     ESMFoldConfig,
+    OpenDDEConfig,
     ProtenixConfig,
 )
 from proto_tools.utils import AminoAcid
@@ -366,13 +367,14 @@ class StructureBasedConstraintConfig(BaseConfig):
     the structure_tool field with a narrower Literal type.
 
     Attributes:
-        structure_tool (Literal['auto', 'esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): Tool to use for structure prediction. Supported options:
+        structure_tool (Literal['auto', 'esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): Tool to use for structure prediction. Supported options:
             - "esmfold": ESMFold (Meta AI)
             - "esmfold2": ESMFold2 (Biohub) — all-atom, complex-capable
             - "alphafold3": AlphaFold 3 (Google DeepMind)
             - "boltz2": Boltz2 (MIT)
             - "chai1": Chai-1 (Chai Discovery)
             - "protenix": Protenix (ByteDance)
+            - "opendde": OpenDDE
             - "alphafold2": AlphaFold2 general multimer structure predictor (forward-only)
             - "alphafold2_binder": AlphaFold2 binder-design backend (target + binder)
             - "auto": chosen from the chains being predicted: Boltz2 when any chain is a
@@ -398,6 +400,9 @@ class StructureBasedConstraintConfig(BaseConfig):
         protenix_config (ProtenixConfig): Configuration for Protenix structure prediction.
             Used when ``structure_tool == "protenix"``.
 
+        opendde_config (OpenDDEConfig): Configuration for OpenDDE structure prediction.
+            Used when ``structure_tool == "opendde"``.
+
         alphafold2_config (AlphaFold2Config): Configuration for the general AlphaFold2
             multimer structure predictor. Used when ``structure_tool == "alphafold2"``.
 
@@ -412,7 +417,16 @@ class StructureBasedConstraintConfig(BaseConfig):
     """
 
     structure_tool: Literal[
-        "auto", "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2", "alphafold2_binder"
+        "auto",
+        "esmfold",
+        "esmfold2",
+        "alphafold3",
+        "boltz2",
+        "chai1",
+        "protenix",
+        "opendde",
+        "alphafold2",
+        "alphafold2_binder",
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="auto",
@@ -449,6 +463,11 @@ class StructureBasedConstraintConfig(BaseConfig):
         title="Protenix Configuration",
         description="Configuration for Protenix structure prediction.",
     )
+    opendde_config: OpenDDEConfig = ConfigField(
+        default_factory=OpenDDEConfig,
+        title="OpenDDE Configuration",
+        description="Configuration for OpenDDE structure prediction.",
+    )
     alphafold2_config: AlphaFold2Config = ConfigField(
         default_factory=AlphaFold2Config,
         title="AlphaFold2 Configuration",
@@ -470,6 +489,7 @@ class StructureBasedConstraintConfig(BaseConfig):
         | Boltz2Config
         | Chai1Config
         | ProtenixConfig
+        | OpenDDEConfig
         | AlphaFold2Config
         | AlphaFold2BinderStructureConfig
     ):
@@ -491,6 +511,7 @@ class StructureBasedConstraintConfig(BaseConfig):
         | Boltz2Config
         | Chai1Config
         | ProtenixConfig
+        | OpenDDEConfig
         | AlphaFold2Config
         | AlphaFold2BinderStructureConfig
     ):
@@ -506,6 +527,7 @@ class StructureBasedConstraintConfig(BaseConfig):
             "boltz2": self.boltz2_config,
             "chai1": self.chai1_config,
             "protenix": self.protenix_config,
+            "opendde": self.opendde_config,
             "alphafold2": self.alphafold2_config,
             "alphafold2_binder": self.alphafold2_binder_config,
         }

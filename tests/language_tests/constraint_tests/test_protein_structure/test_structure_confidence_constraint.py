@@ -268,7 +268,7 @@ class TestScoreCalculations:
 class TestToolDispatching:
     """Test that constraints correctly dispatch to different tools."""
 
-    @pytest.mark.parametrize("tool_name", ["esmfold", "alphafold3", "boltz2", "chai1"])
+    @pytest.mark.parametrize("tool_name", ["esmfold", "alphafold3", "boltz2", "chai1", "opendde"])
     def test_plddt_dispatches_to_correct_tool(self, protein_sequence, tool_name):
         """Test that pLDDT constraint dispatches to the specified tool."""
         proposals = [(protein_sequence,)]
@@ -291,6 +291,22 @@ class TestToolDispatching:
             mock_predict.assert_called_once()
             call_args = mock_predict.call_args[0]
             assert call_args[1] == tool_name
+
+    @pytest.mark.parametrize(
+        ("constraint_fn", "expect_pae"),
+        [(structure_pae_constraint, True), (structure_composite_constraint, True), (structure_plddt_constraint, False)],
+    )
+    def test_opendde_requests_pae_matrix_only_when_needed(self, protein_sequence, constraint_fn, expect_pae):
+        """OpenDDE emits avg_pae only with include_pae_matrix, so PAE consumers turn it on."""
+        config = StructureBasedConstraintConfig(structure_tool="opendde")
+        with patch(
+            "proto_language.constraint.protein_structure.structure_confidence_constraint.predict_structures"
+        ) as mock_predict:
+            mock_predict.return_value = make_mock_output(
+                [make_mock_structure(avg_plddt=0.9, ptm=0.8, iptm=0.7, avg_pae=5.0)]
+            )
+            constraint_fn([(protein_sequence,)], config)
+        assert mock_predict.call_args[0][2].include_pae_matrix is expect_pae
 
     @pytest.mark.parametrize(
         "constraint_fn,expected_loss,tool_term,term_value,tool_metrics",

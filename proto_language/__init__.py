@@ -81,6 +81,7 @@ from proto_language.constraint import (
     parade_utr_specificity_constraint,
     parade_utr_specificity_gradient_backward,
     parade_utr_stability_constraint,
+    parade_utr_stability_gradient_backward,
     promoter_strength_constraint,
     protein_complexity_constraint,
     protein_diversity_constraint,
@@ -168,6 +169,8 @@ from proto_language.generator import (
     ProGen2GeneratorConfig,
     ProteinMPNNGenerator,
     ProteinMPNNGeneratorConfig,
+    ProteinMPNNHomooligomerGenerator,
+    ProteinMPNNHomooligomerGeneratorConfig,
     RandomNucleotideGenerator,
     RandomNucleotideGeneratorConfig,
     RandomProteinGenerator,
@@ -335,6 +338,7 @@ __all__ = [
     "parade_utr_specificity_constraint",
     "parade_utr_specificity_gradient_backward",
     "parade_utr_stability_constraint",
+    "parade_utr_stability_gradient_backward",
     # Sequence scoring constraints
     "AbLangPerplexityConfig",
     "ESM2PerplexityConfig",
@@ -389,6 +393,8 @@ __all__ = [
     # Inverse folding generators
     "ProteinMPNNGenerator",
     "ProteinMPNNGeneratorConfig",
+    "ProteinMPNNHomooligomerGenerator",
+    "ProteinMPNNHomooligomerGeneratorConfig",
     "FAMPNNGenerator",
     "FAMPNNGeneratorConfig",
     "LigandMPNNGenerator",
