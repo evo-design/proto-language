@@ -26,7 +26,6 @@ from collections import defaultdict
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.dna_binding_structure_helper import (
@@ -34,7 +33,6 @@ from proto_language.constraint.protein_structure.dna_binding_structure_helper im
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
-    require_nucleic_acid_capable_tool,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY
@@ -124,15 +122,15 @@ class DNAPhosphateContactConfig(StructureBasedConstraintConfig):
         phosphate_atoms (list[str]): DNA backbone phosphate atom names treated as eligible
             phosphate H-bond acceptors (default the two non-bridging oxygens OP1/OP2 plus
             their legacy O1P/O2P aliases).
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): Structure-prediction tool; must be DNA-capable (default alphafold3).
-        esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde']): Structure-prediction tool; must be DNA-capable (default alphafold3).
+        esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
-        alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
     """
 
@@ -153,19 +151,11 @@ class DNAPhosphateContactConfig(StructureBasedConstraintConfig):
         default=["OP1", "OP2", "O1P", "O2P"],
         description="DNA backbone phosphate atom names treated as eligible H-bond acceptors (OP1/OP2 + legacy O1P/O2P).",
     )
-    structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2", "alphafold2_binder"
-    ] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
     )
-
-    @model_validator(mode="after")
-    def validate_nucleic_acid_capable_tool(self) -> "DNAPhosphateContactConfig":
-        """Reject protein-only predictors, which cannot fold the protein-DNA complex."""
-        require_nucleic_acid_capable_tool(self.structure_tool)
-        return self
 
 
 # ── PDB analysis ─────────────────────────────────────────────────────────

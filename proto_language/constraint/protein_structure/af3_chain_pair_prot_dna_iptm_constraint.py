@@ -34,12 +34,11 @@ from typing import Any, Literal
 
 import numpy as np
 from proto_tools import Complex, predict_structures
-from pydantic import field_validator, model_validator
+from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
-    require_nucleic_acid_capable_tool,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY
@@ -83,21 +82,19 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
             ``"mean"`` averages across all protein-DNA pairs.
         include_reverse_complement (bool): If True, add the reverse-complement
             DNA strand when the input has only one DNA sequence.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): Predictor for the protein-DNA complex; must be DNA-capable. Default "alphafold3".
-        esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix']): Predictor for the protein-DNA complex; must be DNA-capable. Default "alphafold3".
+        esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
-        alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): Inherited; unused (OpenDDE emits no chain_pair_iptm).
     """
 
-    structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2", "alphafold2_binder"
-    ] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Predictor for the protein-DNA complex; needs nucleic acids and per-chain-pair ipTM.",
@@ -138,12 +135,6 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
         if value < 1:
             raise ValueError("num_protein_copies must be >= 1")
         return value
-
-    @model_validator(mode="after")
-    def validate_nucleic_acid_capable_tool(self) -> "AF3ChainPairProtDNAIPTMConfig":
-        """Reject protein-only predictors, which cannot fold the protein-DNA complex."""
-        require_nucleic_acid_capable_tool(self.structure_tool)
-        return self
 
 
 def _build_chain_layout(

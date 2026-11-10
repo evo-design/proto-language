@@ -46,10 +46,7 @@ from proto_language.constraint.protein_structure.dna_motif_specificity_constrain
     _to_ppm_matrix,
     sliding_logprob_advantage,
 )
-from proto_language.constraint.protein_structure.structure_constraint_config import (
-    StructureBasedConstraintConfig,
-    require_nucleic_acid_capable_tool,
-)
+from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils.base import ConfigField
 
@@ -131,15 +128,15 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         reference_path (str): Path to the JSON reference margin mean/std distribution.
         na_mpnn_config (NAMPNNSpecificityConfig): Tool config for na-mpnn-specificity predictions.
         deeppbs_config (DeepPBSSpecificityConfig): Tool config for deeppbs-specificity predictions.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): Structure-prediction tool; defaults to a DNA-capable predictor.
-        esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde']): Structure-prediction tool; defaults to a DNA-capable predictor.
+        esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
-        alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
     """
 
@@ -182,9 +179,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         default_factory=DeepPBSSpecificityConfig,
         description="Tool config for deeppbs-specificity predictions.",
     )
-    structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2", "alphafold2_binder"
-    ] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
@@ -240,12 +235,6 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         for motif in self.off_target_motifs:
             if len(motif) != motif_len:
                 raise ValueError("All off_target_motifs must match target_motif length")
-        return self
-
-    @model_validator(mode="after")
-    def validate_nucleic_acid_capable_tool(self) -> "ConsensusSpecificityConfig":
-        """Reject protein-only predictors, which cannot fold the protein-DNA complex."""
-        require_nucleic_acid_capable_tool(self.structure_tool)
         return self
 
 
