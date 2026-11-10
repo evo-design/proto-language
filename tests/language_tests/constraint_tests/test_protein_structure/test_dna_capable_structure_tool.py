@@ -86,4 +86,7 @@ class TestProteinDNAConfigsRejectProteinOnlyPredictors:
     @pytest.mark.parametrize(("config_cls", "kwargs"), PROTEIN_DNA_CONFIGS, ids=_IDS)
     def test_default_and_dna_capable_tools_accepted(self, config_cls: type, kwargs: dict[str, Any]) -> None:
         assert config_cls(**kwargs).structure_tool == "alphafold3"
-        assert config_cls(**kwargs, structure_tool="boltz2").structure_tool == "boltz2"
+        # ESMFold2 folds protein, DNA and RNA complexes, so it must stay selectable here —
+        # it is also what structure_tool="auto" resolves to for a protein-DNA batch.
+        for tool in ("esmfold2", "boltz2", "chai1", "protenix"):
+            assert config_cls(**kwargs, structure_tool=tool).structure_tool == tool

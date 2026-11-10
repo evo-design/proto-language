@@ -129,7 +129,7 @@ class ProteinDNAIpsaeConfig(StructureBasedConstraintConfig):
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description="Predictor for the protein-DNA complex; must model nucleic acids, not protein only.",
+        description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
     )
 
     @field_validator("num_protein_copies")

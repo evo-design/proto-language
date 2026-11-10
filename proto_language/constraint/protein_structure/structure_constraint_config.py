@@ -48,7 +48,7 @@ def require_nucleic_acid_capable_tool(structure_tool: str) -> None:
         raise ValueError(
             f"structure_tool={structure_tool!r} folds protein chains only and cannot predict the "
             "protein-DNA complex this constraint scores; use a nucleic-acid-capable predictor "
-            "such as alphafold3, boltz2, protenix or opendde."
+            "such as esmfold2, alphafold3, boltz2, chai1, protenix or opendde."
         )
 
 
