@@ -3,7 +3,7 @@
 Provides the ``surrogate`` optimization strategy for expensive scorers. Each round the
 generators propose ``candidates_per_round`` candidates from the current results, a cheap
 surrogate (a bootstrapped ensemble of ridge regressions on per-segment one-hot features) predicts each candidate's energy with uncertainty, and only the
-``evaluations_per_round`` candidates with the lowest lower confidence bound
+``evaluations_per_round`` not-yet-scored candidates with the lowest lower confidence bound
 (``mean - beta * std``) are scored with the real constraints. The surrogate is refit on
 all scored data, including the starting results, and the top ``num_results`` by real
 energy are kept. Without scorable starting results, the first round scores a random subset.
@@ -69,7 +69,7 @@ class SurrogateOptimizerConfig(BaseOptimizerConfig):
     Attributes:
         num_rounds (int): Number of propose-predict-score rounds.
         candidates_per_round (int): Candidates proposed by the generators each round.
-        evaluations_per_round (int): Candidates scored with the real constraints each round.
+        evaluations_per_round (int): Maximum new candidates scored with the real constraints each round.
         num_results (int | None): Number of best sequences kept. Overrides program-level
             ``num_results`` if set.
         beta (float): Exploration weight in the lower confidence bound ``mean - beta * std``.
@@ -80,7 +80,7 @@ class SurrogateOptimizerConfig(BaseOptimizerConfig):
     num_rounds: int = ConfigField(
         ge=1,
         title="Number of Rounds",
-        description="Propose-predict-score rounds; each scores evaluations_per_round candidates.",
+        description="Propose-predict-score rounds; each scores up to evaluations_per_round candidates.",
     )
     candidates_per_round: int = ConfigField(
         default=100,
@@ -92,7 +92,7 @@ class SurrogateOptimizerConfig(BaseOptimizerConfig):
         default=10,
         ge=1,
         title="Evaluations Per Round",
-        description="Candidates scored with the real constraints each round; must be <= candidates.",
+        description="Maximum new candidates scored with the real constraints each round; must be <= candidates.",
     )
     num_results: int | None = ConfigField(
         default=None,
@@ -131,7 +131,7 @@ class SurrogateOptimizer(Optimizer):
 
     Attributes:
         num_rounds: Number of propose-predict-score rounds.
-        evaluations_per_round: Candidates scored with the real constraints each round.
+        evaluations_per_round: Maximum new candidates scored with the real constraints each round.
 
     Examples:
         >>> config = SurrogateOptimizerConfig(num_rounds=10, candidates_per_round=500, evaluations_per_round=20)
@@ -193,10 +193,14 @@ class SurrogateOptimizer(Optimizer):
         if all(seq.sequence for segment in self.segments for seq in segment.result_sequences):
             for segment in self.segments:
                 segment.proposal_sequences = copy.deepcopy(segment.result_sequences)
+            starts = self._proposal_strings()
+            scored_seqs = list(dict.fromkeys(starts))
+            for segment in self.segments:
+                segment.proposal_sequences = [segment.proposal_sequences[starts.index(s)] for s in scored_seqs]
             self.score_energy()
-            scored_seqs = self._proposal_strings()
             scored_energies = list(self.energy_scores)
-            result_energies = list(self.energy_scores)
+            energy_of = dict(zip(scored_seqs, scored_energies, strict=True))
+            result_energies = [energy_of[s] for s in starts]
         self.energy_scores = list(result_energies)
         self._save_progress_snapshot(time_step=0, optimizer_metadata=self._metadata(0))
 
@@ -210,10 +214,19 @@ class SurrogateOptimizer(Optimizer):
                 generator.sample()
 
             candidates = self._proposal_strings()
+            seen = set(scored_seqs)
+            novel: list[int] = []
+            for i, c in enumerate(candidates):
+                if c not in seen:
+                    seen.add(c)
+                    novel.append(i)
             finite = [i for i, e in enumerate(scored_energies) if math.isfinite(e)]
-            if finite:
+            chosen: list[int] = []
+            if not novel:
+                pass
+            elif finite:
                 train = [scored_seqs[i] for i in finite]
-                features = self._features(train + candidates)
+                features = self._features(train + [candidates[i] for i in novel])
                 mean, std = _ensemble_predict(
                     features[: len(train)],
                     np.array([scored_energies[i] for i in finite]),
@@ -222,13 +235,17 @@ class SurrogateOptimizer(Optimizer):
                     RIDGE_ALPHA,
                     np_rng,
                 )
-                chosen = np.argsort(mean - self.config.beta * std, kind="stable")[: self.evaluations_per_round]
+                ranked = np.argsort(mean - self.config.beta * std, kind="stable")[: self.evaluations_per_round]
+                chosen = [novel[j] for j in ranked]
             else:
-                chosen = np_rng.choice(self.num_proposals, self.evaluations_per_round, replace=False)
+                chosen = list(np_rng.choice(novel, min(self.evaluations_per_round, len(novel)), replace=False))
 
             for segment in self.segments:
                 segment.proposal_sequences = [segment.proposal_sequences[i] for i in chosen]
-            self.score_energy()
+            if chosen:
+                self.score_energy()
+            else:
+                self.energy_scores, self._proposal_outcomes = [], []
             scored_seqs.extend(candidates[i] for i in chosen)
             scored_energies.extend(self.energy_scores)
 

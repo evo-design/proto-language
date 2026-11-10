@@ -8,7 +8,7 @@ from proto_language.core import Constraint, ConstraintOutput, Construct, Segment
 from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
 from proto_language.optimizer import SurrogateOptimizer, SurrogateOptimizerConfig
 
-CALLS: list[int] = []
+CALLS: list[list[str]] = []
 
 
 class _EmptyConfig(BaseModel):
@@ -16,8 +16,8 @@ class _EmptyConfig(BaseModel):
 
 
 def _non_g_constraint(input_sequences: list[tuple[Sequence, ...]], config: _EmptyConfig) -> list[ConstraintOutput]:
-    """Toy energy: fraction of non-G bases (lower is better); records batch sizes."""
-    CALLS.append(len(input_sequences))
+    """Toy energy: fraction of non-G bases (lower is better); records scored sequences."""
+    CALLS.append([seq.sequence for (seq,) in input_sequences])
     return [
         ConstraintOutput(score=sum(c != "G" for c in seq.sequence) / len(seq.sequence)) for (seq,) in input_sequences
     ]
@@ -28,7 +28,7 @@ _non_g_constraint._constraint_num_input_sequences_per_tuple = 1  # type: ignore[
 
 
 def test_surrogate_improves_with_limited_evaluations() -> None:
-    """Energy improves over rounds while each round scores only evaluations_per_round candidates."""
+    """Energy improves over rounds while each round scores only evaluations_per_round new candidates."""
     CALLS.clear()
     segment = Segment(sequence="A" * 12, sequence_type="dna")
     gen = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=2)))
@@ -43,7 +43,10 @@ def test_surrogate_improves_with_limited_evaluations() -> None:
 
     opt.run()
 
-    assert CALLS == [2] + [5] * 6
+    # Identical starting results are scored once and no sequence is scored twice.
+    assert [len(batch) for batch in CALLS] == [1] + [5] * 6
+    scored = [s for batch in CALLS for s in batch]
+    assert len(scored) == len(set(scored))
     assert len(segment.result_sequences) == 2
     energies = [min(r["energy_score"] for r in snap["results"]) for snap in opt.history[1:]]
     assert energies == sorted(energies, reverse=True)
