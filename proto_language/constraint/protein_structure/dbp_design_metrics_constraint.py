@@ -203,10 +203,7 @@ class DBPDesignMetricsConfig(StructureBasedConstraintConfig):
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description=(
-            "Predictor for the protein-DNA complex; must model nucleic acids "
-            "(e.g. alphafold3, boltz2, protenix, opendde). Protein-only predictors are rejected."
-        ),
+        description="Predictor for the protein-DNA complex; must model nucleic acids, not protein only.",
     )
     dbp_design_repo_path: str = ConfigField(
         title="dbp_design Repo",

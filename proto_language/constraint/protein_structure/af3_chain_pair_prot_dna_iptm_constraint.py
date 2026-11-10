@@ -100,10 +100,7 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description=(
-            "Predictor for the protein-DNA complex; must model nucleic acids and surface the "
-            "per-chain-pair ipTM matrix (alphafold3/boltz2/protenix). Protein-only predictors are rejected."
-        ),
+        description="Predictor for the protein-DNA complex; needs nucleic acids and per-chain-pair ipTM.",
     )
     num_protein_copies: int = ConfigField(
         title="Protein Copies",
