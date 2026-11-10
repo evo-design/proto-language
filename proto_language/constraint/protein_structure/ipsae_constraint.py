@@ -82,15 +82,15 @@ class ProteinDNAIpsaeConfig(StructureBasedConstraintConfig):
             forwarded to the ipSAE tool.
         distance_cutoff (float): CA-CA distance cutoff (Å) for contact detection,
             forwarded to the ipSAE tool.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): Structure-prediction tool; defaults to a DNA-capable predictor (alphafold3).
-        esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde']): Structure-prediction tool; defaults to a DNA-capable predictor (alphafold3).
+        esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
-        alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
     """
 
@@ -123,12 +123,10 @@ class ProteinDNAIpsaeConfig(StructureBasedConstraintConfig):
         gt=0.0,
         description="CA-CA distance cutoff (Angstrom) for ipSAE contact detection.",
     )
-    structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2", "alphafold2_binder"
-    ] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix/opendde).",
+        description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
     )
 
     @field_validator("num_protein_copies")

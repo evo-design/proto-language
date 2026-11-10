@@ -7,7 +7,7 @@ binder-design backend).
 """
 
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from proto_tools import (
     AlphaFold2Config,
@@ -427,6 +427,18 @@ class StructureBasedConstraintConfig(BaseConfig):
         title="AF2 Binder Config",
         description="Configuration for the AF2 binder-design backend.",
     )
+
+    @field_validator("structure_tool", mode="before")
+    @classmethod
+    def _explain_protein_only_tool(cls, value: Any) -> Any:
+        """Say why a protein-only predictor is refused, where a subclass narrows the choices."""
+        allowed = get_args(cls.model_fields["structure_tool"].annotation)
+        if value in {"esmfold", "alphafold2", "alphafold2_binder"} and allowed and value not in allowed:
+            raise ValueError(
+                f"{value!r} folds protein chains only; this constraint scores a complex containing "
+                f"nucleic acids. Use one of: {', '.join(allowed)}."
+            )
+        return value
 
     @property
     def tool_config(
