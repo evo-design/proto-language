@@ -25,6 +25,10 @@ from proto_language.core import Constraint, Construct, Generator, Optimizer, Seg
 from proto_language.generator import PositionWeightGenerator
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.sequence_matrices import (
+    SequenceLogitBiasConfig,
+    build_sequence_logit_bias_matrix_from_sequence,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +84,7 @@ class CMAESOptimizer(Optimizer):
     """Separable (diagonal) CMA-ES over a single segment's logits.
 
     Each trajectory adapts a Gaussian mean, diagonal covariance and step size over the
-    flattened ``(L, |vocab|)`` logits, starting from the target's logits (zeros if unset).
+    flattened ``(L, |vocab|)`` logits, starting from the target's logits (else its one-hot, else zeros).
     Samples are decoded by the ``PositionWeightGenerator`` and scored with ``score_energy``;
     the best half of each generation updates the distribution. Results are each
     trajectory's best decoded sequence and energy, with the trajectory's current mean as
@@ -192,12 +196,7 @@ class CMAESOptimizer(Optimizer):
         chi_n = math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n**2))
 
         rng = np.random.default_rng(self.seed)
-        mean = np.stack(
-            [
-                np.zeros(n) if (lg := seq.logits) is None else np.asarray(lg, dtype=np.float64).ravel()
-                for seq in target.result_sequences
-            ]
-        )
+        mean = np.stack([self._initial_mean(seq, n) for seq in target.result_sequences])
         cov = np.ones((K, n))
         sigma = np.full(K, self.config.sigma0)
         p_s, p_c = np.zeros((K, n)), np.zeros((K, n))
@@ -210,7 +209,7 @@ class CMAESOptimizer(Optimizer):
         for i, seq in enumerate(target.proposal_sequences):
             seq.logits = mean[i // lam].reshape(shape).copy()
         self.generator.sample()
-        self.score_energy()
+        self._score_distinct_per_trajectory(lam)
         # Logits are shared within a trajectory, but sampling may decode them differently; keep the best.
         energies0 = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
         best_idx = [k * lam + int(np.argmin(energies0[k])) for k in range(K)]
@@ -250,6 +249,37 @@ class CMAESOptimizer(Optimizer):
                 self._snapshot(step, best, best_energies, mean.reshape(K, *shape), sigma)
                 logger.info(f"CMAESOptimizer step {step}: best energy {min(best_energies):.4f}")
             self._clear_tool_cache()
+
+    @staticmethod
+    def _initial_mean(seq: Sequence, n: int) -> np.ndarray:
+        """Start from the sequence's logits, else its unit-scaled one-hot, else zeros."""
+        if seq.logits is not None:
+            return np.asarray(seq.logits, dtype=np.float64).ravel()
+        if not seq.sequence:
+            return np.zeros(n)
+        bias = build_sequence_logit_bias_matrix_from_sequence(
+            SequenceLogitBiasConfig(reference_sequence=seq.sequence, reference_bias=1.0), seq
+        )
+        assert bias is not None  # noqa: S101 -- non-empty reference always yields a bias
+        return bias.ravel()
+
+    def _score_distinct_per_trajectory(self, lam: int) -> None:
+        """Score each distinct proposal once per trajectory, copying energies to its duplicates."""
+        pools = [seg.proposal_sequences for seg in self.segments]
+        keys = [(i // lam, *(pool[i].sequence for pool in pools)) for i in range(len(pools[0]))]
+        first: dict[tuple[Any, ...], int] = {}
+        for key in keys:
+            first.setdefault(key, len(first))
+        unique = [keys.index(key) for key in first]
+        for seg, pool in zip(self.segments, pools, strict=True):
+            seg.proposal_sequences = [pool[i] for i in unique]
+        self.score_energy()
+        for seg, pool in zip(self.segments, pools, strict=True):
+            seg.proposal_sequences = pool
+        idx = [first[key] for key in keys]
+        self.energy_scores = [self.energy_scores[j] for j in idx]
+        self._proposal_energy_scores = list(self.energy_scores)
+        self._proposal_outcomes = [self._proposal_outcomes[j] for j in idx]
 
     def _snapshot(
         self, step: int, best: list[Sequence], best_energies: list[float], mean: np.ndarray, sigma: np.ndarray

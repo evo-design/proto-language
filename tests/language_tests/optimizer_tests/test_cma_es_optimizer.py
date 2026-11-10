@@ -28,8 +28,8 @@ _count_w._constraint_config_class = _Cfg  # type: ignore[attr-defined]
 _count_w._constraint_supported_sequence_types = ["protein"]  # type: ignore[attr-defined]
 
 
-def _build(generator: object, **config: object) -> tuple[CMAESOptimizer, Segment]:
-    seg = Segment(sequence="A" * 10, sequence_type="protein")
+def _build(generator: object, sequence: str = "A" * 10, **config: object) -> tuple[CMAESOptimizer, Segment]:
+    seg = Segment(sequence=sequence, sequence_type="protein")
     generator.assign(seg)  # type: ignore[attr-defined]
     constraint = Constraint(inputs=[seg], function=_count_w, function_config=_Cfg(), label="count_w")
     opt = CMAESOptimizer(
@@ -44,10 +44,21 @@ def _build(generator: object, **config: object) -> tuple[CMAESOptimizer, Segment
 
 def test_energy_improves() -> None:
     gen = PositionWeightGenerator(PositionWeightGeneratorConfig(sampling_mode="argmax"))
-    opt, seg = _build(gen, num_results=2, num_steps=40, population_size=16, seed=0)
+    opt, seg = _build(gen, "W" * 5 + "A" * 5, num_results=2, num_steps=40, population_size=16, seed=0)
+    pool_sizes: list[int] = []
+    score_energy = opt.score_energy
+
+    def _record() -> None:
+        pool_sizes.append(len(seg.proposal_sequences))
+        score_energy()
+
+    opt.score_energy = _record  # type: ignore[method-assign]
     opt.run()
+    # Step 0 decodes the start sequence and scores it once per trajectory.
+    assert pool_sizes[0] == 2
     assert opt.history[0]["time_step"] == 0
     first = opt.history[0]["results"][0]["energy_score"]
+    assert first == pytest.approx(0.5)
     assert opt.history[-1]["results"][0]["energy_score"] < first
     for seq, energy in zip(seg.result_sequences, opt.energy_scores, strict=True):
         assert seq.logits is not None and seq.logits.shape == (10, len(seg.ordered_vocab()))
