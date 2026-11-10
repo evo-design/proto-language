@@ -576,6 +576,14 @@ class GradientOptimizer(Optimizer):
             config.sequence_bias, self.target_segment
         )
 
+    def _seeded_logits_segments(self) -> list[Segment]:
+        """Gradient steps write logits onto the target segment's proposals.
+
+        Returns:
+            list[Segment]: The target segment.
+        """
+        return [self.target_segment]
+
     def _validate_optimizer(self) -> None:
         """Extend base validation with gradient-specific checks against the target segment."""
         super()._validate_optimizer()

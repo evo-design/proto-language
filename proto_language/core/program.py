@@ -54,7 +54,7 @@ from typing import Any, Literal
 import pandas as pd
 from proto_tools.utils.tool_pool import ToolPool
 
-from proto_language.core.generator import GeneratorInputType
+from proto_language.core.generator import Generator, GeneratorInputType
 from proto_language.core.optimizer import Optimizer, derive_seeds
 from proto_language.utils.io import (
     build_results,
@@ -336,6 +336,47 @@ class Program:
         # 7. Validate each generator's input_type contract is satisfiable in stage order.
         self._validate_generator_inputs()
 
+    @staticmethod
+    def _check_logits_handoff(stage_idx: int, optimizer: Optimizer, logits_segments: set[int]) -> None:
+        """Raise if a logits-reading generator has none to read; update ``logits_segments`` for later stages.
+
+        A generator reads logits iff it keeps them (``_preserve_logits_after_sample()``).
+
+        Args:
+            stage_idx (int): Index of the stage being checked.
+            optimizer (Optimizer): The stage's optimizer.
+            logits_segments (set[int]): Ids of segments carrying logits into this stage; updated in place.
+
+        Raises:
+            ValueError: If a generator that reads logits has none on its segment, or another generator on
+                that segment in the same stage clears them.
+        """
+        by_segment: dict[int, list[Generator]] = {}
+        for generator in optimizer.generators:
+            if generator.is_assigned:
+                for segment in generator.segments:
+                    by_segment.setdefault(id(segment), []).append(generator)
+        for generator in optimizer.generators:
+            if not (generator.is_assigned and generator._preserve_logits_after_sample()):
+                continue
+            primary = generator.segments[0]
+            name, label = generator.__class__.__name__, primary.label or "unlabeled"
+            if id(primary) not in logits_segments:
+                raise ValueError(
+                    f"Stage {stage_idx} generator {name} reads logits, but segment {label!r} has none at this "
+                    f"stage. Give it logits (e.g. a GradientOptimizer stage before it, or starting logits), or "
+                    f"use a generator that reads only the sequence."
+                )
+            clearers = [g.__class__.__name__ for g in by_segment[id(primary)] if not g._preserve_logits_after_sample()]
+            if clearers:
+                raise ValueError(
+                    f"Stage {stage_idx} generator {name} reads logits on segment {label!r}, but {clearers} in the "
+                    f"same stage clear them when they mutate it."
+                )
+        for segment_id, generators in by_segment.items():
+            if not all(g._preserve_logits_after_sample() for g in generators):
+                logits_segments.discard(segment_id)
+
     def _validate_generator_inputs(self) -> None:
         """Walk optimizer stages in order; raise if any generator's declared input is unavailable at runtime.
 
@@ -346,11 +387,9 @@ class Program:
               runtime (``CyclingOptimizer`` via pipeline/conditioning_fn; ``BeamSearchOptimizer`` via ``config.prompt``).
             - ``STRUCTURE``: ``generator.config.structure_inputs`` must be non-empty, or the stage must be a
               ``CyclingOptimizer`` (named pipeline or conditioning_fn supplies structures).
-
-        Note:
-            ``LOGITS`` is not checked here — ``PositionWeightGenerator`` raises a clear runtime error
-            (``"Proposal on segment 'X' has no logits."``) if wired outside a ``GradientOptimizer``.
-            Stale-logits/structure invalidation is also enforced at runtime in ``Generator.sample()``.
+            - Logits: a generator that reads ``proposal.logits`` needs them on its segment: from the segment's
+              starting sequences, a stage whose ``_seeded_logits_segments()`` includes it (e.g. ``GradientOptimizer``
+              seeds its target), or earlier stages whose generators all keep logits. No other generator on that segment in the same stage may clear them.
 
         Raises:
             ValueError: If any generator's declared ``input_type`` is not satisfied at its stage.
@@ -365,8 +404,17 @@ class Program:
             for segment in construct.segments
             if segment.populated_sequences
         }
+        # Segments whose proposals carry logits going into each stage.
+        logits_segments: set[int] = {
+            id(segment)
+            for construct in self.constructs
+            for segment in construct.segments
+            if any(seq.logits is not None for seq in [segment.original_sequence, *segment.proposal_sequences])
+        }
 
         for stage_idx, optimizer in enumerate(self.optimizers):
+            logits_segments.update(id(segment) for segment in optimizer._seeded_logits_segments())
+            self._check_logits_handoff(stage_idx, optimizer, logits_segments)
             # Cycling/BeamSearch supply input dynamically; skip the config-source check for those input_types.
             under_cycling = isinstance(optimizer, CyclingOptimizer)
             supplies_prompts = under_cycling or isinstance(optimizer, BeamSearchOptimizer)

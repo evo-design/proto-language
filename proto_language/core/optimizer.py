@@ -668,6 +668,17 @@ class Optimizer(ABC):
                     f"'{target_segment.label or 'unlabeled'}' in its inputs"
                 )
 
+    def _seeded_logits_segments(self) -> list[Segment]:
+        """Segments whose proposals this optimizer populates with logits during its run.
+
+        Used by ``Program`` to validate the logits handoff: logits-reading generators in this
+        and later stages may target these segments. Override in optimizers that write logits.
+
+        Returns:
+            list[Segment]: Segments seeded with logits (empty by default).
+        """
+        return []
+
     def _sync_proposal_pools(self, target_segment: Segment) -> None:
         """Sync non-target segment proposal pools to match target_segment's pool size.
 
