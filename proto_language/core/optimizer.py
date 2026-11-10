@@ -203,6 +203,8 @@ class Optimizer(ABC):
         _program_tool_cache.set(self.tool_cache)
 
         self._validate_optimizer()
+        for generator in self.generators:
+            generator._bind_constraints(self.constraints)
 
         if self.num_results is not None:
             self._resolve_num_results(self.num_results)

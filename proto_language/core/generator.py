@@ -33,6 +33,7 @@ from collections.abc import Iterable
 from enum import Enum
 from typing import Any, ClassVar
 
+from proto_language.core.constraint import Constraint
 from proto_language.core.segment import Segment
 
 logger = logging.getLogger(__name__)
@@ -288,6 +289,10 @@ class Generator(ABC):
     def _preserve_structure_after_sample(self) -> bool:
         """Return whether proposal structures remain valid after ``_sample()`` mutates proposals."""
         return self.input_type == GeneratorInputType.STRUCTURE
+
+    def _bind_constraints(self, constraints: list[Constraint]) -> None:
+        """Receive the owning optimizer's constraints; no-op unless a generator needs them."""
+        del constraints
 
     def _set_program_seed(self, seed: int | None) -> None:
         """Set or clear the program-derived seed stream."""

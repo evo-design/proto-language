@@ -164,6 +164,8 @@ from proto_language.generator import (
     FreeBindCraftGeneratorConfig,
     GeneratorRegistry,
     GeneratorSpec,
+    GradientGuidedMutationGenerator,
+    GradientGuidedMutationGeneratorConfig,
     LigandMPNNGenerator,
     LigandMPNNGeneratorConfig,
     MaskingStrategy,
@@ -391,6 +393,8 @@ __all__ = [
     "MSAGeneratorConfig",
     "SemigreedyMutationGenerator",
     "SemigreedyMutationGeneratorConfig",
+    "GradientGuidedMutationGenerator",
+    "GradientGuidedMutationGeneratorConfig",
     "MPNNMutationGenerator",
     "MPNNMutationGeneratorConfig",
     # Language model generators
