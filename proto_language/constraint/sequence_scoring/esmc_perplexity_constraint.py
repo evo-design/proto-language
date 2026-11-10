@@ -4,6 +4,16 @@ Takes one protein ``Segment`` and scores it by ESM C masked pseudo-log-likelihoo
 The default score is mean negative log-likelihood (lower is more natural), perplexity
 ``exp(mean_nll)`` is reported in metadata, and ``score_mode="ppl"`` makes forward and
 gradient modes use perplexity instead.
+
+Examples:
+    >>> from proto_language.core import Constraint, Segment
+    >>> seg = Segment(sequence="MKTAYIAKQR", sequence_type="protein")
+    >>> c = Constraint(
+    ...     inputs=[seg],
+    ...     function=esmc_perplexity_constraint,
+    ...     function_config={"model_checkpoint": "esmc_300m", "temperature": 1.0},
+    ... )
+    >>> scores = c.evaluate()  # list[float]; mean NLL, lower = more natural
 """
 
 from typing import Any, Literal
