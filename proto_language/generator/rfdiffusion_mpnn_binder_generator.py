@@ -284,7 +284,7 @@ class RFdiffusionMPNNBinderGenerator(Generator):
         # STARTING_SEQUENCE validator passes; the real sequence is designed below.
         if not any(seq.sequence for seq in segment.proposal_sequences):
             for seq in segment.proposal_sequences:
-                seq.sequence = "X" * binder_len
+                seq.set_placeholder(binder_len)
         self._validate_generator()
 
         contig = self._build_contig(binder_len, target_structure)
