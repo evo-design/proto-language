@@ -56,13 +56,44 @@ from proto_tools import (
 )
 from pydantic import field_validator, model_validator
 
-from proto_language.core import Generator, GeneratorInputType
+from proto_language.core import Generator, GeneratorInputType, Segment
 from proto_language.generator.generator_registry import generator
 from proto_language.utils.base import BaseConfig, ConfigField
 
 _HOTSPOT_PATTERN = re.compile(r"^[A-Za-z]\d+$")
 
 InverseFoldingModel = Literal["proteinmpnn", "ligandmpnn"]
+
+
+def seed_length_only_proposals(segment: Segment) -> None:
+    """Fill a length-only segment's proposals with ``'X'`` so STARTING_SEQUENCE validation passes.
+
+    Args:
+        segment (Segment): Segment whose proposals are seeded when all are empty.
+    """
+    if not any(seq.sequence for seq in segment.proposal_sequences):
+        for seq in segment.proposal_sequences:
+            seq.sequence = "X" * segment.sequence_length
+
+
+def backbone_counts(
+    num_proposals: int,
+    if_config: ProteinMPNNSampleConfig | LigandMPNNSampleConfig,
+    rfd_config: RFdiffusion3Config,
+) -> tuple[int, int]:
+    """Number of backbones and RFdiffusion3 ``n_batches`` needed to cover ``num_proposals``.
+
+    Args:
+        num_proposals (int): Number of designs required.
+        if_config (ProteinMPNNSampleConfig | LigandMPNNSampleConfig): Inverse-folding config
+            whose ``num_sequences_per_structure`` is the per-backbone sequence count.
+        rfd_config (RFdiffusion3Config): RFdiffusion3 config supplying ``diffusion_batch_size``.
+
+    Returns:
+        tuple[int, int]: ``(num_backbones, n_batches)``.
+    """
+    num_backbones = ceil(num_proposals / if_config.num_sequences_per_structure)
+    return num_backbones, ceil(num_backbones / rfd_config.diffusion_batch_size)
 
 
 class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
@@ -280,20 +311,12 @@ class RFdiffusionMPNNBinderGenerator(Generator):
         binder_len = segment.sequence_length
         num_proposals = segment.num_proposals
 
-        # De-novo: the binder may be a length-only segment. Seed 'X' so the
-        # STARTING_SEQUENCE validator passes; the real sequence is designed below.
-        if not any(seq.sequence for seq in segment.proposal_sequences):
-            for seq in segment.proposal_sequences:
-                seq.sequence = "X" * binder_len
+        seed_length_only_proposals(segment)
         self._validate_generator()
 
         contig = self._build_contig(binder_len, target_structure)
 
-        # One inverse-folding run per backbone (num_sequences_per_structure seqs each);
-        # n_batches fans out enough backbones within diffusion_batch_size.
-        seqs_per_backbone = self.if_config.num_sequences_per_structure
-        num_backbones = ceil(num_proposals / seqs_per_backbone)
-        n_batches = ceil(num_backbones / self.rfdiffusion3_config.diffusion_batch_size)
+        num_backbones, n_batches = backbone_counts(num_proposals, self.if_config, self.rfdiffusion3_config)
 
         rfd_config = self.rfdiffusion3_config.model_copy(update={"n_batches": n_batches, "seed": self._next_seed()})
         rfd_output = run_rfdiffusion3(
