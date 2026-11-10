@@ -390,3 +390,41 @@ class TestRFdiffusionMPNNBinderGeneratorSample:
         assert isinstance(rfd_seed, int)
         assert isinstance(if_seed, int)
         assert rfd_seed != if_seed
+
+
+class TestRFD4Backend:
+    """``backbone_model="rfd4"`` swaps the backbone tool; the MPNN step is shared."""
+
+    def test_rfd4_spec_and_backbones_reach_mpnn(self, monkeypatch, sample_pdb_content: str) -> None:
+        captured: dict[str, Any] = {}
+        _patch_tools(monkeypatch, captured, output_chain_ids=["A", "B"], base_pdb=sample_pdb_content)
+        module = import_module("proto_language.generator.rfdiffusion_mpnn_binder_generator")
+        monkeypatch.setattr(module, "run_rfdiffusion3", lambda **_: pytest.fail("RFdiffusion3 must not run"))
+        backbone = Structure(structure=_multi_chain_pdb(sample_pdb_content, ["A", "B"]))
+
+        def fake_rfd4(*, inputs, config):
+            captured["rfd4_inputs"], captured["rfd4_config"] = inputs, config
+            designs = [SimpleNamespace(structure=backbone) for _ in range(config.num_replicates)]
+            return SimpleNamespace(designed_structures=[designs])
+
+        monkeypatch.setattr(module, "run_rfd4_design", fake_rfd4)
+        gen = RFdiffusionMPNNBinderGenerator(
+            RFdiffusionMPNNBinderGeneratorConfig(
+                target_structure=sample_pdb_content,
+                hotspots=["A3"],
+                backbone_model="rfd4",
+                proteinmpnn_config=ProteinMPNNSampleConfig(num_sequences_per_structure=2),
+            )
+        )
+        gen.assign(_binder_segment(length=5, num_proposals=3))
+        gen.sample()
+
+        spec = captured["rfd4_inputs"].design_specs[0]
+        assert spec.contig.endswith(",/0,5")
+        assert spec.hotspots == ["sel('A/*/3')"]
+        assert captured["rfd4_config"].num_replicates == 2
+        assert captured["if_tool"] == "proteinmpnn"
+        if_inputs = captured["if_inputs"].inputs
+        assert len(if_inputs) == 2
+        assert all(i.structure is backbone and i.chain_ids_to_redesign == ["B"] for i in if_inputs)
+        assert len({p.sequence for p in gen.segment.proposal_sequences}) == 3
