@@ -101,8 +101,9 @@ def _create_protein_hunter_conditioning_fn(
         generator (Generator | None): Target generator whose segments are tied; required with ``construct``.
         construct (Construct | None): Construct to fold as a multi-chain complex.
 
-    Raises:
-        ValueError: If a fixed partner segment of ``construct`` has no sequence.
+    Returns:
+        Callable[..., Any]: Conditioning function; it raises ``ValueError`` when called if a
+            fixed partner segment of ``construct`` has no sequence.
     """
     from proto_tools import Chain, Complex, InverseFoldingStructureInput, predict_structures
     from proto_tools.entities.complex import chain_label
@@ -115,9 +116,6 @@ def _create_protein_hunter_conditioning_fn(
         segments = construct.segments
         tied = generator.segments
         target_chain = chain_label(segments.index(target_segment))
-        for seg in segments:
-            if seg not in tied and any(not s.sequence for s in seg.result_sequences):
-                raise ValueError(f"fold_construct requires a sequence for partner segment {seg.label!r}.")
 
     structure_tool = config.protein_hunter.structure_tool if config.protein_hunter else "boltz2"
 
@@ -136,6 +134,9 @@ def _create_protein_hunter_conditioning_fn(
         if rng is not None:
             tool_config["seed"] = rng.randint(0, 2**31 - 1)
         if segments:
+            for seg in segments:
+                if seg not in tied and any(not s.sequence for s in seg.result_sequences):
+                    raise ValueError(f"fold_construct requires a sequence for partner segment {seg.label!r}.")
             complexes = [
                 Complex(
                     chains=[
