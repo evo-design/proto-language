@@ -162,10 +162,17 @@ class MAPElitesOptimizer(Optimizer):
         """Seed the archive from the starting pool, then iterate mutate-score-insert."""
         self._prepare_run()
         self.archive = {}
-        # Skip scoring a length-only (empty) starting pool.
-        if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
+        pools = [segment.proposal_sequences for segment in self.segments]
+        # Skip scoring a length-only (empty) starting pool; score each distinct start once.
+        if all(seq.sequence for pool in pools for seq in pool):
+            keys = list(zip(*([seq.sequence for seq in pool] for pool in pools), strict=True))
+            keep = [keys.index(key) for key in dict.fromkeys(keys)]
+            for segment, pool in zip(self.segments, pools, strict=True):
+                segment.proposal_sequences = [pool[i] for i in keep]
             self._score_and_insert()
         self._save_snapshot(0)
+        for segment, pool in zip(self.segments, pools, strict=True):
+            segment.proposal_sequences = pool
         for step in range(1, self.num_steps + 1):
             if self.archive:
                 elites = list(self.archive.values())

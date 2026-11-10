@@ -58,7 +58,17 @@ def _build(descriptors: list[str], num_iterations: int = 20) -> MAPElitesOptimiz
 
 def test_archive_fills_cells_and_results_are_distinct() -> None:
     opt = _build(["gc"])
+    pool_sizes: list[int] = []
+    score_energy = opt.score_energy
+
+    def _record() -> None:
+        pool_sizes.append(len(opt.segments[0].proposal_sequences))
+        score_energy()
+
+    opt.score_energy = _record  # type: ignore[method-assign]
     opt.run()
+    # The identical starting pool is scored once; later batches are full.
+    assert pool_sizes[0] == 1 and set(pool_sizes[1:]) == {8}
     assert len(opt.archive) > 1
     cells = {min(int(gc_fraction([(s,)], EmptyConfig())[0].score * 4), 3) for s in opt.segments[0].result_sequences}
     assert opt.energy_scores[0] == min(energy for _, energy, _ in opt.archive.values())
@@ -120,5 +130,15 @@ def test_descriptors_survive_compiler_grouping(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(compiler, "evaluate_scoring_constraints", grouped)
     opt = _build(["gc"])
+    pool_sizes: list[int] = []
+    score_energy = opt.score_energy
+
+    def _record() -> None:
+        pool_sizes.append(len(opt.segments[0].proposal_sequences))
+        score_energy()
+
+    opt.score_energy = _record  # type: ignore[method-assign]
     opt.run()
+    # The identical starting pool is scored once; later batches are full.
+    assert pool_sizes[0] == 1 and set(pool_sizes[1:]) == {8}
     assert len(opt.archive) > 1
