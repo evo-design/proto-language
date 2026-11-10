@@ -17,6 +17,8 @@ from proto_language.core import (
     GeneratorInputType,
     Program,
     Segment,
+    Sequence,
+    StagePromotionConfig,
 )
 from proto_language.generator import (
     ESM2Generator,
@@ -1407,3 +1409,54 @@ class TestProgramCompute:
         with pytest.raises(RuntimeError, match="boom"):
             program.run()
         mock_pool.__exit__.assert_called_once()
+
+
+class TestStagePromotion:
+    """Tests for optional candidate-pool pruning between stages."""
+
+    @staticmethod
+    def _staged_program(seqs, energies, promotion):
+        program = _create_simple_program(num_stages=2)
+        program.promotion = promotion
+        segment = program.constructs[0].segments[0]
+        segment.result_sequences = [Sequence(sequence=s, sequence_type="dna") for s in seqs]
+        program.optimizers[0].energy_scores = energies
+        return program, segment
+
+    def test_top_k_pruning_between_stages(self):
+        seqs = ["AAAAAAAAAA", "CCCCCCCCCC", "GGGGGGGGGG", "TTTTTTTTTT"]
+        promotion = StagePromotionConfig(max_candidates=2)
+        program, segment = self._staged_program(seqs, [3.0, 1.0, 2.0, 0.5], promotion)
+        program._promote_candidates(0)
+        assert [str(s) for s in segment.result_sequences] == ["TTTTTTTTTT", "CCCCCCCCCC"]
+
+    def test_hamming_ignores_fixed_flank_and_survives_rerun(self):
+        flank = Segment(sequence="A" * 100, sequence_type="dna", label="flank")
+        var = Segment(sequence="AAAA", sequence_type="dna", label="var")
+        construct = Construct([flank, var])
+        optimizers = []
+        for num_results in (3, 2):
+            generator = RandomNucleotideGenerator(
+                RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1))
+            )
+            generator.assign(var)
+            constraint = ConstraintRegistry.create(
+                key="gc-content", segments=[var], config_dict={"min_gc": 0, "max_gc": 100}
+            )
+            config = RejectionSamplingOptimizerConfig(num_samples=3, num_results=num_results)
+            optimizers.append(RejectionSamplingOptimizer([construct], [generator], [constraint], config=config))
+        promotion = StagePromotionConfig(max_candidates=2, min_hamming=0.3)
+        program = Program(optimizers=optimizers, num_results=2, compute=nullcontext(), seed=0, promotion=promotion)
+
+        def stage0_run():
+            flank.result_sequences = [Sequence(sequence="A" * 100, sequence_type="dna") for _ in range(3)]
+            var.result_sequences = [Sequence(sequence=s, sequence_type="dna") for s in ("AAAA", "AAAC", "GGGG")]
+            optimizers[0].energy_scores = [0.0, 0.1, 0.2]
+
+        with patch.object(optimizers[0], "run", side_effect=stage0_run):
+            program.run_stage(0)
+        program.run_stage(1)
+        promoted = [s["sequence"] for s in optimizers[1]._initial_state["segments"][1]["result"]]
+        assert promoted == ["AAAA", "GGGG"]
+        program.run_stage(1)
+        assert [s["sequence"] for s in optimizers[1]._initial_state["segments"][1]["result"]] == promoted
