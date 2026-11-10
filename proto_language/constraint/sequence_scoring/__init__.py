@@ -5,6 +5,10 @@ from proto_language.constraint.sequence_scoring.ablang_perplexity_constraint imp
     ablang_perplexity_constraint,
     ablang_perplexity_gradient_backward,
 )
+from proto_language.constraint.sequence_scoring.codonfm_fitness_constraint import (
+    CodonFMFitnessConstraintConfig,
+    codonfm_fitness_constraint,
+)
 from proto_language.constraint.sequence_scoring.codonfm_perplexity_constraint import (
     CodonFMPerplexityConfig,
     codonfm_perplexity_constraint,
@@ -32,15 +36,14 @@ from proto_language.constraint.sequence_scoring.mpnn_sequence_probability_constr
 
 __all__ = [
     "AbLangPerplexityConfig",
-    "CodonFMPerplexityConfig",
+    "CodonFMFitnessConstraintConfig",
     "ESM2PerplexityConfig",
     "ESMCPerplexityConfig",
     "MpnnPerplexityConfig",
     "MPNNSequenceProbabilityConfig",
     "ablang_perplexity_constraint",
     "ablang_perplexity_gradient_backward",
-    "codonfm_perplexity_constraint",
-    "codonfm_perplexity_gradient_backward",
+    "codonfm_fitness_constraint",
     "esm2_perplexity_constraint",
     "esm2_perplexity_gradient_backward",
     "esmc_perplexity_constraint",
@@ -48,4 +51,7 @@ __all__ = [
     "mpnn_perplexity_constraint",
     "mpnn_perplexity_gradient_backward",
     "mpnn_sequence_probability_constraint",
+    "CodonFMPerplexityConfig",
+    "codonfm_perplexity_constraint",
+    "codonfm_perplexity_gradient_backward",
 ]
