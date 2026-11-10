@@ -15,12 +15,12 @@ atoms; ``"ligandmpnn"`` additionally conditions on ligand, nucleotide (DNA/RNA),
 metal atoms in the target, so it can design binders against protein, DNA, or RNA targets
 (and condition on any ligand/metal cofactors present in the structure). A small-molecule
 *target* still needs RFdiffusion3's ``ligand`` field — see ``_build_contig``.
-Each tool's knobs live in a nested ``RFdiffusion3Config`` and the inverse-folding
-config selected by ``inverse_folding`` (``proteinmpnn_config`` or ``ligandmpnn_config``);
+Each tool's knobs live in a nested ``RFdiffusion3Config`` (or ``rfd4_config`` for RFD4) and the
+inverse-folding config selected by ``inverse_folding`` (``proteinmpnn_config`` or ``ligandmpnn_config``);
 the inputs, seed, and backbone-count fields the generator owns are injected at sample
 time.
 
-The binder sequence is written to each proposal and the RFdiffusion3 target+binder
+The binder sequence is written to each proposal and the backbone model's target+binder
 complex to ``proposal.structure``. Because the binder is created from a length-only
 segment, this is a de-novo generator: it declares ``input_type = STARTING_SEQUENCE``
 with ``allows_empty_starting_sequence = True`` (its registry category is therefore
