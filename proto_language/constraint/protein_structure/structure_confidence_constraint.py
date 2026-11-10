@@ -26,6 +26,7 @@ from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
     resolve_metric,
+    resolve_structure_tool,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY
@@ -51,11 +52,12 @@ TOOL_AVAILABLE_METRICS: dict[str, set[str]] = {
     "opendde": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "alphafold2": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "alphafold2_binder": {"avg_plddt", "ptm", "iptm", "avg_pae", "iplddt", "ipae"},
+    "auto": {"avg_plddt", "ptm", "iptm", "avg_pae"},  # what ESMFold2 and Boltz2 both report
 }
 PAE_MAXIMUM: float = 31.75  # Angstroms.
 COMPOSITE_REQUIRED_METRICS: frozenset[str] = frozenset({"avg_plddt", "iptm", "ptm", "avg_pae"})
 COMPOSITE_SUPPORTED_TOOLS: frozenset[str] = frozenset(
-    {"esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2"}
+    {"auto", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2"}
 )
 
 
@@ -73,6 +75,7 @@ class _StructureConfidenceRecord:
     metrics: dict[str, Any]
     complex_structure: Structure
     per_input_structures: tuple[Structure | None, ...] | None = None
+    structure_tool: str | None = None  # the predictor that ran (``"auto"`` resolved), for metadata
 
 
 # ============================================================================
@@ -122,12 +125,15 @@ def _predict_confidence_records(
         chains = [{"sequence": seq.sequence, "entity_type": seq.sequence_type} for seq in proposal_tuple]
         complexes.append(Complex(chains=chains))
 
-    tool_config = config.tool_config
-    if needs_pae and config.structure_tool == "opendde":
+    tool = resolve_structure_tool(config.structure_tool, complexes)
+    tool_config = config.config_for_tool(tool)
+    if needs_pae and tool == "opendde":
         tool_config = tool_config.model_copy(update={"include_pae_matrix": True})
-    output = predict_structures(complexes, config.structure_tool, tool_config, msas=precomputed_msas)
+    output = predict_structures(complexes, tool, tool_config, msas=precomputed_msas)
     return [
-        _StructureConfidenceRecord(metrics=dict(structure.metrics.items()), complex_structure=structure)
+        _StructureConfidenceRecord(
+            metrics=dict(structure.metrics.items()), complex_structure=structure, structure_tool=tool
+        )
         for structure in output.structures
     ]
 
@@ -206,7 +212,7 @@ def _assemble_result(
         metadata = {
             target_metric: metric,
             "pdb_output": record.complex_structure.structure_pdb,
-            "structure_tool": structure_tool,
+            "structure_tool": record.structure_tool or structure_tool,
         }
     structures = record.per_input_structures or ((record.complex_structure,) + (None,) * (n_segments - 1))
     return ConstraintOutput(score=score, metadata=metadata, structures=structures)

@@ -30,6 +30,45 @@ _METRIC_ALIASES: dict[str, tuple[str, ...]] = {
     "avg_plddt": ("complex_plddt", "plddt"),
 }
 
+AUTO_STRUCTURE_TOOL = "auto"
+# What ``structure_tool="auto"`` resolves to when structures are predicted (not differentiated).
+AUTO_LIGAND_TOOL = "boltz2"  # any small-molecule ligand chain in the batch
+AUTO_DEFAULT_TOOL = "esmfold2"  # proteins, DNA and RNA, alone or in complexes
+# What it resolves to in a gradient-compiled check: the predictor with pLDDT/pTM/PAE gradient terms.
+AUTO_GRADIENT_TOOL = "esmfold"
+
+
+def resolve_structure_tool(structure_tool: str, complexes: list[Any] | None = None) -> str:
+    """The predictor to run for ``complexes``: ``structure_tool`` itself unless it is ``"auto"``.
+
+    ``"auto"`` resolves per batch from the chains' entity types: Boltz2 when any chain is a small-molecule
+    ligand (ESMFold2's SMILES ligand input has known accuracy issues), otherwise ESMFold2, which folds proteins,
+    DNA and RNA and their complexes. One predictor serves the whole batch so its candidates are scored alike.
+
+    Args:
+        structure_tool (str): The configured tool name, possibly ``"auto"``.
+        complexes (list[Any] | None): The ``Complex`` objects about to be predicted.
+
+    Returns:
+        str: A concrete ``predict_structures`` backend name.
+    """
+    if structure_tool != AUTO_STRUCTURE_TOOL:
+        return structure_tool
+    for complex_ in complexes or []:
+        for chain in getattr(complex_, "chains", None) or []:
+            if getattr(chain, "entity_type", None) == "ligand":
+                return AUTO_LIGAND_TOOL
+    return AUTO_DEFAULT_TOOL
+
+
+def gradient_structure_tool(structure_tool: str) -> str:
+    """The predictor a gradient-compiled check uses: ``"auto"`` becomes ``AUTO_GRADIENT_TOOL``.
+
+    The gradient loss must equal the forward score, so an ``"auto"`` check in a gradient optimizer is both
+    scored and differentiated with the predictor that has gradient terms for its metric.
+    """
+    return AUTO_GRADIENT_TOOL if structure_tool == AUTO_STRUCTURE_TOOL else structure_tool
+
 
 def resolve_metric(metrics: Mapping[str, Any], canonical: str) -> Any:
     """Resolve a canonical confidence metric from a predictor's raw metrics.
@@ -328,7 +367,7 @@ class StructureBasedConstraintConfig(BaseConfig):
     the structure_tool field with a narrower Literal type.
 
     Attributes:
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): Tool to use for structure prediction. Supported options:
+        structure_tool (Literal['auto', 'esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): Tool to use for structure prediction. Supported options:
             - "esmfold": ESMFold (Meta AI)
             - "esmfold2": ESMFold2 (Biohub) — all-atom, complex-capable
             - "alphafold3": AlphaFold 3 (Google DeepMind)
@@ -338,7 +377,10 @@ class StructureBasedConstraintConfig(BaseConfig):
             - "opendde": OpenDDE
             - "alphafold2": AlphaFold2 general multimer structure predictor (forward-only)
             - "alphafold2_binder": AlphaFold2 binder-design backend (target + binder)
-            Default is "esmfold".
+            - "auto": chosen from the chains being predicted: Boltz2 when any chain is a
+              small-molecule ligand, otherwise ESMFold2 (proteins, DNA, RNA). In a
+              gradient-compiled check, ESMFold, whose pLDDT/pTM/PAE gradients match the score.
+            Default is "auto".
 
         esmfold_config (ESMFoldConfig): Configuration for ESMFold structure prediction.
             Used when ``structure_tool == "esmfold"``.
@@ -375,11 +417,20 @@ class StructureBasedConstraintConfig(BaseConfig):
     """
 
     structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2", "alphafold2_binder"
+        "auto",
+        "esmfold",
+        "esmfold2",
+        "alphafold3",
+        "boltz2",
+        "chai1",
+        "protenix",
+        "opendde",
+        "alphafold2",
+        "alphafold2_binder",
     ] = ConfigField(
         title="Structure Prediction Tool",
-        default="esmfold",
-        description="Predictor: esmfold/esmfold2/alphafold3/boltz2/chai1/protenix/opendde/alphafold2/af2_binder.",
+        default="auto",
+        description="Predictor; auto picks by chain types (boltz2 with ligands, else esmfold2).",
     )
 
     esmfold_config: ESMFoldConfig = ConfigField(
@@ -454,7 +505,33 @@ class StructureBasedConstraintConfig(BaseConfig):
         | AlphaFold2Config
         | AlphaFold2BinderStructureConfig
     ):
-        """Return the active tool configuration based on structure_tool."""
+        """Return the active tool configuration based on structure_tool.
+
+        For ``"auto"`` this is the ESMFold2 configuration (what protein and nucleic-acid batches use); call
+        ``config_for_tool(resolve_structure_tool(...))`` when the batch may contain ligands.
+        """
+        return self.config_for_tool(
+            AUTO_DEFAULT_TOOL if self.structure_tool == AUTO_STRUCTURE_TOOL else self.structure_tool
+        )
+
+    def config_for_tool(
+        self, tool: str
+    ) -> (
+        ESMFoldConfig
+        | ESMFold2Config
+        | AlphaFold3Config
+        | Boltz2Config
+        | Chai1Config
+        | ProtenixConfig
+        | OpenDDEConfig
+        | AlphaFold2Config
+        | AlphaFold2BinderStructureConfig
+    ):
+        """Return the configuration for a concrete tool name.
+
+        Args:
+            tool (str): A concrete predictor name (not ``"auto"``).
+        """
         configs = {
             "esmfold": self.esmfold_config,
             "esmfold2": self.esmfold2_config,
@@ -466,7 +543,7 @@ class StructureBasedConstraintConfig(BaseConfig):
             "alphafold2": self.alphafold2_config,
             "alphafold2_binder": self.alphafold2_binder_config,
         }
-        return configs[self.structure_tool]
+        return configs[tool]
 
     @model_validator(mode="after")
     def _validate_active_tool(self) -> "StructureBasedConstraintConfig":
