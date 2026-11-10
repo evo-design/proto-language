@@ -157,11 +157,10 @@ def compile_gradient_providers(constraints: list[Constraint], target_segment: Se
 
         esmfold_objective_key = esmfold.objective_key_for_constraint(constraint)
         if esmfold_objective_key is not None:
-            esmfold.pin_auto_structure_tool(constraint)  # "auto" scores and differentiates with ESMFold here
             esmfold_config = esmfold.config_for_constraint(constraint, strict=True)
             if esmfold_config is None:
                 raise ValueError(esmfold.missing_config_message(constraint))
-            if esmfold_config.structure_tool == "esmfold":
+            if gradient_structure_tool(esmfold_config.structure_tool) == "esmfold":
                 esmfold.validate_gradient_constraint(constraint, target_segment, esmfold_config)
                 group_key = esmfold.group_key(constraint, target_segment, esmfold_config)
                 esmfold_provider = esmfold_provider_by_key.get(group_key)

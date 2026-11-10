@@ -1758,23 +1758,42 @@ class TestGradientOptimizerGPU:
 
 
 def test_auto_structure_tool_compiles_to_esmfold_gradients():
-    """An ``auto`` structure check in a gradient optimizer is scored and differentiated with ESMFold."""
+    """An ``auto`` structure check is scored and differentiated with ESMFold only inside its optimizer."""
     from proto_language import StructureBasedConstraintConfig, structure_plddt_constraint
-    from proto_language.optimizer.constraint_compiler.compiler import (
-        compile_gradient_providers,
-        constraint_supports_compiled_gradient,
-    )
+    from proto_language.optimizer.constraint_compiler.compiler import constraint_supports_compiled_gradient
     from proto_language.optimizer.constraint_compiler.esmfold_provider import ESMFoldGradientProvider
 
     binder = Segment(sequence="EVQLV", sequence_type="protein", label="binder")
-    Construct([binder])
+    construct = Construct([binder])
+    config = StructureBasedConstraintConfig()
     constraint = Constraint(
-        inputs=[binder],
-        function=structure_plddt_constraint,
-        function_config=StructureBasedConstraintConfig(),
-        label="auto_plddt",
+        inputs=[binder], function=structure_plddt_constraint, function_config=config, label="auto_plddt"
     )
     assert constraint_supports_compiled_gradient(constraint, binder) == (True, None)
-    providers = compile_gradient_providers([constraint], binder)
-    assert any(isinstance(p, ESMFoldGradientProvider) for p in providers)
-    assert constraint.function_config.structure_tool == "esmfold"
+
+    def make_optimizer() -> GradientOptimizer:
+        generator = PositionWeightGenerator(PositionWeightGeneratorConfig())
+        generator.assign(binder)
+        return GradientOptimizer(
+            target_segment=binder,
+            constructs=[construct],
+            generators=[generator],
+            constraints=[constraint],
+            config=GradientOptimizerConfig(num_results=1, num_steps=1, lr=0.1),
+        )
+
+    seen_tools: list[str] = []
+
+    def fake_gradient(*args: Any, **kwargs: Any) -> Any:
+        seen_tools.append(config.structure_tool)
+        return _gradient_tool_output([0.8], {"avg_plddt": 0.8})
+
+    with patch(
+        "proto_language.optimizer.constraint_compiler.esmfold_provider.run_esmfold_gradient", side_effect=fake_gradient
+    ) as mock_esm:
+        opt, _shared = make_optimizer(), make_optimizer()  # a second stage reusing the constraint
+        assert any(isinstance(p, ESMFoldGradientProvider) for p in opt._gradient_providers)
+        assert config.structure_tool == "auto"
+        opt.run()
+    assert mock_esm.call_count == 1 and seen_tools == ["esmfold"]
+    assert config.structure_tool == "auto"

@@ -51,6 +51,7 @@ from proto_language.optimizer.constraint_compiler import (
     compile_gradient_providers,
     constraint_supports_compiled_gradient,
 )
+from proto_language.optimizer.constraint_compiler.esmfold_provider import pin_auto_structure_tool
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils import softmax
 from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
@@ -566,9 +567,10 @@ class GradientOptimizer(Optimizer):
                 self._weight_schedules[e.constraint_label] = SCHEDULES[e.schedule](e.start_weight, e.end_weight)
             else:
                 logger.warning("Unknown weight-schedule label %r; ignored.", e.constraint_label)
-        self._gradient_providers: list[GradientProvider] = compile_gradient_providers(
-            self._gradient_constraints, self.target_segment
-        )
+        with pin_auto_structure_tool(self._gradient_constraints):
+            self._gradient_providers: list[GradientProvider] = compile_gradient_providers(
+                self._gradient_constraints, self.target_segment
+            )
 
         self._sequence_bias_matrix: np.ndarray | None = build_sequence_logit_bias_matrix(
             config.sequence_bias, self.target_segment
@@ -612,6 +614,11 @@ class GradientOptimizer(Optimizer):
         5. Update ``seq.logits`` via the configured ML optimizer
         6. At tracked steps: discretize via generator, save snapshot
         """
+        with pin_auto_structure_tool(self._gradient_constraints):
+            self._run_steps()
+
+    def _run_steps(self) -> None:
+        """Run the optimization loop documented in ``run``."""
         self._prepare_run()
         self._ml_optimizer.reset()
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing

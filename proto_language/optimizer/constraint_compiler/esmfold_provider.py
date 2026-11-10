@@ -9,6 +9,8 @@ one ESMFold backward call per proposal.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
@@ -198,19 +200,37 @@ def config_for_constraint(
     return None
 
 
-def pin_auto_structure_tool(constraint: Constraint) -> None:
-    """Fix a ``structure_tool="auto"`` constraint to the gradient predictor before it is compiled.
+@contextmanager
+def pin_auto_structure_tool(constraints: list[Constraint]) -> Iterator[None]:
+    """Temporarily fix ``structure_tool="auto"`` ESMFold confidence constraints to the gradient predictor.
 
     A compiled constraint is both scored and differentiated by its gradient backend, so the gradient loss
     equals the forward score; ``"auto"`` would otherwise score some calls with a different predictor.
-    The config is updated in place (``Constraint.function_config`` is read-only; its model validates
-    assignment), so every evaluation of this constraint, compiled or direct, uses the same predictor.
+    Configs are updated in place (``Constraint.function_config`` is read-only) and restored on exit, so
+    other optimizers and exports reusing the constraint still see ``"auto"``.
+
+    Args:
+        constraints (list[Constraint]): Constraints whose ``"auto"`` configs are pinned.
     """
-    config = constraint.function_config
-    if isinstance(config, StructureBasedConstraintConfig) and config.structure_tool == AUTO_STRUCTURE_TOOL:
-        config.structure_tool = "esmfold"  # gradient_structure_tool("auto")
-    elif isinstance(config, dict) and config.get("structure_tool", AUTO_STRUCTURE_TOOL) == AUTO_STRUCTURE_TOOL:
-        config["structure_tool"] = gradient_structure_tool(AUTO_STRUCTURE_TOOL)
+    pinned: list[StructureBasedConstraintConfig | dict[str, Any]] = []
+    for constraint in constraints:
+        config = constraint.function_config
+        if objective_key_for_constraint(constraint) is None:
+            continue
+        if isinstance(config, StructureBasedConstraintConfig) and config.structure_tool == AUTO_STRUCTURE_TOOL:
+            config.structure_tool = "esmfold"  # gradient_structure_tool("auto")
+            pinned.append(config)
+        elif isinstance(config, dict) and config.get("structure_tool", AUTO_STRUCTURE_TOOL) == AUTO_STRUCTURE_TOOL:
+            config["structure_tool"] = gradient_structure_tool(AUTO_STRUCTURE_TOOL)
+            pinned.append(config)
+    try:
+        yield
+    finally:
+        for config in pinned:
+            if isinstance(config, dict):
+                config["structure_tool"] = AUTO_STRUCTURE_TOOL
+            else:
+                config.structure_tool = "auto"
 
 
 def missing_config_message(constraint: Constraint) -> str:
