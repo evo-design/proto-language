@@ -208,7 +208,7 @@ def pin_auto_structure_tool(constraint: Constraint) -> None:
     """
     config = constraint.function_config
     if isinstance(config, StructureBasedConstraintConfig) and config.structure_tool == AUTO_STRUCTURE_TOOL:
-        config.structure_tool = gradient_structure_tool(AUTO_STRUCTURE_TOOL)
+        config.structure_tool = "esmfold"  # gradient_structure_tool("auto")
     elif isinstance(config, dict) and config.get("structure_tool", AUTO_STRUCTURE_TOOL) == AUTO_STRUCTURE_TOOL:
         config["structure_tool"] = gradient_structure_tool(AUTO_STRUCTURE_TOOL)
 

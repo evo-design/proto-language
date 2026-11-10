@@ -416,8 +416,7 @@ class StructureBasedConstraintConfig(BaseConfig):
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="auto",
-        description="Predictor: auto (by chain types: boltz2 with ligands, else esmfold2; esmfold when "
-        "gradient-compiled)/esmfold/esmfold2/alphafold3/boltz2/chai1/protenix/alphafold2/alphafold2_binder.",
+        description="Predictor; auto picks by chain types (boltz2 with ligands, else esmfold2).",
     )
 
     esmfold_config: ESMFoldConfig = ConfigField(
