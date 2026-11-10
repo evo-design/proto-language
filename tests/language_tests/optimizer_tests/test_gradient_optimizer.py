@@ -1755,3 +1755,26 @@ class TestGradientOptimizerGPU:
         Program(optimizers=[stage(cfg1, "ablang"), stage(cfg2, "ablang_s2")], num_results=1).run()
         result = seg.result_sequences[0]
         assert result.logits is not None and result.sequence != "EVQLVESGGGLVQPGGSLRL"
+
+
+def test_auto_structure_tool_compiles_to_esmfold_gradients():
+    """An ``auto`` structure check in a gradient optimizer is scored and differentiated with ESMFold."""
+    from proto_language import StructureBasedConstraintConfig, structure_plddt_constraint
+    from proto_language.optimizer.constraint_compiler.compiler import (
+        compile_gradient_providers,
+        constraint_supports_compiled_gradient,
+    )
+    from proto_language.optimizer.constraint_compiler.esmfold_provider import ESMFoldGradientProvider
+
+    binder = Segment(sequence="EVQLV", sequence_type="protein", label="binder")
+    Construct([binder])
+    constraint = Constraint(
+        inputs=[binder],
+        function=structure_plddt_constraint,
+        function_config=StructureBasedConstraintConfig(),
+        label="auto_plddt",
+    )
+    assert constraint_supports_compiled_gradient(constraint, binder) == (True, None)
+    providers = compile_gradient_providers([constraint], binder)
+    assert any(isinstance(p, ESMFoldGradientProvider) for p in providers)
+    assert constraint.function_config.structure_tool == "esmfold"

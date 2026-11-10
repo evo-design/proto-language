@@ -29,7 +29,9 @@ from proto_language.constraint.protein_structure.structure_confidence_constraint
     structure_ptm_constraint,
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    AUTO_STRUCTURE_TOOL,
     StructureBasedConstraintConfig,
+    gradient_structure_tool,
 )
 from proto_language.core import Constraint, Segment
 from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
@@ -169,7 +171,7 @@ def objective_key_for_constraint(constraint: Constraint) -> str | None:
 def unsupported_gradient_reason(constraint: Constraint) -> str | None:
     """Return targeted errors for ESMFold structure constraints outside v1 support."""
     config = config_for_constraint(constraint)
-    if config is not None and config.structure_tool == "esmfold":
+    if config is not None and gradient_structure_tool(config.structure_tool) == "esmfold":
         return (
             f"Constraint '{constraint.label}' with structure_tool='esmfold' is not differentiable in this compiler; "
             "supported ESMFold confidence gradients are structure-plddt, structure-ptm, and structure-pae."
@@ -196,6 +198,21 @@ def config_for_constraint(
     return None
 
 
+def pin_auto_structure_tool(constraint: Constraint) -> None:
+    """Fix a ``structure_tool="auto"`` constraint to the gradient predictor before it is compiled.
+
+    A compiled constraint is both scored and differentiated by its gradient backend, so the gradient loss
+    equals the forward score; ``"auto"`` would otherwise score some calls with a different predictor.
+    The config is updated in place (``Constraint.function_config`` is read-only; its model validates
+    assignment), so every evaluation of this constraint, compiled or direct, uses the same predictor.
+    """
+    config = constraint.function_config
+    if isinstance(config, StructureBasedConstraintConfig) and config.structure_tool == AUTO_STRUCTURE_TOOL:
+        config.structure_tool = gradient_structure_tool(AUTO_STRUCTURE_TOOL)
+    elif isinstance(config, dict) and config.get("structure_tool", AUTO_STRUCTURE_TOOL) == AUTO_STRUCTURE_TOOL:
+        config["structure_tool"] = gradient_structure_tool(AUTO_STRUCTURE_TOOL)
+
+
 def missing_config_message(constraint: Constraint) -> str:
     """Return the standard error for constraints without parseable config."""
     return f"Constraint '{constraint.label}' must use StructureBasedConstraintConfig."
@@ -207,7 +224,7 @@ def validate_gradient_constraint(
     config: StructureBasedConstraintConfig,
 ) -> None:
     """Validate that an ESMFold confidence constraint can be differentiated."""
-    if config.structure_tool != "esmfold":
+    if gradient_structure_tool(config.structure_tool) != "esmfold":
         raise ValueError(
             f"Constraint '{constraint.label}' is not an ESMFold gradient constraint "
             f"(structure_tool={config.structure_tool!r})."

@@ -24,6 +24,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from proto_language.constraint.constraint_registry import ConstraintSpec
+from proto_language.constraint.protein_structure.structure_constraint_config import gradient_structure_tool
 from proto_language.constraint.sequence_annotation.malinois_activity_constraint import (
     malinois_activity_constraint,
 )
@@ -156,6 +157,7 @@ def compile_gradient_providers(constraints: list[Constraint], target_segment: Se
 
         esmfold_objective_key = esmfold.objective_key_for_constraint(constraint)
         if esmfold_objective_key is not None:
+            esmfold.pin_auto_structure_tool(constraint)  # "auto" scores and differentiates with ESMFold here
             esmfold_config = esmfold.config_for_constraint(constraint, strict=True)
             if esmfold_config is None:
                 raise ValueError(esmfold.missing_config_message(constraint))
@@ -360,7 +362,7 @@ def constraint_supports_compiled_gradient(
         esmfold_config = esmfold.config_for_constraint(constraint)
         if esmfold_config is None:
             return False, esmfold.missing_config_message(constraint)
-        if esmfold_config.structure_tool == "esmfold":
+        if gradient_structure_tool(esmfold_config.structure_tool) == "esmfold":
             if target_segment is None:
                 return True, None
             try:
