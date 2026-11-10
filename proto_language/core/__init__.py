@@ -30,7 +30,7 @@ from proto_language.core.constraint import (
 from proto_language.core.construct import Construct
 from proto_language.core.generator import Generator, GeneratorInputType
 from proto_language.core.optimizer import Optimizer
-from proto_language.core.program import Program
+from proto_language.core.program import Program, StagePromotionConfig
 
 __all__ = [
     "BaseConfig",
@@ -57,6 +57,7 @@ __all__ = [
     "GeneratorInputType",
     "Optimizer",
     "Program",
+    "StagePromotionConfig",
     "BaseRegistry",
     "BaseSpec",
 ]

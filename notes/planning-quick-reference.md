@@ -40,8 +40,14 @@ final_biological_design_plan.md       → final review → implement
 | De novo + differentiable generator + differentiable constraint | Gradient                                                              |
 | De novo + capable scoring, no cycling/gradient path            | Black-box MCMC / simulated annealing                                  |
 | Single segment, no gradient path, position-weight logits       | Separable CMA-ES over logits (`cma-es`)                               |
+| Pareto trade-off panel (GA `nsga2-constrained` ranks filters)  | Rejection sampling / GA with `survivor_selection="nsga2"`             |
 | Multiple branches fit different phases                         | Compose (broad-then-narrow, generate-then-verify, coarse-then-fine)   |
 | No branch fits                                                 | Upstream choices are wrong — return to generator/constraint selection |
+
+When composing stages, `Program(promotion=StagePromotionConfig(...))` prunes the pool handed to the next
+stage: keep the top `max_candidates` by stage energy, optionally requiring `min_hamming` normalized distance
+between kept candidates. The next optimizer re-expands the promoted pool to its `num_results` by cycling
+copies. Default `None` hands off the full pool.
 
 
 ## Constraint Roles
