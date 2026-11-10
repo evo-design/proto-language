@@ -83,6 +83,7 @@ from proto_language.constraint.rna_expression import (
     parade_utr_specificity_constraint,
     parade_utr_specificity_gradient_backward,
     parade_utr_stability_constraint,
+    parade_utr_stability_gradient_backward,
 )
 
 # RNA secondary structure constraints
@@ -272,6 +273,7 @@ __all__ = [
     "parade_utr_specificity_constraint",
     "parade_utr_specificity_gradient_backward",
     "parade_utr_stability_constraint",
+    "parade_utr_stability_gradient_backward",
     # RNA secondary structure
     "rna_property_similarity_constraint",
     "rna_motif_similarity_constraint",
