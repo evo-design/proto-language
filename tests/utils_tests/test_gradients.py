@@ -14,6 +14,11 @@ class TestMGDAMerger:
         g = np.array([[1.0, -1.0], [2.0, 0.5]])
         assert np.linalg.norm(MGDAMerger().merge([g, -g])) < 1e-6
 
+    def test_zero_gradient_is_ignored(self) -> None:
+        g = np.array([[1.0, 0.0], [0.5, 2.0]])
+        assert np.allclose(MGDAMerger().merge([g, np.zeros_like(g)]), g)
+        assert np.array_equal(MGDAMerger().merge([np.zeros_like(g)] * 2), np.zeros_like(g))
+
 
 class TestAlignNorms:
     def test_default_eps_does_not_zero(self) -> None:
