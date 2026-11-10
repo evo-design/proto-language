@@ -380,6 +380,7 @@ class StructureBasedConstraintConfig(BaseConfig):
             - "auto": chosen from the chains being predicted: Boltz2 when any chain is a
               small-molecule ligand, otherwise ESMFold2 (proteins, DNA, RNA). In a
               gradient-compiled check, ESMFold, whose pLDDT/pTM/PAE gradients match the score.
+              Never OpenDDE, which is slower; select it explicitly as an orthogonal check.
             Default is "auto".
 
         esmfold_config (ESMFoldConfig): Configuration for ESMFold structure prediction.
