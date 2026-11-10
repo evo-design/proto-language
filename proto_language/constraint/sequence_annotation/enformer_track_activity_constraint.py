@@ -1,4 +1,19 @@
-"""Enformer track-activity constraint with a differentiable backward."""
+"""Enformer track-activity constraint with a differentiable backward.
+
+Takes left-flank, target and right-flank DNA ``Segment`` inputs and scores the
+target's mean activity on selected Enformer output tracks as a ``[0, 1]`` energy
+(lower is better for ``direction``); the backward mode returns gradients for the target.
+
+Examples:
+    >>> from proto_language.core import Constraint, Segment
+    >>> left, target, right = (Segment(sequence="ACGT" * 25, sequence_type="dna") for _ in range(3))
+    >>> c = Constraint(
+    ...     inputs=[left, target, right],
+    ...     function=enformer_track_activity_constraint,
+    ...     function_config={"organism": "human", "enformer_output_tracks": [0], "direction": "maximize"},
+    ... )
+    >>> scores = c.evaluate()  # list[float] in [0, 1]; lower = better for the requested direction
+"""
 
 from __future__ import annotations
 

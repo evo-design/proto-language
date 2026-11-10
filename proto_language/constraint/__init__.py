@@ -162,6 +162,7 @@ from proto_language.constraint.sequence_composition import (
 from proto_language.constraint.sequence_scoring import (
     AbLangPerplexityConfig,
     CodonFMFitnessConstraintConfig,
+    CodonFMPerplexityConfig,
     ESM2PerplexityConfig,
     ESMCPerplexityConfig,
     MpnnPerplexityConfig,
@@ -169,6 +170,8 @@ from proto_language.constraint.sequence_scoring import (
     ablang_perplexity_constraint,
     ablang_perplexity_gradient_backward,
     codonfm_fitness_constraint,
+    codonfm_perplexity_constraint,
+    codonfm_perplexity_gradient_backward,
     esm2_perplexity_constraint,
     esm2_perplexity_gradient_backward,
     esmc_perplexity_constraint,
@@ -329,4 +332,7 @@ __all__ = [
     "alphagenome_splice_site_usage",
     "splice_transformer_intron_boundary",
     "splice_transformer_specificity",
+    "CodonFMPerplexityConfig",
+    "codonfm_perplexity_constraint",
+    "codonfm_perplexity_gradient_backward",
 ]

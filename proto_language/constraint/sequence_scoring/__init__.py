@@ -9,6 +9,11 @@ from proto_language.constraint.sequence_scoring.codonfm_fitness_constraint impor
     CodonFMFitnessConstraintConfig,
     codonfm_fitness_constraint,
 )
+from proto_language.constraint.sequence_scoring.codonfm_perplexity_constraint import (
+    CodonFMPerplexityConfig,
+    codonfm_perplexity_constraint,
+    codonfm_perplexity_gradient_backward,
+)
 from proto_language.constraint.sequence_scoring.esm2_perplexity_constraint import (
     ESM2PerplexityConfig,
     esm2_perplexity_constraint,
@@ -46,4 +51,7 @@ __all__ = [
     "mpnn_perplexity_constraint",
     "mpnn_perplexity_gradient_backward",
     "mpnn_sequence_probability_constraint",
+    "CodonFMPerplexityConfig",
+    "codonfm_perplexity_constraint",
+    "codonfm_perplexity_gradient_backward",
 ]
