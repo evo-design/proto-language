@@ -1255,6 +1255,7 @@ class TestComponentCompatibility:
             "test-requires-proteinmpnn-generator"
             not in get_compatibility("optimizer", "beam-search").compatible_constraints
         )
+        assert "structure-plddt" in get_compatibility("optimizer", "gradient").compatible_constraints
 
     def test_incompatible_generator_rejected(self):
         seg = Segment(sequence="ACDEFG", sequence_type="protein")

@@ -130,7 +130,7 @@ class OptimizerSpecMetadata(BaseModel):
     )
     compatible_generators: list[str] | None = Field(
         default=None,
-        description="Generator keys this optimizer accepts; None means any unclaimed generator.",
+        description="Generator keys this optimizer accepts; None means any generator.",
     )
     required_constraint_mode: Literal["discrete", "gradient"] | None = Field(
         default=None,

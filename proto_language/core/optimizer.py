@@ -569,8 +569,11 @@ class Optimizer(ABC):
         if opt:
             for con in self.constraints:
                 con_key = ConstraintRegistry.find_key(con)
-                if con_key and (reason := constraint_incompatibility(opt, ConstraintRegistry.get(con_key))):
+                if not con_key:
+                    continue
+                if reason := constraint_incompatibility(opt, ConstraintRegistry.get(con_key)):
                     raise ValueError(f"Constraint '{con.label}' {reason}")
+                self._validate_constraint_backend(con)
 
         # B. Optimizer → Generator key compatibility
         if opt and opt.compatible_generators is not None:
@@ -592,6 +595,14 @@ class Optimizer(ABC):
                 raise ValueError(
                     f"Constraint '{con.label}' requires a {', '.join(missing)} generator in the same optimization stage"
                 )
+
+    def _validate_constraint_backend(self, constraint: Constraint) -> None:
+        """Hook for optimizer-specific checks on a registered constraint; no-op by default.
+
+        Args:
+            constraint (Constraint): Registered constraint that passed the shared checks.
+        """
+        del constraint
 
     def _deduplicate_constraint_labels(self) -> None:
         """Ensure unique constraint labels per segment for metadata namespacing.
