@@ -111,3 +111,20 @@ class TestGCContentGradient:
         seq.logits = 1e3 * np.eye(4)[["ACGT".index(nt) for nt in seq.sequence]]
         (out,) = gc_content_gradient_backward([(seq,)], config=config)
         assert out.loss == pytest.approx(gc_content_constraint([(seq,)], config=config)[0].score)
+
+    def test_gradient_is_zero_inside_range(self):
+        seq = Sequence("GCGCAT", "dna", logits=10.0 * np.eye(4)[["ACGT".index(nt) for nt in "GCGCAT"]])
+        (out,) = gc_content_gradient_backward([(seq,)], config=GCContentConfig(min_gc=40, max_gc=80))
+        assert out.loss == 0.0
+        assert not np.any(out.gradient[0])
+
+    def test_straight_through_forwards_argmax_and_backpropagates_through_softmax(self):
+        config = GCContentConfig(min_gc=80, max_gc=90)
+        logits = np.random.default_rng(0).normal(size=(6, 4))
+        seq = Sequence("ACGTAC", "dna", logits=logits)
+        (hard,) = gc_content_gradient_backward([(seq,)], config=config, temperature=0.7, soft=1.0, hard=1.0)
+        (soft,) = gc_content_gradient_backward([(seq,)], config=config, temperature=0.7, soft=1.0, hard=0.0)
+        argmax = Sequence("".join("ACGT"[i] for i in logits.argmax(axis=-1)), "dna")
+        assert hard.loss == pytest.approx(gc_content_constraint([(argmax,)], config=config)[0].score)
+        assert hard.metrics["gc_content"] < config.min_gc and soft.metrics["gc_content"] < config.min_gc
+        np.testing.assert_allclose(hard.gradient[0], soft.gradient[0])
