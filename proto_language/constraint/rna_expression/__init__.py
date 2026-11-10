@@ -13,6 +13,7 @@ from proto_language.constraint.rna_expression.parade_utr_specificity_constraint 
 from proto_language.constraint.rna_expression.parade_utr_stability_constraint import (
     ParadeUTRStabilityConfig,
     parade_utr_stability_constraint,
+    parade_utr_stability_gradient_backward,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "parade_utr_specificity_constraint",
     "parade_utr_specificity_gradient_backward",
     "parade_utr_stability_constraint",
+    "parade_utr_stability_gradient_backward",
 ]

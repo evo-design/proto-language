@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 
+import numpy as np
 import pytest
 from pydantic import BaseModel
 
@@ -17,11 +18,12 @@ from proto_language.core import (
 )
 from proto_language.generator import ESM2Generator, ESM2GeneratorConfig
 from proto_language.optimizer import GeneticAlgorithmOptimizer, GeneticAlgorithmOptimizerConfig
-from proto_language.optimizer.genetic_algorithm_optimizer import (
-    _crowding_distance,
-    _dominates,
-    _non_dominated_sort,
-    _nsga2_select_survivors,
+from proto_language.utils.pareto import (
+    constrained_dominates,
+    crowding_distance,
+    dominates,
+    non_dominated_sort,
+    nsga2_select_survivors,
 )
 
 
@@ -453,10 +455,10 @@ def test_genetic_algorithm_rejects_out_of_bounds_crossover_positions(monkeypatch
 
 
 def test_nsga2_helper_functions_rank_pareto_fronts() -> None:
-    assert _dominates([0.1, 0.2], [0.2, 0.3])
-    assert _dominates([0.1, 0.2], [0.1, 0.3])
-    assert not _dominates([0.1, 0.4], [0.2, 0.3])
-    assert not _dominates([0.1, 0.2], [0.1, 0.2])
+    assert dominates([0.1, 0.2], [0.2, 0.3])
+    assert dominates([0.1, 0.2], [0.1, 0.3])
+    assert not dominates([0.1, 0.4], [0.2, 0.3])
+    assert not dominates([0.1, 0.2], [0.1, 0.2])
 
     objectives = [
         [0.1, 0.8],
@@ -464,14 +466,89 @@ def test_nsga2_helper_functions_rank_pareto_fronts() -> None:
         [0.5, 0.5],
         [0.9, 0.9],
     ]
-    fronts = _non_dominated_sort(objectives)
+    fronts = non_dominated_sort(objectives)
     assert set(fronts[0]) == {0, 1, 2}
     assert fronts[1] == [3]
 
-    distances = _crowding_distance(objectives, fronts[0])
+    distances = crowding_distance(objectives, fronts[0])
     assert distances[0] == float("inf")
     assert distances[1] == float("inf")
     assert distances[2] > 0.0
 
-    survivors = _nsga2_select_survivors(objectives, population_size=2)
+    survivors = nsga2_select_survivors(objectives, population_size=2)
     assert set(survivors).issubset({0, 1, 2})
+
+
+def test_constrained_dominance_ranks_feasible_then_lower_violation() -> None:
+    objectives = [[0.1, 0.1], [0.9, 0.9], [0.5, 0.5], [0.2, 0.8]]
+    # Infeasible 0 loses to feasible 1 despite better objectives; 2 beats 3 on lower violation.
+    fronts = non_dominated_sort(objectives, [2.0, 0.0, 0.5, 1.0])
+    assert fronts == [[1], [2], [3], [0]]
+    assert nsga2_select_survivors(objectives, 2, [2.0, 0.0, 0.5, 1.0]) == [1, 2]
+
+
+def _reference_non_dominated_sort(objectives: list[list[float]], violations: list[float]) -> list[list[int]]:
+    """Original pure-Python non-dominated sort, kept as the equivalence oracle."""
+    n = len(objectives)
+    counts = [0] * n
+    dominated_by: list[list[int]] = [[] for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            if constrained_dominates(objectives[i], objectives[j], violations[i], violations[j]):
+                dominated_by[i].append(j)
+                counts[j] += 1
+            elif constrained_dominates(objectives[j], objectives[i], violations[j], violations[i]):
+                dominated_by[j].append(i)
+                counts[i] += 1
+    fronts, front = [], [idx for idx, count in enumerate(counts) if count == 0]
+    while front:
+        fronts.append(front)
+        nxt = []
+        for idx in front:
+            for dominated_idx in dominated_by[idx]:
+                counts[dominated_idx] -= 1
+                if counts[dominated_idx] == 0:
+                    nxt.append(dominated_idx)
+        front = nxt
+    return fronts
+
+
+def test_non_dominated_sort_matches_reference_on_ties_and_non_finite() -> None:
+    rng = np.random.default_rng(0)
+    values = [0.0, 0.5, 1.0, float("inf"), float("nan")]
+    for _ in range(50):
+        n, m = int(rng.integers(1, 41)), int(rng.integers(1, 4))
+        objectives = rng.choice(values, size=(n, m)).tolist()
+        violations = rng.choice([0.0, 0.0, 0.5, 1.0, float("inf"), float("nan")], size=n).tolist()
+        assert non_dominated_sort(objectives, violations) == _reference_non_dominated_sort(objectives, violations)
+        assert non_dominated_sort(objectives) == _reference_non_dominated_sort(objectives, [0.0] * n)
+
+
+def test_genetic_algorithm_constrained_dominance_changes_survivors() -> None:
+    segment = Segment(sequence="CCCC", sequence_type="dna", label="dna")
+    construct = Construct([segment], label="construct")
+    scorer = Constraint(inputs=[segment], function=target_a_constraint, function_config=TargetAConfig())
+    gate = Constraint(inputs=[segment], function=target_a_constraint, function_config=TargetAConfig(), threshold=0.5)
+
+    def survivors(constrained: bool) -> list[str]:
+        optimizer = GeneticAlgorithmOptimizer(
+            constructs=[construct],
+            generators=[],
+            constraints=[scorer, gate],
+            config=GeneticAlgorithmOptimizerConfig(
+                num_generations=1,
+                population_size=2,
+                survivor_selection="nsga2-constrained" if constrained else "nsga2",
+            ),
+        )
+        population = []
+        # "good" scores best but misses the filter; "ok" and the worse "bad" pass it.
+        for name, objective, filter_score in [("good", 0.1, 0.9), ("bad", 0.8, 0.2), ("ok", 0.6, 0.2)]:
+            sequence = Sequence(name, sequence_type="dna")
+            sequence._constraints_metadata = {scorer.label: {"score": objective}, gate.label: {"score": filter_score}}
+            population.append(sequence)
+        optimizer._select_next_population_nsga2([population[:2]], [0.1, 0.8], [population[2:]], [0.6])
+        return sorted(sequence.sequence for sequence in segment.proposal_sequences)
+
+    assert survivors(False) == ["good", "ok"]
+    assert survivors(True) == ["bad", "ok"]

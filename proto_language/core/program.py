@@ -433,8 +433,8 @@ class Program:
     def run(self, *, device: Literal["modal"] | None = None) -> None:
         """Execute the sequence optimization process for all optimizers sequentially.
 
-        Each optimizer builds on the results of the previous one. State automatically
-        persists between optimizers through the shared construct objects.
+        Each optimizer starts from the previous one's results, which it reads from the
+        construct objects all stages share.
 
         Args:
             device (Literal["modal"] | None): Route GPU tool calls to Modal. Missing
@@ -621,9 +621,9 @@ class Program:
     def serialize_state(self) -> dict[str, Any]:
         """Serialize program state for persistence between stages.
 
-        Stores sequence identity plus optimizer handoff state. Constraint and
-        generator metadata are excluded since they will be re-evaluated in
-        subsequent stages.
+        Stores each segment's result sequences with the fields the next stage reads
+        (sequence, logits, structure). Constraint and generator metadata are excluded
+        since later stages re-evaluate them.
         """
         segment_states = []
         for construct in self.constructs:
@@ -671,7 +671,7 @@ class Program:
                 f"but state has {len(state['segments'])} segments"
             )
 
-        for segment, segment_state in zip(all_segments, state["segments"], strict=False):
+        for segment, segment_state in zip(all_segments, state["segments"], strict=True):
             segment.result_sequences = [Sequence.from_dict(seq_data) for seq_data in segment_state["result_sequences"]]
 
         # Update current_stage if specified (for resuming multi-stage optimization)
