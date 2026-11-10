@@ -1,4 +1,22 @@
-"""Generator for substitutions ranked by a first-order (gradient) estimate of the energy change."""
+"""Generator for substitutions ranked by a first-order (gradient) estimate of the energy change.
+
+Provides ``GradientGuidedMutationGenerator``, a starting-sequence generator that
+proposes substitutions using the gradients of the stage's differentiable constraints,
+which the owning optimizer binds before sampling.
+
+Examples:
+    >>> from proto_language.core import Segment
+    >>> from proto_language.generator import (
+    ...     GradientGuidedMutationGenerator,
+    ...     GradientGuidedMutationGeneratorConfig,
+    ... )
+    >>> from proto_tools.transforms.masking import MaskingStrategy
+    >>> gen = GradientGuidedMutationGenerator(
+    ...     GradientGuidedMutationGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=2))
+    ... )
+    >>> gen.assign(Segment(sequence="ACDEFGHIKL", sequence_type="protein"))
+    >>> gen.input_type.value  # 'starting_sequence'
+"""
 
 from typing import Any, final
 
