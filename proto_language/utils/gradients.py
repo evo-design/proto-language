@@ -143,7 +143,8 @@ def align_norms(
         grads (list[np.ndarray]): Gradients to align.
         mode (Literal["none", "unit", "match_first"]): Alignment strategy.
         zero_norm_eps (float): In ``match_first`` mode, zero out gradients with
-            norm below this threshold instead of scaling them up.
+            norm below this threshold instead of scaling them up. A reference gradient at or
+            below it leaves all gradients unchanged.
 
     Returns:
         list[np.ndarray]: Norm-aligned gradients.
@@ -154,7 +155,7 @@ def align_norms(
         return [g / (np.linalg.norm(g) + 1e-7) for g in grads]
     if mode == "match_first":
         target_norm = float(np.linalg.norm(grads[0]))
-        if target_norm < zero_norm_eps:
+        if target_norm <= zero_norm_eps:
             return grads
         aligned = [grads[0]]
         for g in grads[1:]:
