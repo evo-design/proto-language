@@ -68,6 +68,17 @@ program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages
 MCMCOptimizerConfig(num_results=1, num_steps=5000, plateau_patience=500)
 ```
 
+## Stage Candidate Promotion
+
+`Program(promotion=StagePromotionConfig(...))` prunes each stage's pool before the next stage: keep the top `max_candidates` by energy, skipping candidates within `min_hamming` (normalized) of one already kept. The next optimizer re-expands the pool to its `num_results` by cycling copies. Default `None` hands off the full pool.
+
+```python
+from proto_language.core import StagePromotionConfig
+
+program = Program(optimizers=[opt1, opt2], num_results=32,
+                  promotion=StagePromotionConfig(max_candidates=8, min_hamming=0.05))
+```
+
 ## Multi-Segment: Fixed Flanks + Variable Region
 
 See `examples/scripts/program_intron_design.py`.

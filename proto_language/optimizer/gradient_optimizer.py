@@ -51,6 +51,7 @@ from proto_language.optimizer.constraint_compiler import (
     compile_gradient_providers,
     constraint_supports_compiled_gradient,
 )
+from proto_language.optimizer.constraint_compiler.esmfold_provider import pin_auto_structure_tool
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils import softmax
 from proto_language.utils.base import BaseConfig, ConfigField, PlateauStopConfig
@@ -148,7 +149,7 @@ class GradientOptimizerConfig(PlateauStopConfig):
         track_proposals (bool): Record per-proposal results in history.
         plateau_patience (int | None): Completed iterations without improvement before stopping; None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
-        save_best (bool): Return the lowest-loss result instead of the last iteration.
+        save_best (bool): Return the lowest-loss result instead of the last iteration; costs one extra evaluation per stage.
         constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label
             weight schedules that override ``Constraint.weight`` each step.
         gumbel_logit_init (bool): If True, add Gumbel(0,1) noise to default-init logits so
@@ -295,7 +296,7 @@ class GradientOptimizerConfig(PlateauStopConfig):
     save_best: bool = ConfigField(
         default=True,
         title="Save Best",
-        description="Return the lowest-loss result instead of the last iteration.",
+        description="Return the lowest-loss result instead of the last iteration; costs one extra evaluation per stage.",
     )
     constraint_weight_schedules: list[ConstraintWeightSchedule] | None = ConfigField(
         default=None,
@@ -569,13 +570,22 @@ class GradientOptimizer(Optimizer):
                 self._weight_schedules[e.constraint_label] = SCHEDULES[e.schedule](e.start_weight, e.end_weight)
             else:
                 logger.warning("Unknown weight-schedule label %r; ignored.", e.constraint_label)
-        self._gradient_providers: list[GradientProvider] = compile_gradient_providers(
-            self._gradient_constraints, self.target_segment
-        )
+        with pin_auto_structure_tool(self._gradient_constraints):
+            self._gradient_providers: list[GradientProvider] = compile_gradient_providers(
+                self._gradient_constraints, self.target_segment
+            )
 
         self._sequence_bias_matrix: np.ndarray | None = build_sequence_logit_bias_matrix(
             config.sequence_bias, self.target_segment
         )
+
+    def _seeded_logits_segments(self) -> list[Segment]:
+        """Gradient steps write logits onto the target segment's proposals.
+
+        Returns:
+            list[Segment]: The target segment.
+        """
+        return [self.target_segment]
 
     def _validate_optimizer(self) -> None:
         """Extend base validation with gradient-specific checks against the target segment."""
@@ -604,51 +614,6 @@ class GradientOptimizer(Optimizer):
             if out_of_bounds:
                 raise ValueError(f"softmax_init_positions {out_of_bounds} out of bounds for segment length {seq_len}.")
 
-    def _validate_component_compatibility(self) -> None:
-        """Validate dependencies while allowing compiler-backed gradient constraints."""
-        from proto_language.constraint.constraint_registry import ConstraintRegistry
-        from proto_language.generator.generator_registry import GeneratorRegistry
-        from proto_language.optimizer.optimizer_registry import OptimizerRegistry
-
-        opt_key = OptimizerRegistry.find_key(self)
-        opt = OptimizerRegistry.get(opt_key) if opt_key else None
-        opt_label = opt.label if opt else self.__class__.__name__
-        gen_keys = {k for gen in self.generators if (k := GeneratorRegistry.find_key(gen)) is not None}
-
-        if opt and opt.compatible_generators is not None:
-            for key in gen_keys:
-                if key not in opt.compatible_generators:
-                    raise ValueError(
-                        f"Generator '{key}' is not compatible with {opt_label}. "
-                        f"Compatible generators: {', '.join(opt.compatible_generators)}"
-                    )
-
-        if opt and opt.required_constraint_mode is not None:
-            required = opt.required_constraint_mode
-            ok_modes = {"gradient": ("gradient", "dual"), "discrete": ("discrete", "dual")}[required]
-            for con in self.constraints:
-                con_key = ConstraintRegistry.find_key(con)
-                if con_key and ConstraintRegistry.get(con_key).mode in ok_modes:
-                    continue
-                ok, reason = constraint_supports_compiled_gradient(con, self.target_segment)
-                if ok:
-                    continue
-                detail = f": {reason}" if reason else ""
-                raise ValueError(
-                    f"Constraint '{con.label}' does not support {required} evaluation, required by {opt_label}{detail}"
-                )
-
-        for con in self.constraints:
-            con_key = ConstraintRegistry.find_key(con)
-            spec = ConstraintRegistry.get(con_key) if con_key else None
-            if not spec or not spec.requires_generators:
-                continue
-            missing = [r for r in spec.requires_generators if r not in gen_keys]
-            if missing:
-                raise ValueError(
-                    f"Constraint '{con.label}' requires a {', '.join(missing)} generator in the same optimization stage"
-                )
-
     def run(self) -> None:
         """Execute gradient optimization.
 
@@ -660,6 +625,11 @@ class GradientOptimizer(Optimizer):
         5. Update ``seq.logits`` via the configured ML optimizer
         6. At tracked steps: discretize via generator, save snapshot
         """
+        with pin_auto_structure_tool(self._gradient_constraints):
+            self._run_steps()
+
+    def _run_steps(self) -> None:
+        """Run the optimization loop documented in ``run``."""
         self._prepare_run()
         self._ml_optimizer.reset()
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
@@ -794,6 +764,23 @@ class GradientOptimizer(Optimizer):
                 break
 
         if self.config.save_best:
+            # Energies are pre-update, so the last completed update was never scored; score it once.
+            final_outputs = [
+                provider.compute(
+                    temperature=temp,
+                    soft=soft,
+                    hard=hard,
+                    step=step,
+                    effective_weight=self._effective_weight,
+                )
+                for provider in self._gradient_providers
+            ]
+            self._clear_tool_cache()
+            for k in range(self.num_results):
+                final_energy = sum(output.losses[k] for output in final_outputs)
+                if final_energy < best_energies[k]:
+                    best_energies[k] = final_energy
+                    best_proposals[k] = copy.deepcopy(self.target_segment.proposal_sequences[k])
             for k in range(self.num_results):
                 self.target_segment.proposal_sequences[k] = best_proposals[k]
             self.energy_scores = best_energies
