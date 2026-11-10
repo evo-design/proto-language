@@ -176,8 +176,12 @@ def normalize_gradient(
         gradient (np.ndarray): Merged gradient array (L, vocab_size).
         mode (Literal["unit", "sqrt_length"]): ``"unit"`` = L2 normalize to magnitude 1.0.
             ``"sqrt_length"`` = Germinal-compatible: ``g * sqrt(eff_L) / ||g||``
-            where ``eff_L`` = positions with non-zero gradient norm.
-        zero_thr (float): Threshold for considering a position's gradient as zero.
+            where ``eff_L`` = positions whose squared gradient norm exceeds ``zero_thr``.
+        zero_thr (float): A gradient with norm at or below this is returned unchanged; also the
+            per-position squared-norm threshold for ``eff_L``.
+
+    Returns:
+        np.ndarray: The normalized gradient.
     """
     gn = np.linalg.norm(gradient)
     if gn <= zero_thr:
