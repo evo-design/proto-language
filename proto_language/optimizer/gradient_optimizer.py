@@ -601,26 +601,6 @@ class GradientOptimizer(Optimizer):
             if out_of_bounds:
                 raise ValueError(f"softmax_init_positions {out_of_bounds} out of bounds for segment length {seq_len}.")
 
-    def _validate_constraint_backend(self, constraint: Constraint) -> None:
-        """Reject constraints without a registered or compiled gradient path.
-
-        Args:
-            constraint (Constraint): Registered constraint that passed the shared checks.
-        """
-        from proto_language.constraint.constraint_registry import ConstraintRegistry
-        from proto_language.optimizer.optimizer_registry import OptimizerRegistry
-
-        con_key = ConstraintRegistry.find_key(constraint)
-        if con_key and ConstraintRegistry.get(con_key).mode in ("gradient", "dual"):
-            return
-        ok, reason = constraint_supports_compiled_gradient(constraint, self.target_segment)
-        if not ok:
-            detail = f": {reason}" if reason else ""
-            raise ValueError(
-                f"Constraint '{constraint.label}' does not support gradient evaluation, "
-                f"required by {OptimizerRegistry.get(OptimizerRegistry.get_key(self)).label}{detail}"
-            )
-
     def run(self) -> None:
         """Execute gradient optimization.
 
