@@ -150,24 +150,29 @@ def enformer_track_activity_gradient_backward(
         list[GradientConstraintOutput]: One result per proposal; ``loss`` equals the forward
             score and only the target segment receives a non-zero gradient.
     """
-    outputs: list[GradientConstraintOutput] = []
     goal = activity_goal(config.direction, config.activity_threshold)
-    for candidate in input_sequences:
+    candidates: list[EnformerGradientCandidate] = []
+    groups: dict[int, list[int]] = {}
+    for idx, candidate in enumerate(input_sequences):
         target = candidate[1]
         assert target.logits is not None  # noqa: S101 -- the requires_logits input slot guarantees it
         logits = np.asarray(target.logits, dtype=float)
         full_sequence, target_start, target_end = _prepare(candidate, config)
         context_start = target_start - ENFORMER_OUTPUT_FLANK
-        terms, weights = _activity_terms(config, target_end - target_start)
-        result = run_enformer_gradient(
+        candidates.append(
+            EnformerGradientCandidate(
+                sequence=full_sequence[context_start : context_start + ENFORMER_CONTEXT],
+                positions=[ENFORMER_OUTPUT_FLANK + 1 + i for i in range(target_end - target_start)],
+                logits=NucleotideSequenceLogits(logits[config.trim_prefix_bp :].tolist()),
+            )
+        )
+        groups.setdefault(target_end - target_start, []).append(idx)
+    outputs: dict[int, GradientConstraintOutput] = {}
+    for target_length, indices in groups.items():
+        terms, weights = _activity_terms(config, target_length)
+        results = run_enformer_gradient(
             EnformerGradientInput(
-                inputs=[
-                    EnformerGradientCandidate(
-                        sequence=full_sequence[context_start : context_start + ENFORMER_CONTEXT],
-                        positions=[ENFORMER_OUTPUT_FLANK + 1 + i for i in range(target_end - target_start)],
-                        logits=NucleotideSequenceLogits(logits[config.trim_prefix_bp :].tolist()),
-                    )
-                ],
+                inputs=[candidates[idx] for idx in indices],
                 temperature=1.0 if temperature is None else temperature,
             ),
             EnformerGradientConfig(
@@ -177,21 +182,21 @@ def enformer_track_activity_gradient_backward(
                 soft=soft,
                 hard=hard,
             ),
-        ).results[0]
-        # Weighted MinimizeGoal terms compose to the mean activity and its gradient.
-        mean = compose_terms(list(result.terms), goals=[MinimizeGoal()] * len(terms), weights=weights)
-        activity = mean.objective_loss
-        gradient = np.zeros_like(logits)
-        gradient[config.trim_prefix_bp :] = goal.dloss_dvalue(activity) * np.asarray(mean.gradient)
-        loss = goal.loss(activity)
-        outputs.append(
-            GradientConstraintOutput(
+        ).results
+        for idx, result in zip(indices, results, strict=True):
+            candidate = input_sequences[idx]
+            # Weighted MinimizeGoal terms compose to the mean activity and its gradient.
+            mean = compose_terms(list(result.terms), goals=[MinimizeGoal()] * len(terms), weights=weights)
+            activity = mean.objective_loss
+            gradient = np.zeros((len(candidate[1].sequence), 4))
+            gradient[config.trim_prefix_bp :] = goal.dloss_dvalue(activity) * np.asarray(mean.gradient)
+            loss = goal.loss(activity)
+            outputs[idx] = GradientConstraintOutput(
                 gradient=(np.zeros((len(candidate[0]), 4)), gradient, np.zeros((len(candidate[2]), 4))),
                 loss=loss,
                 metrics={"enformer_track_activity": activity, "enformer_track_activity_score": loss},
             )
-        )
-    return outputs
+    return [outputs[idx] for idx in range(len(input_sequences))]
 
 
 @constraint(

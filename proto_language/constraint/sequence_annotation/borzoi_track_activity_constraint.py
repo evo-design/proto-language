@@ -167,8 +167,9 @@ def borzoi_track_activity_gradient_backward(
     if not input_sequences:
         return []
     goal = activity_goal(config.direction, config.activity_threshold)
-    outputs: list[GradientConstraintOutput] = []
-    for candidate in input_sequences:
+    candidates: list[BorzoiGradientCandidate] = []
+    groups: dict[int, list[int]] = {}
+    for idx, candidate in enumerate(input_sequences):
         target = candidate[1]
         assert target.logits is not None  # noqa: S101 -- the requires_logits input slot guarantees it
         logits = np.asarray(target.logits, dtype=float)[config.trim_prefix_bp :]
@@ -180,29 +181,34 @@ def borzoi_track_activity_gradient_backward(
             model_name="Borzoi",
         )
         context_start = target_start - BORZOI_OUTPUT_FLANK
-        terms, weights = _activity_terms(config, target_end - target_start)
-        (result,) = run_borzoi_gradient(
+        candidates.append(
+            BorzoiGradientCandidate(
+                sequence=full_sequence[context_start : context_start + BORZOI_CONTEXT],
+                positions=list(range(BORZOI_OUTPUT_FLANK + 1, BORZOI_OUTPUT_FLANK + 1 + len(logits))),
+                logits=NucleotideSequenceLogits(logits.tolist()),
+            )
+        )
+        groups.setdefault(target_end - target_start, []).append(idx)
+    outputs: dict[int, GradientConstraintOutput] = {}
+    for target_length, indices in groups.items():
+        terms, weights = _activity_terms(config, target_length)
+        results = run_borzoi_gradient(
             BorzoiGradientInput(
-                inputs=[
-                    BorzoiGradientCandidate(
-                        sequence=full_sequence[context_start : context_start + BORZOI_CONTEXT],
-                        positions=list(range(BORZOI_OUTPUT_FLANK + 1, BORZOI_OUTPUT_FLANK + 1 + len(logits))),
-                        logits=NucleotideSequenceLogits(logits.tolist()),
-                    )
-                ],
+                inputs=[candidates[idx] for idx in indices],
                 temperature=1.0 if temperature is None else temperature,
             ),
             BorzoiGradientConfig(
                 gradient_terms=terms, species=config.organism, soft=soft, hard=hard, device=config.device
             ),
         ).results
-        mean = compose_terms(list(result.terms), goals=[MinimizeGoal()] * len(terms), weights=weights)
-        activity = mean.objective_loss
-        target_gradient = np.zeros((len(target.sequence), 4))
-        target_gradient[config.trim_prefix_bp :] = goal.dloss_dvalue(activity) * np.asarray(mean.gradient)
-        loss = goal.loss(activity)
-        outputs.append(
-            GradientConstraintOutput(
+        for idx, result in zip(indices, results, strict=True):
+            candidate = input_sequences[idx]
+            mean = compose_terms(list(result.terms), goals=[MinimizeGoal()] * len(terms), weights=weights)
+            activity = mean.objective_loss
+            target_gradient = np.zeros((len(candidate[1].sequence), 4))
+            target_gradient[config.trim_prefix_bp :] = goal.dloss_dvalue(activity) * np.asarray(mean.gradient)
+            loss = goal.loss(activity)
+            outputs[idx] = GradientConstraintOutput(
                 gradient=(
                     np.zeros((len(candidate[0].sequence), 4)),
                     target_gradient,
@@ -211,8 +217,7 @@ def borzoi_track_activity_gradient_backward(
                 loss=loss,
                 metrics={"borzoi_track_activity": activity, "borzoi_track_activity_score": loss},
             )
-        )
-    return outputs
+    return [outputs[idx] for idx in range(len(input_sequences))]
 
 
 @constraint(

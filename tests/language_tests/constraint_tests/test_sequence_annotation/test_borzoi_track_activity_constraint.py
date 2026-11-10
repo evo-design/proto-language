@@ -111,21 +111,27 @@ def test_borzoi_track_activity_backward_matches_forward(monkeypatch, direction):
             results=[SimpleNamespace(predictions=preds[None], output_resolution=32, output_start=BORZOI_OUTPUT_FLANK)]
         )
 
+    calls = []
+
     def fake_run_borzoi_gradient(tool_input, tool_config):
-        (item,) = tool_input.inputs
-        basis = GradientMetadata.from_input(
-            item.logits.root, vocab=list("ACGT"), temperature=1.0, positions=item.positions
-        )
-        terms = [
-            BorzoiTermGradient(
-                term=term,
-                term_value=activities[term.track],
-                gradient=pattern.tolist(),
-                metadata=basis,
+        calls.append(len(tool_input.inputs))
+        results = []
+        for item in tool_input.inputs:
+            basis = GradientMetadata.from_input(
+                item.logits.root, vocab=list("ACGT"), temperature=1.0, positions=item.positions
             )
-            for term in tool_config.gradient_terms
-        ]
-        return SimpleNamespace(results=[SimpleNamespace(terms=terms)])
+            factor = float(np.argmax(item.logits.root[0]) + 1)  # swapped candidates change the result
+            terms = [
+                BorzoiTermGradient(
+                    term=term,
+                    term_value=activities[term.track],
+                    gradient=(factor * pattern).tolist(),
+                    metadata=basis,
+                )
+                for term in tool_config.gradient_terms
+            ]
+            results.append(SimpleNamespace(terms=terms))
+        return SimpleNamespace(results=results)
 
     globals_ = borzoi_track_activity_constraint.__globals__
     monkeypatch.setitem(globals_, "run_borzoi_ensemble", fake_run_borzoi_ensemble)
@@ -134,8 +140,18 @@ def test_borzoi_track_activity_backward_matches_forward(monkeypatch, direction):
     target = Sequence("ACGTA", "dna")
     target.logits = np.eye(4)[[0, 1, 2, 3, 0]]
     candidate = (Sequence("AA", "dna"), target, Sequence("TT", "dna"))
+    other_target = Sequence("TTTTT", "dna")
+    other_target.logits = np.eye(4)[[3, 3, 3, 3, 3]]
+    other = (Sequence("AA", "dna"), other_target, Sequence("TT", "dna"))
     (forward,) = borzoi_track_activity_constraint([candidate], config)
-    (backward,) = borzoi_track_activity_gradient_backward([candidate], config=config)
+    batched = borzoi_track_activity_gradient_backward([candidate, other], config=config)
+    assert calls == [2]
+    singles = [borzoi_track_activity_gradient_backward([c], config=config)[0] for c in (candidate, other)]
+    for got, want in zip(batched, singles, strict=True):
+        assert got.loss == pytest.approx(want.loss)
+        np.testing.assert_allclose(got.gradient[1], want.gradient[1])
+    assert not np.allclose(singles[0].gradient[1], singles[1].gradient[1])
+    backward = batched[0]
 
     assert backward.loss == pytest.approx(forward.score)
     flank_left, target_grad, flank_right = backward.gradient

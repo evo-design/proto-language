@@ -45,22 +45,26 @@ def _pattern(n: int) -> np.ndarray:
 
 
 def _fake_run_enformer_gradient(tool_input, tool_config):
-    (candidate,) = tool_input.inputs
-    terms = [
-        EnformerTermGradient(
-            term=term,
-            term_value=float(_BINS[term.bin_start - 1 : term.bin_end].mean() * _TRACK_SCALE[term.track]),
-            gradient=_pattern(len(candidate.positions)).tolist(),
-            metadata={
-                "vocab": ["A", "C", "G", "T"],
-                "coordinate_space": "logits",
-                "length": len(candidate.positions),
-                "input_fingerprint": "x",
-            },
-        )
-        for term in tool_config.gradient_terms
-    ]
-    return SimpleNamespace(results=[SimpleNamespace(terms=terms)])
+    results = []
+    for candidate in tool_input.inputs:
+        # Scale by the first relaxed base so swapped candidates change the result.
+        factor = float(np.argmax(candidate.logits.root[0]) + 1)
+        terms = [
+            EnformerTermGradient(
+                term=term,
+                term_value=float(_BINS[term.bin_start - 1 : term.bin_end].mean() * _TRACK_SCALE[term.track]),
+                gradient=(factor * _pattern(len(candidate.positions))).tolist(),
+                metadata={
+                    "vocab": ["A", "C", "G", "T"],
+                    "coordinate_space": "logits",
+                    "length": len(candidate.positions),
+                    "input_fingerprint": "x",
+                },
+            )
+            for term in tool_config.gradient_terms
+        ]
+        results.append(SimpleNamespace(terms=terms))
+    return SimpleNamespace(results=results)
 
 
 def test_forward_scores_configured_tracks_and_intervals(monkeypatch):
@@ -72,15 +76,28 @@ def test_forward_scores_configured_tracks_and_intervals(monkeypatch):
 
 
 def test_backward_loss_matches_forward_score(monkeypatch):
+    calls = []
+
+    def counting_gradient(tool_input, tool_config):
+        calls.append(len(tool_input.inputs))
+        return _fake_run_enformer_gradient(tool_input, tool_config)
+
     monkeypatch.setitem(enformer_track_activity_constraint.__globals__, "run_enformer", _fake_run_enformer)
     monkeypatch.setitem(
-        enformer_track_activity_gradient_backward.__globals__, "run_enformer_gradient", _fake_run_enformer_gradient
+        enformer_track_activity_gradient_backward.__globals__, "run_enformer_gradient", counting_gradient
     )
-    candidate = _candidate("ACGT" * 102)
+    candidate, other = _candidate("ACGT" * 102), _candidate("TGCA" * 102)
     config = _config(trim_prefix_bp=8)
     (forward,) = enformer_track_activity_constraint([candidate], config)
-    (backward,) = enformer_track_activity_gradient_backward([candidate], config=config)
+    batched = enformer_track_activity_gradient_backward([candidate, other], config=config)
+    assert calls == [2]
+    singles = [enformer_track_activity_gradient_backward([c], config=config)[0] for c in (candidate, other)]
+    for got, want in zip(batched, singles, strict=True):
+        assert got.loss == pytest.approx(want.loss)
+        np.testing.assert_allclose(got.gradient[1], want.gradient[1])
+    assert not np.allclose(singles[0].gradient[1], singles[1].gradient[1])
 
+    backward = batched[0]
     assert backward.loss == pytest.approx(forward.score)
     flank_left, target, flank_right = backward.gradient
     np.testing.assert_array_equal(flank_left, np.zeros((2, 4)))
