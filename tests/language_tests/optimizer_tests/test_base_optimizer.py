@@ -1255,7 +1255,26 @@ class TestComponentCompatibility:
             "test-requires-proteinmpnn-generator"
             not in get_compatibility("optimizer", "beam-search").compatible_constraints
         )
+
+    def test_gradient_discovery_lists_compiler_backed_constraint_but_validates_its_backend(self):
+        """Discovery is spec-level; construction still rejects a non-differentiable structure_tool."""
+        from proto_language.constraint import ConstraintRegistry
+        from proto_language.utils.docs_api import get_compatibility
+
         assert "structure-plddt" in get_compatibility("optimizer", "gradient").compatible_constraints
+
+        seg = Segment(sequence="ACDEFG", sequence_type="protein")
+        gen = PositionWeightGenerator(PositionWeightGeneratorConfig())
+        gen.assign(seg)
+        con = ConstraintRegistry.create("structure-plddt", segments=[seg], config_dict={"structure_tool": "esmfold2"})
+        with pytest.raises(ValueError, match="differentiable"):
+            GradientOptimizer(
+                target_segment=seg,
+                constructs=[Construct([seg])],
+                generators=[gen],
+                constraints=[con],
+                config=GradientOptimizerConfig(num_steps=1),
+            )
 
     def test_incompatible_generator_rejected(self):
         seg = Segment(sequence="ACDEFG", sequence_type="protein")
