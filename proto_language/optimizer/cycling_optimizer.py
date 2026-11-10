@@ -253,6 +253,8 @@ class CyclingOptimizer(Optimizer):
     2. Pass conditioning output to generator's sample() method (into proposal_sequences)
     3. Accept passing proposals into result_sequences (failed stay unchanged)
     4. Repeat for num_steps
+    5. With a ``pipeline``, refold the final results once more (one extra fold per run) so each
+       ``.structure`` matches its sequence; a custom ``conditioning_fn`` leaves results as generated.
 
     This enables flexible optimization patterns such as:
     - Protein Hunter: Structure prediction -> inverse folding cycles
@@ -429,6 +431,9 @@ class CyclingOptimizer(Optimizer):
                 self.energy_scores = [0] * self.num_proposals
                 self._proposal_outcomes = ["accepted"] * self.num_proposals
                 self._proposal_energy_scores = [0] * self.num_proposals
+
+            if step == self.num_steps and self.pipeline is not None:
+                self.conditioning_fn(list(self.target_segment.result_sequences))
 
             if step % self.tracking_interval == 0 or step == self.num_steps:
                 self._save_progress_snapshot(

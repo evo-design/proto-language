@@ -1019,20 +1019,34 @@ class TestCyclingOptimizerPipelineResolution:
                 config=config,
             )
 
-    def test_protein_hunter_accepts_proteinmpnn(self):
-        """Test that protein-hunter pipeline accepts ProteinMPNN generator."""
+    def test_protein_hunter_accepts_proteinmpnn(self, monkeypatch):
+        """Protein-hunter runs with ProteinMPNN and leaves each result with the fold of its own sequence."""
+        import proto_tools
+
+        num_steps = 2
+        num_calls = [0]
+
+        class _FakeOutput:
+            def __init__(self, complexes):
+                self.structures = [c.chains[0].sequence for c in complexes]
+
+        def _fake_predict_structures(complexes, _toolkit, _tool_config):
+            num_calls[0] += 1
+            return _FakeOutput(complexes)
+
+        monkeypatch.setattr(proto_tools, "predict_structures", _fake_predict_structures)
+
         target_segment = Segment(sequence="A" * 100, sequence_type="protein")
         construct = Construct([target_segment])
         generator = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(temperature=0.1))
         generator.assign(target_segment)
 
         config = CyclingOptimizerConfig(
-            num_steps=2,
+            num_steps=num_steps,
             num_results=2,
             pipeline="protein-hunter",
         )
 
-        # Should not raise
         optimizer = CyclingOptimizer(
             target_segment=target_segment,
             constructs=[construct],
@@ -1041,6 +1055,20 @@ class TestCyclingOptimizerPipelineResolution:
             config=config,
         )
         assert optimizer.pipeline == "protein-hunter"
+
+        def mock_sample(structure_inputs):
+            for i, (proposal, structure) in enumerate(
+                zip(target_segment.proposal_sequences, structure_inputs, strict=True)
+            ):
+                proposal.sequence = f"M{num_calls[0]}{i}".ljust(100, "A")
+                proposal.structure = structure
+
+        generator.sample = mock_sample
+        optimizer.run()
+
+        assert num_calls[0] == num_steps + 1
+        for result in target_segment.result_sequences:
+            assert result.structure == result.sequence
 
     def test_protein_hunter_accepts_ligandmpnn(self):
         """Test that protein-hunter pipeline accepts LigandMPNN generator."""
