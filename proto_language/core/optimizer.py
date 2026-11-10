@@ -558,31 +558,29 @@ class Optimizer(ABC):
         """
         from proto_language.constraint.constraint_registry import ConstraintRegistry
         from proto_language.generator.generator_registry import GeneratorRegistry
-        from proto_language.optimizer.optimizer_registry import OptimizerRegistry
+        from proto_language.optimizer.optimizer_registry import OptimizerRegistry, constraint_incompatibility
 
         opt_key = OptimizerRegistry.find_key(self)
         opt = OptimizerRegistry.get(opt_key) if opt_key else None
         opt_label = opt.label if opt else self.__class__.__name__
         gen_keys = {k for gen in self.generators if (k := GeneratorRegistry.find_key(gen)) is not None}
 
-        # A. Optimizer → Generator key compatibility
+        # A. Optimizer → Constraint compatibility (mode and required generators)
+        if opt:
+            for con in self.constraints:
+                con_key = ConstraintRegistry.find_key(con)
+                if not con_key:
+                    continue
+                if reason := constraint_incompatibility(opt, ConstraintRegistry.get(con_key)):
+                    raise ValueError(f"Constraint '{con.label}' {reason}")
+
+        # B. Optimizer → Generator key compatibility
         if opt and opt.compatible_generators is not None:
             for key in gen_keys:
                 if key not in opt.compatible_generators:
                     raise ValueError(
                         f"Generator '{key}' is not compatible with {opt_label}. "
                         f"Compatible generators: {', '.join(opt.compatible_generators)}"
-                    )
-
-        # B. Optimizer → Constraint mode compatibility
-        if opt and opt.required_constraint_mode is not None:
-            required = opt.required_constraint_mode
-            ok_modes = {"gradient": ("gradient", "dual"), "discrete": ("discrete", "dual")}[required]
-            for con in self.constraints:
-                con_key = ConstraintRegistry.find_key(con)
-                if con_key and ConstraintRegistry.get(con_key).mode not in ok_modes:
-                    raise ValueError(
-                        f"Constraint '{con.label}' does not support {required} evaluation, required by {opt_label}"
                     )
 
         # C. Constraint → Generator key dependency
