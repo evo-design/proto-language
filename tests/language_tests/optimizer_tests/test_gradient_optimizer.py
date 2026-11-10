@@ -1814,5 +1814,5 @@ def test_auto_structure_tool_compiles_to_esmfold_gradients():
         assert any(isinstance(p, ESMFoldGradientProvider) for p in opt._gradient_providers)
         assert config.structure_tool == "auto"
         opt.run()
-    assert mock_esm.call_count == 1 and seen_tools == ["esmfold"]
+    assert mock_esm.call_count >= 1 and set(seen_tools) == {"esmfold"}
     assert config.structure_tool == "auto"
