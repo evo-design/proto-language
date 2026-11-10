@@ -1177,6 +1177,67 @@ class TestCyclingOptimizerPipelineResolution:
         assert replayed_seed == first_seed
 
 
+class TestCyclingFoldConstruct:
+    """Tests for fold_construct multi-chain folding."""
+
+    def _run(self, monkeypatch, segments, tied):
+        import proto_tools
+
+        complexes: list[Any] = []
+        structure_inputs: list[Any] = []
+
+        pdb = make_mock_structure().structure_pdb
+        two_chain = Structure(structure=pdb.replace("END\n", "") + pdb.replace(" A   1", " B   1"))
+
+        class _FakeOutput:
+            def __init__(self, n: int):
+                self.structures = [two_chain] * n
+
+        def _fake_predict_structures(batch, _toolkit, _tool_config):
+            complexes.extend(batch)
+            return _FakeOutput(len(batch))
+
+        monkeypatch.setattr(proto_tools, "predict_structures", _fake_predict_structures)
+
+        generator = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig())
+        generator.assign(tied)
+
+        def _fake_sample(inputs):
+            structure_inputs.extend(inputs)
+            for proposal in tied[0].proposal_sequences:
+                proposal.sequence = "W" * len(proposal.sequence)
+
+        monkeypatch.setattr(generator, "_sample", _fake_sample)
+        optimizer = CyclingOptimizer(
+            target_segment=tied[0],
+            constructs=[Construct(segments)],
+            generators=[generator],
+            constraints=[],
+            config=CyclingOptimizerConfig(num_steps=1, num_results=2, pipeline="protein-hunter", fold_construct=True),
+        )
+        optimizer.run()
+        return complexes, structure_inputs
+
+    def test_fixed_partner_folded_and_only_target_redesigned(self, monkeypatch):
+        binder = Segment(sequence="ACDEF", sequence_type="protein", label="binder")
+        partner = Segment(sequence="GHIKLMN", sequence_type="protein", label="partner")
+        complexes, structure_inputs = self._run(monkeypatch, [partner, binder], (binder,))
+
+        assert [[(c.id, c.sequence) for c in cx.chains] for cx in complexes] == [[("A", "GHIKLMN"), ("B", "ACDEF")]] * 2
+        assert [si.chain_ids_to_redesign for si in structure_inputs] == [["B"], ["B"]]
+        assert [s.sequence for s in binder.result_sequences] == ["WWWWW"] * 2
+        assert [s.sequence for s in partner.result_sequences] == ["GHIKLMN"] * 2
+
+    def test_tied_copies_share_sequence(self, monkeypatch):
+        copy_a = Segment(sequence="ACDEF", sequence_type="protein", label="a")
+        copy_b = Segment(length=5, sequence_type="protein", label="b")
+        complexes, structure_inputs = self._run(monkeypatch, [copy_a, copy_b], (copy_a, copy_b))
+
+        assert [c.sequence for c in complexes[0].chains] == ["ACDEF", "ACDEF"]
+        assert structure_inputs[0].chain_ids_to_redesign == ["A"]
+        assert [s.sequence for s in copy_b.result_sequences] == ["WWWWW"] * 2
+
+
 class TestCyclingProposalTracking:
     """Test proposal_results tracking in Cycling history."""
 

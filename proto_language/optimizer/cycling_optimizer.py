@@ -6,7 +6,7 @@ into the generator's ``sample()``, then either keeps every proposal (no constrai
 proposals passing the filter constraints. Repeating drives feedback loops such as Protein Hunter
 (structure prediction -> inverse folding hallucination), reachable in JSON via the registered
 ``protein-hunter`` pipeline or programmatically via a Python ``conditioning_fn``. Targets a single
-segment.
+segment; with ``fold_construct`` the pipeline folds the target's whole construct as one complex.
 
 Examples:
     >>> from proto_tools import Chain, Complex, predict_structures
@@ -81,16 +81,43 @@ class ProteinHunterPipelineConfig(BaseConfig):
     )
 
 
-def _create_protein_hunter_conditioning_fn(config: "CyclingOptimizerConfig") -> Callable[..., Any]:
+def _create_protein_hunter_conditioning_fn(
+    config: "CyclingOptimizerConfig",
+    target_segment: Segment | None = None,
+    generator: Generator | None = None,
+    construct: Construct | None = None,
+) -> Callable[..., Any]:
     """Create protein hunter conditioning function (structure prediction -> inverse folding).
 
     The Protein Hunter algorithm predicts 3D structures from current sequences,
     then uses those structures to condition inverse folding for the next iteration.
+    With ``construct`` set, each proposal is folded with every construct segment as one chain
+    (tied segments carry the proposal, others their result sequence) and only the target chain
+    is redesigned.
 
     Args:
         config (CyclingOptimizerConfig): Constraint configuration controlling evaluation parameters.
+        target_segment (Segment | None): Segment being optimized; required with ``construct``.
+        generator (Generator | None): Target generator whose segments are tied; required with ``construct``.
+        construct (Construct | None): Construct to fold as a multi-chain complex.
+
+    Raises:
+        ValueError: If a fixed partner segment of ``construct`` has no sequence.
     """
-    from proto_tools import Chain, Complex, predict_structures
+    from proto_tools import Chain, Complex, InverseFoldingStructureInput, predict_structures
+    from proto_tools.entities.complex import chain_label
+
+    segments: tuple[Segment, ...] = ()
+    tied: tuple[Segment, ...] = ()
+    target_chain = ""
+    if construct is not None:
+        assert target_segment is not None and generator is not None  # noqa: S101 -- caller passes all three
+        segments = construct.segments
+        tied = generator.segments
+        target_chain = chain_label(segments.index(target_segment))
+        for seg in segments:
+            if seg not in tied and any(not s.sequence for s in seg.result_sequences):
+                raise ValueError(f"fold_construct requires a sequence for partner segment {seg.label!r}.")
 
     structure_tool = config.protein_hunter.structure_tool if config.protein_hunter else "boltz2"
 
@@ -108,10 +135,29 @@ def _create_protein_hunter_conditioning_fn(config: "CyclingOptimizerConfig") -> 
         rng = state["rng"]
         if rng is not None:
             tool_config["seed"] = rng.randint(0, 2**31 - 1)
-        complexes = [Complex(chains=[Chain(sequence=seq.sequence, entity_type=seq.sequence_type)]) for seq in sequences]
+        if segments:
+            complexes = [
+                Complex(
+                    chains=[
+                        Chain(
+                            id=chain_label(j),
+                            sequence=seq.sequence if seg in tied else seg.result_sequences[i].sequence,
+                            entity_type=seg.sequence_type,
+                        )
+                        for j, seg in enumerate(segments)
+                    ]
+                )
+                for i, seq in enumerate(sequences)
+            ]
+        else:
+            complexes = [
+                Complex(chains=[Chain(sequence=seq.sequence, entity_type=seq.sequence_type)]) for seq in sequences
+            ]
         structures = predict_structures(complexes, structure_tool, tool_config).structures
         for seq, structure in zip(sequences, structures, strict=True):
             seq.structure = structure
+        if segments:
+            return [InverseFoldingStructureInput(structure=s, chains_to_redesign=[target_chain]) for s in structures]
         return structures  # type: ignore[no-any-return]
 
     def _reset_seed_state() -> None:
@@ -135,7 +181,9 @@ CYCLING_PIPELINES: dict[str, dict[str, Any]] = {
 # =============================================================================
 
 
-def _build_pipeline_conditioning_fn(config: "CyclingOptimizerConfig", generator: Generator) -> Callable[..., Any]:
+def _build_pipeline_conditioning_fn(
+    config: "CyclingOptimizerConfig", target_segment: Segment, generator: Generator, constructs: list[Construct]
+) -> Callable[..., Any]:
     """Build a conditioning_fn from a registered pipeline; validate the generator's input_type."""
     assert config.pipeline is not None  # noqa: S101 -- mypy type narrowing; caller checks
     spec = CYCLING_PIPELINES[config.pipeline]
@@ -145,7 +193,10 @@ def _build_pipeline_conditioning_fn(config: "CyclingOptimizerConfig", generator:
             f"Pipeline '{config.pipeline}' requires a generator with input_type={required_input_type!r}, "
             f"got {generator.input_type!r}."
         )
-    return spec["factory"](config)  # type: ignore[no-any-return]
+    if not config.fold_construct:
+        return spec["factory"](config)  # type: ignore[no-any-return]
+    construct = next((c for c in constructs if target_segment in c.segments), None)
+    return spec["factory"](config, target_segment, generator, construct)  # type: ignore[no-any-return]
 
 
 # =============================================================================
@@ -180,6 +231,9 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
 
         protein_hunter (ProteinHunterPipelineConfig | None): Configuration for protein-hunter pipeline.
             Only used when ``pipeline="protein-hunter"``.
+
+        fold_construct (bool): Fold the target's construct as one multi-chain complex and redesign
+            only the target chain. Requires ``pipeline``.
 
         verbose (bool): Whether to print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
@@ -226,10 +280,17 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
         title="Protein Hunter Config",
         description="Configuration for protein-hunter pipeline. Only used when pipeline='protein-hunter'.",
     )
+    fold_construct: bool = ConfigField(
+        default=False,
+        title="Fold Construct",
+        description="Fold the target's construct as one multi-chain complex; redesign only the target chain.",
+    )
 
     @model_validator(mode="after")
     def validate_pipeline_config(self) -> "CyclingOptimizerConfig":
-        """Auto-create pipeline-specific sub-config when omitted."""
+        """Auto-create pipeline-specific sub-config when omitted; require a pipeline for fold_construct."""
+        if self.fold_construct and self.pipeline is None:
+            raise ValueError("fold_construct requires a pipeline.")
         if self.pipeline == "protein-hunter" and self.protein_hunter is None:
             self.protein_hunter = ProteinHunterPipelineConfig()
         return self
@@ -337,7 +398,7 @@ class CyclingOptimizer(Optimizer):
                 f"Available pipelines: {list(CYCLING_PIPELINES.keys())}"
             )
         if conditioning_fn is None:
-            conditioning_fn = _build_pipeline_conditioning_fn(config, generator)
+            conditioning_fn = _build_pipeline_conditioning_fn(config, target_segment, generator, constructs)
 
         # Store for validation before super().__init__
         self.target_segment: Segment = target_segment
@@ -417,15 +478,13 @@ class CyclingOptimizer(Optimizer):
                 for i in range(self.num_proposals):
                     # accept
                     if self._proposal_outcomes[i] == "accepted":
-                        self.target_segment.result_sequences[i] = copy.deepcopy(
-                            self.target_segment.proposal_sequences[i]
-                        )
+                        for seg in self.generator.segments:
+                            seg.result_sequences[i] = copy.deepcopy(seg.proposal_sequences[i])
                     else:  # reject
                         self.energy_scores[i] = prev_energies[i]
             else:
-                self.target_segment.result_sequences = [
-                    copy.deepcopy(seq) for seq in self.target_segment.proposal_sequences
-                ]
+                for seg in self.generator.segments:
+                    seg.result_sequences = [copy.deepcopy(seq) for seq in seg.proposal_sequences]
                 self.energy_scores = [0] * self.num_proposals
                 self._proposal_outcomes = ["accepted"] * self.num_proposals
                 self._proposal_energy_scores = [0] * self.num_proposals
