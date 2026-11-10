@@ -77,7 +77,8 @@ class StagePromotionConfig(BaseConfig):
 
     Attributes:
         max_candidates (int | None): Keep at most this many top candidates (None = no cap).
-        min_hamming (float): Minimum normalized Hamming distance between kept candidates.
+        min_hamming (float): Minimum normalized Hamming distance between kept candidates, over the
+            segments that differ across candidates (fixed flanks are ignored).
 
     Examples:
         Keep the best 32 candidates, skipping near-duplicates:
@@ -90,7 +91,7 @@ class StagePromotionConfig(BaseConfig):
     min_hamming: float = ConfigField(
         default=0.0,
         title="Min Hamming",
-        description="Min normalized Hamming distance between kept candidates.",
+        description="Min normalized Hamming distance between kept candidates, over segments that vary.",
         ge=0,
         le=1,
     )
