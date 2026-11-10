@@ -23,6 +23,7 @@ from collections import defaultdict
 from typing import Any, Literal
 
 import numpy as np
+from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.dna_binding_structure_helper import (
@@ -30,6 +31,7 @@ from proto_language.constraint.protein_structure.dna_binding_structure_helper im
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    require_nucleic_acid_capable_tool,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY
@@ -153,7 +155,10 @@ class DNABaseContactQualityConfig(StructureBasedConstraintConfig):
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix/opendde).",
+        description=(
+            "Predictor for the protein-DNA complex; must model nucleic acids "
+            "(e.g. alphafold3, boltz2, protenix, opendde). Protein-only predictors are rejected."
+        ),
     )
     contact_cutoff: float = ConfigField(
         title="Contact Cutoff (A)",
@@ -188,6 +193,12 @@ class DNABaseContactQualityConfig(StructureBasedConstraintConfig):
         le=1.0,
         description="Weight of the diversity term rewarding base-specific readout over nonspecific ARG/LYS charge.",
     )
+
+    @model_validator(mode="after")
+    def validate_nucleic_acid_capable_tool(self) -> "DNABaseContactQualityConfig":
+        """Reject protein-only predictors, which cannot fold the protein-DNA complex."""
+        require_nucleic_acid_capable_tool(self.structure_tool)
+        return self
 
 
 # ── PDB analysis ─────────────────────────────────────────────────────────

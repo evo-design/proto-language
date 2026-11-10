@@ -46,7 +46,10 @@ from proto_language.constraint.protein_structure.dna_motif_specificity_constrain
     _to_ppm_matrix,
     sliding_logprob_advantage,
 )
-from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
+from proto_language.constraint.protein_structure.structure_constraint_config import (
+    StructureBasedConstraintConfig,
+    require_nucleic_acid_capable_tool,
+)
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils.base import ConfigField
 
@@ -184,7 +187,10 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix/opendde).",
+        description=(
+            "Predictor for the protein-DNA complex; must model nucleic acids "
+            "(e.g. alphafold3, boltz2, protenix, opendde). Protein-only predictors are rejected."
+        ),
     )
 
     @field_validator("target_motif", mode="before")
@@ -237,6 +243,12 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         for motif in self.off_target_motifs:
             if len(motif) != motif_len:
                 raise ValueError("All off_target_motifs must match target_motif length")
+        return self
+
+    @model_validator(mode="after")
+    def validate_nucleic_acid_capable_tool(self) -> "ConsensusSpecificityConfig":
+        """Reject protein-only predictors, which cannot fold the protein-DNA complex."""
+        require_nucleic_acid_capable_tool(self.structure_tool)
         return self
 
 

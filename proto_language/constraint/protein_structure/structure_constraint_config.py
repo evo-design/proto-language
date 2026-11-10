@@ -30,6 +30,27 @@ _METRIC_ALIASES: dict[str, tuple[str, ...]] = {
     "avg_plddt": ("complex_plddt", "plddt"),
 }
 
+# Predictors that fold protein chains only, so they cannot model a protein-nucleic-acid
+# complex. Constraints that score such a complex reject these at config time.
+PROTEIN_ONLY_STRUCTURE_TOOLS: frozenset[str] = frozenset({"esmfold", "alphafold2", "alphafold2_binder"})
+
+
+def require_nucleic_acid_capable_tool(structure_tool: str) -> None:
+    """Raise if ``structure_tool`` folds protein chains only.
+
+    Args:
+        structure_tool (str): Configured predictor name.
+
+    Raises:
+        ValueError: If the predictor cannot model nucleic-acid chains.
+    """
+    if structure_tool in PROTEIN_ONLY_STRUCTURE_TOOLS:
+        raise ValueError(
+            f"structure_tool={structure_tool!r} folds protein chains only and cannot predict the "
+            "protein-DNA complex this constraint scores; use a nucleic-acid-capable predictor "
+            "such as alphafold3, boltz2, protenix or opendde."
+        )
+
 
 def resolve_metric(metrics: Mapping[str, Any], canonical: str) -> Any:
     """Resolve a canonical confidence metric from a predictor's raw metrics.

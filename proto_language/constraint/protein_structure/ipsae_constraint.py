@@ -40,11 +40,12 @@ from proto_tools import (
     run_ipsae_scoring,
 )
 from proto_tools.entities.structures.selection import ChainSelection, SingleChainSelection
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    require_nucleic_acid_capable_tool,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY
@@ -128,7 +129,10 @@ class ProteinDNAIpsaeConfig(StructureBasedConstraintConfig):
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix/opendde).",
+        description=(
+            "Predictor for the protein-DNA complex; must model nucleic acids "
+            "(e.g. alphafold3, boltz2, protenix, opendde). Protein-only predictors are rejected."
+        ),
     )
 
     @field_validator("num_protein_copies")
@@ -138,6 +142,12 @@ class ProteinDNAIpsaeConfig(StructureBasedConstraintConfig):
         if value < 1:
             raise ValueError("num_protein_copies must be >= 1")
         return value
+
+    @model_validator(mode="after")
+    def validate_nucleic_acid_capable_tool(self) -> "ProteinDNAIpsaeConfig":
+        """Reject protein-only predictors, which cannot fold the protein-DNA complex."""
+        require_nucleic_acid_capable_tool(self.structure_tool)
+        return self
 
 
 def _build_chain_layout(

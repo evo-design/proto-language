@@ -33,7 +33,10 @@ from pydantic import field_validator, model_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.dna_binding_structure_helper import resolve_structure_paths
-from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
+from proto_language.constraint.protein_structure.structure_constraint_config import (
+    StructureBasedConstraintConfig,
+    require_nucleic_acid_capable_tool,
+)
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import ConfigField
@@ -108,7 +111,10 @@ class _BaseDNAMotifSpecificityConfig(StructureBasedConstraintConfig):
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix/opendde).",
+        description=(
+            "Predictor for the protein-DNA complex; must model nucleic acids "
+            "(e.g. alphafold3, boltz2, protenix, opendde). Protein-only predictors are rejected."
+        ),
     )
 
     @field_validator("target_motif", mode="before")
@@ -162,6 +168,12 @@ class _BaseDNAMotifSpecificityConfig(StructureBasedConstraintConfig):
                 raise ValueError("dna_indices is required when scoring_mode='cross_entropy'")
             if len(self.dna_indices) != motif_len:
                 raise ValueError("target_motif length must match dna_indices length")
+        return self
+
+    @model_validator(mode="after")
+    def validate_nucleic_acid_capable_tool(self) -> "_BaseDNAMotifSpecificityConfig":
+        """Reject protein-only predictors, which cannot fold the protein-DNA complex."""
+        require_nucleic_acid_capable_tool(self.structure_tool)
         return self
 
 
