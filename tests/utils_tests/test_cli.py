@@ -148,7 +148,7 @@ def test_docs_default_groups_shared_category(capsys: pytest.CaptureFixture[str])
     """When every tool shares a category the header surfaces it once."""
     code, out, _ = _run(capsys, "constraint", "docs", "structure-plddt")
     assert code == 0
-    assert "### Tools (8, all `structure_prediction`)" in out
+    assert "### Tools (9, all `structure_prediction`)" in out
     # Per-tool category brackets are omitted when the shared header already names it.
     assert "[structure_prediction]" not in out
 
@@ -172,7 +172,7 @@ def test_docs_with_tools_full_inlines_all(capsys: pytest.CaptureFixture[str]) ->
     """``--with-tools-full`` inlines a README block per tool key."""
     code, out, _ = _run(capsys, "constraint", "docs", "structure-plddt", "--with-tools-full")
     assert code == 0
-    assert out.count("## Tool:") == 8
+    assert out.count("## Tool:") == 9
 
 
 def test_docs_json_envelope_carries_tool_summaries(capsys: pytest.CaptureFixture[str]) -> None:
@@ -180,7 +180,7 @@ def test_docs_json_envelope_carries_tool_summaries(capsys: pytest.CaptureFixture
     code, out, _ = _run(capsys, "constraint", "docs", "structure-plddt", "--json", "--with-tool=alphafold2-prediction")
     assert code == 0
     payload = json.loads(out)
-    assert len(payload["tool_summaries"]) == 8
+    assert len(payload["tool_summaries"]) == 9
     assert {s["category"] for s in payload["tool_summaries"]} == {"structure_prediction"}
     assert [t["key"] for t in payload["tool_docs"]] == ["alphafold2-prediction"]
 

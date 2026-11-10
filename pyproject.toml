@@ -25,15 +25,13 @@ maintainers = [
     {name = "Aditi Merchant"},
 ]
 
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Typing :: Typed",
 ]
@@ -43,7 +41,7 @@ dependencies = [
     "proto_tools @ git+https://github.com/proto-bio/proto-tools-dev.git@main",
 
     # Core framework
-    "pydantic>=2.0",
+    "pydantic>=2.12",
 
     # Scientific computing
     "numpy>=1.20",
