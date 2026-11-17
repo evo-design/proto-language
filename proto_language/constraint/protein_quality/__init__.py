@@ -9,7 +9,14 @@ from proto_language.constraint.protein_quality.protein_complexity_constraint imp
 )
 from proto_language.constraint.protein_quality.protein_diversity_constraint import protein_diversity_constraint
 from proto_language.constraint.protein_quality.protein_domain_constraint import protein_domain_constraint
+from proto_language.constraint.protein_quality.protein_isoelectric_point_constraint import (
+    protein_isoelectric_point_constraint,
+)
 from proto_language.constraint.protein_quality.protein_length_constraint import protein_length_constraint
+from proto_language.constraint.protein_quality.protein_low_complexity_constraint import (
+    protein_low_complexity_constraint,
+    protein_low_complexity_gradient_backward,
+)
 from proto_language.constraint.protein_quality.protein_max_identity_constraint import (
     protein_max_identity_constraint,
 )
@@ -24,7 +31,10 @@ from proto_language.constraint.protein_quality.protein_repetitiveness_constraint
 )
 
 __all__ = [
+    "protein_isoelectric_point_constraint",
     "protein_length_constraint",
+    "protein_low_complexity_constraint",
+    "protein_low_complexity_gradient_backward",
     "protein_complexity_constraint",
     "protein_repetitiveness_constraint",
     "protein_diversity_constraint",

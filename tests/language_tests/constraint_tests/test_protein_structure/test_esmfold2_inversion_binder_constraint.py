@@ -77,3 +77,33 @@ def test_forward_equals_backward_loss_on_one_hot() -> None:
 def test_invalid_term_selection_raises(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         ESMFold2InversionBinderConfig(target_sequence=_TARGET, **kwargs)
+
+
+def _fake_tool_with_proxy(inputs: Any, config: Any) -> ESMFold2BinderGradientOutput:
+    """The fake tool, with the fold's distogram iPTM proxy in each result's metrics."""
+    output = _fake_tool(inputs, config)
+    for result in output.results:
+        result.metrics = {"distogram_iptm_proxy": 0.3}
+    return output
+
+
+def test_forward_metadata_carries_the_distogram_iptm_proxy() -> None:
+    config = ESMFold2InversionBinderConfig(target_sequence=_TARGET)
+    with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool_with_proxy):
+        (forward,) = esmfold2_inversion_binder_constraint([(_binder(),)], config)
+    assert forward.metadata["distogram_iptm_proxy"] == pytest.approx(0.3)
+
+
+def test_distogram_iptm_constraint_scores_one_minus_the_proxy_without_gradients() -> None:
+    from proto_language import ESMFold2DistogramIptmConfig, esmfold2_distogram_iptm_constraint
+
+    config = ESMFold2DistogramIptmConfig(target_sequence=_TARGET)
+    with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool_with_proxy) as mock_run:
+        outputs = esmfold2_distogram_iptm_constraint(
+            [(Sequence("ACDEF", "protein"),), (Sequence("WY", "protein"),)], config
+        )
+    tool_input, tool_config = mock_run.call_args[0]
+    assert tool_config.compute_gradient is False
+    assert [candidate.target_sequence for candidate in tool_input.inputs] == [_TARGET, _TARGET]
+    assert [out.score for out in outputs] == pytest.approx([0.7, 0.7])
+    assert outputs[0].metadata == {"distogram_iptm_proxy": pytest.approx(0.3)}

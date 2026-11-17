@@ -15,7 +15,7 @@ Examples:
     >>> scores = c.evaluate()  # list[float], one per proposal; lower = better binder
 """
 
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar
 
 import numpy as np
 from proto_tools import (
@@ -23,6 +23,7 @@ from proto_tools import (
     ESMFold2BinderGradientConfig,
     ESMFold2BinderGradientInput,
     ESMFold2Chain,
+    ESMFold2Checkpoint,
     ESMFold2ComplexCandidate,
     ESMFold2InversionGradientConfig,
     ESMFold2InversionGradientInput,
@@ -54,7 +55,9 @@ class _ESMFold2InversionBaseConfig(BaseConfig):
 
     Attributes:
         term_weights (dict[str, float]): Weight per tool term to compose.
-        model_checkpoint (Literal["esmfold2", "esmfold2-fast"]): ESMFold2 variant.
+        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with; prefer an
+            experimental head for contact and interface terms.
+        lm_dropout (float): Inference-time pair-representation dropout; experimental only.
         plm_passes (int): Mask draws for the pseudo-perplexity term.
         temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
         device (str): Device used for ESMFold2 inference.
@@ -67,10 +70,12 @@ class _ESMFold2InversionBaseConfig(BaseConfig):
         title="Term Weights",
         description="Weight per tool term to compose.",
     )
-    model_checkpoint: Literal["esmfold2", "esmfold2-fast"] = ConfigField(
+    model_checkpoint: ESMFold2Checkpoint = ConfigField(
         default="esmfold2",
         title="Model Checkpoint",
-        description="ESMFold2 variant to fold with.",
+        description="ESMFold2 variant to fold with. Prefer an 'experimental' checkpoint for contact and "
+        "interface terms: its distogram reaches 52 angstroms rather than 22, so a contact cutoff still masks "
+        "most of the range.",
     )
     plm_passes: int = ConfigField(
         default=1,
@@ -88,6 +93,14 @@ class _ESMFold2InversionBaseConfig(BaseConfig):
         default="cuda",
         title="Device",
         description="Device used for ESMFold2 inference.",
+    )
+    lm_dropout: float = ConfigField(
+        default=0.0,
+        ge=0.0,
+        lt=1.0,
+        title="Pair Representation Dropout",
+        description="Inference-time dropout over the language-model pair representation. Raising it diversifies "
+        "trajectories across repeated runs; experimental checkpoints only, 0 disables it.",
     )
 
     @model_validator(mode="after")
@@ -110,7 +123,9 @@ class ESMFold2InversionBinderConfig(_ESMFold2InversionBaseConfig):
             the tool's catalog (``inter_contact``, ``epitope``, ``intra_contact``,
             ``globularity``, ``plm_nll``). Defaults to the tool's default terms at weight 1.
         epitope_contact_distance (float): Distance in angstroms defining a hotspot contact.
-        model_checkpoint (Literal["esmfold2", "esmfold2-fast"]): ESMFold2 variant.
+        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with; prefer an
+            experimental head for contact and interface terms.
+        lm_dropout (float): Inference-time pair-representation dropout; experimental only.
         plm_passes (int): Mask draws for the pseudo-perplexity term.
         temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
         device (str): Device used for ESMFold2 inference.
@@ -155,7 +170,9 @@ class ESMFold2InversionConfig(_ESMFold2InversionBaseConfig):
         term_weights (dict[str, float]): Weight per tool term to compose; keys must be in
             the tool's catalog (``intra_contact``, ``globularity``, ``plm_nll``). Defaults to
             the tool's default terms at weight 1.
-        model_checkpoint (Literal["esmfold2", "esmfold2-fast"]): ESMFold2 variant.
+        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with; prefer an
+            experimental head for contact and interface terms.
+        lm_dropout (float): Inference-time pair-representation dropout; experimental only.
         plm_passes (int): Mask draws for the pseudo-perplexity term.
         temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
         device (str): Device used for ESMFold2 inference.
@@ -198,6 +215,7 @@ def _run_and_compose(
             ESMFold2InversionGradientConfig(
                 gradient_terms=names,
                 model_checkpoint=config.model_checkpoint,
+                lm_dropout=config.lm_dropout,
                 plm_passes=config.plm_passes,
                 compute_gradient=compute_gradient,
                 soft=soft,
@@ -211,6 +229,9 @@ def _run_and_compose(
         by_name = {answer.term.id: answer for answer in result.terms}
         terms = [by_name[name] for name in names]
         metrics: dict[str, Any] = {name: answer.term_value for name, answer in zip(names, terms, strict=True)}
+        proxy = (result.metrics or {}).get("distogram_iptm_proxy")
+        if proxy is not None:  # the interface confidence of the same fold, for ranking and logs
+            metrics["distogram_iptm_proxy"] = float(proxy)
         if compute_gradient:
             objective = compose_terms(terms, weights=[config.term_weights[name] for name in names])
             composed.append((objective.objective_loss, metrics, np.asarray(objective.gradient, dtype=np.float64)))
@@ -245,6 +266,7 @@ def _run_binder(
             gradient_terms=list(config.term_weights),
             epitope_contact_distance=config.epitope_contact_distance,
             model_checkpoint=config.model_checkpoint,
+            lm_dropout=config.lm_dropout,
             plm_passes=config.plm_passes,
             compute_gradient=compute_gradient,
             soft=soft,
@@ -409,6 +431,100 @@ def esmfold2_inversion_constraint(
             better) and ``metadata`` carries each raw term value.
     """
     return _forward(input_sequences, config)
+
+
+class ESMFold2DistogramIptmConfig(BaseConfig):
+    """Configuration for the ESMFold2 distogram iPTM proxy constraint.
+
+    Attributes:
+        target_sequence (str): Fixed target chain in canonical one-letter amino acids.
+        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with; prefer an
+            experimental head for contact and interface terms.
+        device (str): Device used for ESMFold2 inference.
+    """
+
+    target_sequence: str = ConfigField(
+        title="Target Sequence",
+        description="Fixed target chain in canonical one-letter amino acids.",
+    )
+    model_checkpoint: ESMFold2Checkpoint = ConfigField(
+        default="esmfold2",
+        title="Model Checkpoint",
+        description="ESMFold2 variant to fold with. Prefer an 'experimental' checkpoint for contact and "
+        "interface terms: its distogram reaches 52 angstroms rather than 22, so a contact cutoff still masks "
+        "most of the range.",
+    )
+    device: str = ConfigField(
+        default="cuda",
+        title="Device",
+        description="Device used for ESMFold2 inference.",
+    )
+
+
+@constraint(
+    key="esmfold2-distogram-iptm",
+    label="ESMFold2 Distogram iPTM Proxy",
+    config=ESMFold2DistogramIptmConfig,
+    description="Interface confidence of a binder-target complex read off the ESMFold2 distogram (1 - proxy).",
+    uses_gpu=True,
+    tools_called=["esmfold2-inversion-binder-gradient"],
+    category="protein_structure",
+    supported_sequence_types=["protein"],
+    input_labels=[InputSlot(label="Binder")],
+)
+def esmfold2_distogram_iptm_constraint(
+    input_sequences: list[tuple[Sequence, ...]],
+    config: ESMFold2DistogramIptmConfig,
+) -> list[ConstraintOutput]:
+    """Score discrete binders by the distogram interface-confidence proxy of their complex.
+
+    The proxy averages, over the ``binder_length`` sharpest binder-target pairs, how confidently
+    the distogram places the pair within 22 A, mapped to ``[0, 1]``. It needs only the
+    distogram, so it is cheaper than a full structure prediction and can rank designs alongside
+    a predicted iPTM.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One binder-segment tuple per proposal.
+        config (ESMFold2DistogramIptmConfig): Validated constraint configuration.
+
+    Returns:
+        list[ConstraintOutput]: One per proposal; ``score`` is ``1 - proxy`` (lower is better)
+            and ``metadata`` carries ``distogram_iptm_proxy``.
+
+    Examples:
+        >>> from proto_language.core import Sequence
+        >>> config = ESMFold2DistogramIptmConfig(target_sequence="MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ")
+        >>> out = esmfold2_distogram_iptm_constraint([(Sequence("MKTAYIAKQRQISFVKSHFSRQLE", "protein"),)], config)
+        >>> 0.0 <= out[0].score <= 1.0  # True
+    """
+    if not input_sequences:
+        return []
+    output = run_esmfold2_inversion_binder_gradient(
+        ESMFold2BinderGradientInput(
+            inputs=[
+                ESMFold2BinderCandidate(
+                    logits=ProteinSequenceLogits(one_hot_protein_matrix(seq.sequence)),
+                    target_sequence=config.target_sequence,
+                    alphabet=PROTEIN_AMINO_ACIDS,
+                )
+                for (seq,) in input_sequences
+            ],
+            temperature=1.0,
+        ),
+        ESMFold2BinderGradientConfig(
+            gradient_terms=["inter_contact"],  # any structure term folds the complex; its value is not used
+            model_checkpoint=config.model_checkpoint,
+            compute_gradient=False,
+            soft=1.0,
+            hard=1.0,
+            device=config.device,
+        ),
+    )
+    results = []
+    for result in output.results:
+        proxy = float((result.metrics or {})["distogram_iptm_proxy"])
+        results.append(ConstraintOutput(score=1.0 - proxy, metadata={"distogram_iptm_proxy": proxy}))
+    return results
 
 
 for _raw_fn in (esmfold2_inversion_binder_constraint, esmfold2_inversion_constraint):

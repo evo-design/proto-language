@@ -38,8 +38,10 @@ from proto_language.constraint.protein_structure.dna_phosphate_contact_constrain
     dna_phosphate_contact_constraint,
 )
 from proto_language.constraint.protein_structure.esmfold2_inversion_binder_constraint import (
+    ESMFold2DistogramIptmConfig,
     ESMFold2InversionBinderConfig,
     ESMFold2InversionConfig,
+    esmfold2_distogram_iptm_constraint,
     esmfold2_inversion_binder_constraint,
     esmfold2_inversion_binder_gradient_backward,
     esmfold2_inversion_constraint,
@@ -134,7 +136,9 @@ __all__ = [
     "DNAMotifContactCountConfig",
     "dna_motif_contact_count_constraint",
     "DNAPhosphateContactConfig",
+    "ESMFold2DistogramIptmConfig",
     "ESMFold2InversionBinderConfig",
+    "esmfold2_distogram_iptm_constraint",
     "esmfold2_inversion_binder_constraint",
     "esmfold2_inversion_binder_gradient_backward",
     "ESMFold2InversionConfig",

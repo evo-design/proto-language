@@ -1,0 +1,52 @@
+"""Tests for the windowed low-complexity constraint."""
+
+import numpy as np
+import pytest
+
+from proto_language import protein_low_complexity_constraint, protein_low_complexity_gradient_backward
+from proto_language.constraint.protein_quality.protein_low_complexity_constraint import (
+    ProteinLowComplexityConfig,
+    _penalty,
+    _window_means,
+)
+from proto_language.core import Sequence
+from proto_language.utils import softmax
+
+NATURAL = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQVKVKALPDAQFEVVHSLAKWKR"
+
+
+def test_repetitive_windows_are_penalized_and_diverse_ones_are_not() -> None:
+    """A local run scores badly even when the sequence as a whole uses many amino acids."""
+    config = ProteinLowComplexityConfig()
+    # Fifteen distinct residues overall, but a twelve-residue serine run inside it.
+    patchy = "ACDEFGHIKLMNPQ" + "S" * 12 + "ACDEFGHIKLMNPQ"
+    scores = protein_low_complexity_constraint(
+        [(Sequence(NATURAL, "protein"),), (Sequence("S" * 40, "protein"),), (Sequence(patchy, "protein"),)], config
+    )
+    natural, poly, patch = (s.score for s in scores)
+    assert natural < 0.01, "a natural sequence should clear the floor"
+    assert poly == pytest.approx(config.min_entropy), "one residue carries no entropy, so the hinge is full"
+    assert patch > natural, "a local run is caught even with diverse flanks"
+    assert scores[1].metadata["min_window_entropy"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_the_gradient_matches_a_finite_difference_while_the_state_is_still_soft() -> None:
+    """Checked at temperature 1, where the softmax has not saturated; see the module note."""
+    rng = np.random.default_rng(0)
+    logits = rng.normal(size=(30, 20)) * 2
+    logits[5:20, 3] += 10  # a low-complexity patch, so the hinge is active
+    config = ProteinLowComplexityConfig()
+    sequence = Sequence("A" * 30, "protein")
+    sequence.logits = logits
+
+    def loss(matrix: np.ndarray) -> float:
+        return _penalty(_window_means(softmax(matrix), config.window), config.min_entropy)[0]
+
+    (out,) = protein_low_complexity_gradient_backward([(sequence,)], config=config, temperature=1.0, soft=1.0)
+    assert out.loss > 0.0, "the patch must make the hinge active, or this proves nothing"
+    base, epsilon = loss(logits), 1e-6
+    for position, symbol in ((7, 3), (12, 5), (1, 0)):
+        perturbed = logits.copy()
+        perturbed[position, symbol] += epsilon
+        finite = (loss(perturbed) - base) / epsilon
+        assert out.gradient[0][position, symbol] == pytest.approx(finite, rel=1e-3, abs=1e-9)
