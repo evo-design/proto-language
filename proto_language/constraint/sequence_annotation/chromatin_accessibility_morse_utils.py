@@ -5,13 +5,39 @@ from __future__ import annotations
 from typing import Literal
 
 import numpy as np
+from proto_tools.utils import ClippedLinearGoal
+from pydantic import model_validator
 
 from proto_language.core import ConstraintOutput, Sequence
+from proto_language.utils.base import BaseConfig, ConfigField
 
 MorseWindow = tuple[int, int]
 PatternNormalization = Literal["global_max", "region_max", "none"]
 ReduceMethod = Literal["mean", "min", "std", "lcb"]
 WindowStatTransform = Literal["log1p", "identity"]
+ActivityDirection = Literal["maximize", "minimize"]
+
+
+class TrackInterval(BaseConfig):
+    """Target-relative interval scored from track-model output."""
+
+    start_bp: int = ConfigField(
+        title="Start (bp)",
+        description="0-based inclusive interval start relative to the target segment.",
+        ge=0,
+    )
+    end_bp: int = ConfigField(
+        title="End (bp)",
+        description="0-based exclusive interval end relative to the target segment.",
+        ge=0,
+    )
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> TrackInterval:
+        """Validate interval coordinates."""
+        if self.end_bp <= self.start_bp:
+            raise ValueError("end_bp must be greater than start_bp.")
+        return self
 
 
 def prepare_context_padded_candidate(
@@ -268,3 +294,75 @@ def score_morse_signal(
         f"{prefix}_raw_amplitude": raw_amplitude,
     }
     return ConstraintOutput(score=score, metadata=metadata, metadata_recipient="Target")
+
+
+def activity_signal_for_intervals(
+    signal: np.ndarray,
+    *,
+    target_start: int,
+    target_end: int,
+    output_start: int,
+    output_resolution: float,
+    intervals: list[TrackInterval] | None,
+    model_name: str,
+) -> np.ndarray:
+    """Return output signal bins for target-relative intervals (full target if ``None``)."""
+    target_length = target_end - target_start
+    slices = []
+    for interval in intervals or [TrackInterval(start_bp=0, end_bp=target_length)]:
+        if interval.end_bp > target_length:
+            raise ValueError(
+                f"{model_name} score interval {interval.start_bp}:{interval.end_bp} exceeds target length "
+                f"{target_length}."
+            )
+        sliced = slice_signal(
+            signal, target_start + interval.start_bp, target_start + interval.end_bp, output_start, output_resolution
+        )
+        if sliced.size:
+            slices.append(sliced)
+    if not slices:
+        raise ValueError(f"{model_name} track activity found no output bins for the configured score intervals.")
+    return np.concatenate(slices)
+
+
+def activity_goal(direction: ActivityDirection, activity_threshold: float) -> ClippedLinearGoal:
+    """Return the goal mapping mean activity to a clipped 0-1 energy (lower is better)."""
+    scale = 1.0 / activity_threshold
+    if direction == "maximize":
+        return ClippedLinearGoal(scale=-scale, offset=1.0, floor=0.0, ceiling=1.0)
+    return ClippedLinearGoal(scale=scale, floor=0.0, ceiling=1.0)
+
+
+def activity_terms(
+    *,
+    tracks: list[int],
+    intervals: list[TrackInterval] | None,
+    target_length: int,
+    output_bins: int,
+    output_resolution: int,
+    model_name: str,
+) -> tuple[list[tuple[int, int, int]], list[float]]:
+    """Return 1-based inclusive ``(track, bin_start, bin_end)`` terms and weights summing to the mean activity.
+
+    Assumes the first output bin starts at the target start, as in ``prepare_context_padded_candidate``.
+    """
+    bin_ids = np.arange(output_bins)
+    spans = [
+        activity_signal_for_intervals(
+            bin_ids,
+            target_start=0,
+            target_end=target_length,
+            output_start=0,
+            output_resolution=float(output_resolution),
+            intervals=[interval],
+            model_name=model_name,
+        )
+        for interval in intervals or [TrackInterval(start_bp=0, end_bp=target_length)]
+    ]
+    total_bins = sum(len(span) for span in spans) * len(tracks)
+    weights: dict[tuple[int, int, int], float] = {}
+    for track in tracks:
+        for span in spans:
+            key = (track, int(span[0]) + 1, int(span[-1]) + 1)
+            weights[key] = weights.get(key, 0.0) + len(span) / total_bins
+    return list(weights), list(weights.values())

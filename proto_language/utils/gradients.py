@@ -143,7 +143,8 @@ def align_norms(
         grads (list[np.ndarray]): Gradients to align.
         mode (Literal["none", "unit", "match_first"]): Alignment strategy.
         zero_norm_eps (float): In ``match_first`` mode, zero out gradients with
-            norm below this threshold instead of scaling them up.
+            norm below this threshold instead of scaling them up. A reference gradient at or
+            below it leaves all gradients unchanged.
 
     Returns:
         list[np.ndarray]: Norm-aligned gradients.
@@ -154,7 +155,7 @@ def align_norms(
         return [g / (np.linalg.norm(g) + 1e-7) for g in grads]
     if mode == "match_first":
         target_norm = float(np.linalg.norm(grads[0]))
-        if target_norm < zero_norm_eps:
+        if target_norm <= zero_norm_eps:
             return grads
         aligned = [grads[0]]
         for g in grads[1:]:
@@ -176,8 +177,12 @@ def normalize_gradient(
         gradient (np.ndarray): Merged gradient array (L, vocab_size).
         mode (Literal["unit", "sqrt_length"]): ``"unit"`` = L2 normalize to magnitude 1.0.
             ``"sqrt_length"`` = Germinal-compatible: ``g * sqrt(eff_L) / ||g||``
-            where ``eff_L`` = positions with non-zero gradient norm.
-        zero_thr (float): Threshold for considering a position's gradient as zero.
+            where ``eff_L`` = positions whose squared gradient norm exceeds ``zero_thr``.
+        zero_thr (float): A gradient with norm at or below this is returned unchanged; also the
+            per-position squared-norm threshold for ``eff_L``.
+
+    Returns:
+        np.ndarray: The normalized gradient.
     """
     gn = np.linalg.norm(gradient)
     if gn <= zero_thr:

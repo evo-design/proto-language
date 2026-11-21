@@ -268,7 +268,7 @@ class TestScoreCalculations:
 class TestToolDispatching:
     """Test that constraints correctly dispatch to different tools."""
 
-    @pytest.mark.parametrize("tool_name", ["esmfold", "alphafold3", "boltz2", "chai1"])
+    @pytest.mark.parametrize("tool_name", ["esmfold", "alphafold3", "boltz2", "chai1", "opendde"])
     def test_plddt_dispatches_to_correct_tool(self, protein_sequence, tool_name):
         """Test that pLDDT constraint dispatches to the specified tool."""
         proposals = [(protein_sequence,)]
@@ -291,6 +291,22 @@ class TestToolDispatching:
             mock_predict.assert_called_once()
             call_args = mock_predict.call_args[0]
             assert call_args[1] == tool_name
+
+    @pytest.mark.parametrize(
+        ("constraint_fn", "expect_pae"),
+        [(structure_pae_constraint, True), (structure_composite_constraint, True), (structure_plddt_constraint, False)],
+    )
+    def test_opendde_requests_pae_matrix_only_when_needed(self, protein_sequence, constraint_fn, expect_pae):
+        """OpenDDE emits avg_pae only with include_pae_matrix, so PAE consumers turn it on."""
+        config = StructureBasedConstraintConfig(structure_tool="opendde")
+        with patch(
+            "proto_language.constraint.protein_structure.structure_confidence_constraint.predict_structures"
+        ) as mock_predict:
+            mock_predict.return_value = make_mock_output(
+                [make_mock_structure(avg_plddt=0.9, ptm=0.8, iptm=0.7, avg_pae=5.0)]
+            )
+            constraint_fn([(protein_sequence,)], config)
+        assert mock_predict.call_args[0][2].include_pae_matrix is expect_pae
 
     @pytest.mark.parametrize(
         "constraint_fn,expected_loss,tool_term,term_value,tool_metrics",
@@ -952,20 +968,49 @@ class TestErrorHandling:
 class TestConfigurationDefaults:
     """Test default configuration values."""
 
-    def test_default_tool_is_esmfold(self):
-        """Test that default structure_tool is 'esmfold'."""
+    def test_default_tool_is_auto(self):
+        """Test that default structure_tool is 'auto'."""
         config = StructureBasedConstraintConfig()
-        assert config.structure_tool == "esmfold"
+        assert config.structure_tool == "auto"
 
-    def test_default_tool_config_is_esmfold(self):
-        """Test that default tool_config returns a default ESMFoldConfig."""
+    def test_default_tool_config_is_esmfold2(self):
+        """Test that the default (auto) tool_config is the ESMFold2 config used for proteins and nucleic acids."""
         config = StructureBasedConstraintConfig()
-        from proto_tools import ESMFoldConfig
+        from proto_tools import ESMFold2Config, ESMFoldConfig
 
-        assert isinstance(config.tool_config, ESMFoldConfig)
+        assert isinstance(config.tool_config, ESMFold2Config)
         assert isinstance(config.esmfold_config, ESMFoldConfig)
         assert config.esmfold_config.device == "cuda"
         assert not config.esmfold_config.verbose
+
+    def test_auto_resolves_from_chain_types(self):
+        """Test that auto picks Boltz2 for ligand complexes and ESMFold2 otherwise; explicit tools win."""
+        from proto_tools import Complex
+
+        from proto_language.constraint.protein_structure.structure_constraint_config import resolve_structure_tool
+
+        protein = Complex(chains=[{"sequence": "MKTAYIAK", "entity_type": "protein"}])
+        dna = Complex(
+            chains=[{"sequence": "MKTAYIAK", "entity_type": "protein"}, {"sequence": "ACGT", "entity_type": "dna"}]
+        )
+        ligand = Complex(
+            chains=[{"sequence": "MKTAYIAK", "entity_type": "protein"}, {"sequence": "CCO", "entity_type": "ligand"}]
+        )
+        assert resolve_structure_tool("auto", [protein]) == "esmfold2"
+        assert resolve_structure_tool("auto", [protein, dna]) == "esmfold2"
+        assert resolve_structure_tool("auto", [protein, ligand]) == "boltz2"
+        assert resolve_structure_tool("esmfold", [ligand]) == "esmfold"
+
+    def test_auto_prediction_uses_resolved_tool_and_records_it(self, protein_sequence):
+        """Test that an auto constraint predicts with the resolved tool and reports it in metadata."""
+        config = StructureBasedConstraintConfig()
+        with patch(
+            "proto_language.constraint.protein_structure.structure_confidence_constraint.predict_structures"
+        ) as mock_predict:
+            mock_predict.return_value = make_mock_output([make_mock_structure(avg_plddt=0.9, ptm=0.8)])
+            result = structure_plddt_constraint([(protein_sequence,)], config)
+        assert mock_predict.call_args.args[1] == "esmfold2"
+        assert result[0].metadata["structure_tool"] == "esmfold2"
 
     def test_tool_name_strict(self, protein_sequence):
         """Test that tool names must be exact (case-sensitive, no whitespace)."""
