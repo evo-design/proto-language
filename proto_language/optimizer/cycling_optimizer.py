@@ -432,6 +432,8 @@ class CyclingOptimizer(Optimizer):
                 self._proposal_outcomes = ["accepted"] * self.num_proposals
                 self._proposal_energy_scores = [0] * self.num_proposals
 
+            # Accepted proposals carry the fold of the previous cycle's sequence; refold once so
+            # each final result's ``.structure`` matches its own sequence.
             if step == self.num_steps and self.pipeline is not None:
                 self.conditioning_fn(list(self.target_segment.result_sequences))
 
