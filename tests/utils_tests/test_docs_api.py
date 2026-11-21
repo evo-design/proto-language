@@ -96,9 +96,10 @@ def test_get_optimizer_doc_shape() -> None:
 
 def test_search_specs_ranks_by_query_and_matches_called_tools() -> None:
     """A natural-language query puts the matching component first; a model name finds its constraints."""
-    assert search_specs("keep gc content in range", kind="constraint")[0][1].key == "gc-content"
-    assert search_specs("genetic algorithm")[0][1].key == "genetic-algorithm"
-    assert "structure-composite" in {spec.key for _, spec in search_specs("protenix", limit=50)}
+    assert search_specs("keep gc content in range", kind="constraint")[0][2].key == "gc-content"
+    _, kind, spec = search_specs("genetic algorithm")[0]
+    assert (kind, spec.key) == ("optimizer", "genetic-algorithm")
+    assert "structure-composite" in {spec.key for _, _, spec in search_specs("protenix", limit=50)}
     assert search_specs("the of") == []
 
 

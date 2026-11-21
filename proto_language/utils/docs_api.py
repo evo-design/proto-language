@@ -6,7 +6,7 @@ Pydantic config class (enforced by ``ConfigField`` and
 ``tests/test_docstring_consistency.py``). This module exposes that material as
 typed Pydantic models so agents, CLIs, and notebooks can consume it uniformly.
 
-Two surfaces:
+Three surfaces:
 
 1. **Component docs** — ``get_constraint_doc`` / ``get_generator_doc`` /
    ``get_optimizer_doc`` return a ``ComponentDoc`` bundling the spec metadata,
@@ -15,6 +15,8 @@ Two surfaces:
    class docstring and ``__init__`` parameter signature for ``Sequence``,
    ``Segment``, ``Construct``, and ``Program`` (none of which are Pydantic
    models, so no JSON schema is emitted).
+3. **Search** — ``search_specs`` ranks components across the registries against a
+   natural-language query.
 """
 
 from __future__ import annotations
@@ -412,7 +414,9 @@ def list_categories(kind: ComponentKind) -> list[str]:
     return sorted(cats)
 
 
-def search_specs(query: str, kind: ComponentKind | None = None, limit: int = 10) -> list[tuple[int, BaseSpec]]:
+def search_specs(
+    query: str, kind: ComponentKind | None = None, limit: int = 10
+) -> list[tuple[int, ComponentKind, BaseSpec]]:
     """Rank components by keyword relevance to ``query``, best first.
 
     Uses the scoring of ``proto-tools search``, so both CLIs answer a natural-language query the
@@ -425,24 +429,29 @@ def search_specs(query: str, kind: ComponentKind | None = None, limit: int = 10)
         limit (int): Maximum results to return.
 
     Returns:
-        list[tuple[int, BaseSpec]]: ``(score out of 100, spec)`` pairs with a nonzero score.
+        list[tuple[int, ComponentKind, BaseSpec]]: ``(score out of 100, kind, spec)`` triples with a
+            nonzero score.
 
     Examples:
-        >>> search_specs("gc content", kind="constraint")[0][1].key  # 'gc-content'
+        >>> search_specs("gc content", kind="constraint")[0][2].key  # 'gc-content'
     """
+    # proto-tools has no public scorer yet; these private helpers keep both CLIs ranking alike.
     from proto_tools.mcp.tools import _STOPWORDS, _SYNONYMS, _stem, _tokens, _tool_score
 
     terms = [_stem(t) for t in re.split(r"[^a-z0-9]+", query.lower()) if t not in _STOPWORDS and len(t) > 1]
     forms = [{t, _stem(_SYNONYMS.get(t, t))} for t in terms]
+    if not forms:
+        return []
     kinds: list[ComponentKind] = [kind] if kind else ["constraint", "generator", "optimizer"]
-    scored = []
-    for spec in (spec for k in kinds for spec in list_specs(k)) if forms else ():
-        summary = " ".join([spec.label, spec.description, *(getattr(spec, "tools_called", None) or [])])
-        category = str(getattr(spec, "category", "") or "")
-        score = _tool_score(forms, _tokens(spec.key), _tokens(category), _tokens(summary))
-        if score:
-            scored.append((score, spec))
-    scored.sort(key=lambda pair: (-pair[0], pair[1].key))
+    scored: list[tuple[int, ComponentKind, BaseSpec]] = []
+    for k in kinds:
+        for spec in list_specs(k):
+            summary = " ".join([spec.label, spec.description, *(getattr(spec, "tools_called", None) or [])])
+            category = str(getattr(spec, "category", "") or "")
+            score = _tool_score(forms, _tokens(spec.key), _tokens(category), _tokens(summary))
+            if score:
+                scored.append((score, k, spec))
+    scored.sort(key=lambda hit: (-hit[0], hit[2].key))
     return scored[:limit]
 
 
