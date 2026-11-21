@@ -133,12 +133,15 @@ class TestMCMCOptimizer:
         with pytest.raises(ValidationError):
             MCMCOptimizerConfig(num_results=2, num_steps=1, replica_temperatures=[1.0, 0.0])
 
+        # One replica temperature per trajectory when num_results is set
+        with pytest.raises(ValidationError):
+            MCMCOptimizerConfig(num_results=3, num_steps=1, replica_temperatures=[1.0, 2.0])
+
     def test_replica_swap_moves_lower_energy_to_colder_replica(self):
         """A swap with a cold, high-energy replica always moves the better state to the cold slot."""
         optimizer, _, _, segment = _setup_mcmc_components(num_results=2)
         optimizer._replica_temperatures = [1.0, 10.0]
         optimizer._prepare_run()
-        optimizer._swap_count = optimizer._accepted_swap_count = 0
         segment.result_sequences[0].sequence = "AAAAAAAAAA"
         segment.result_sequences[1].sequence = "GCGCATATGC"
         optimizer.energy_scores = [5.0, 0.0]

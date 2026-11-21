@@ -93,7 +93,8 @@ class MCMCOptimizerConfig(BaseOptimizerConfig):
             on the scheduled temperature per trajectory (length ``num_results``). ``None``
             disables replica exchange. Only the coldest replica (lowest multiplier, normally
             1.0) samples the target distribution; hotter replicas are exploration chains.
-            Results are ordered coldest-first. Default: ``None``.
+            Results are ordered coldest-first and include the hot chains, so take index 0
+            when only target-distribution samples are wanted. Default: ``None``.
 
         swap_interval (int): Attempt replica swaps every this many steps so chains
             decorrelate between exchanges. Ignored without ``replica_temperatures``. Default: 1.
@@ -168,8 +169,14 @@ class MCMCOptimizerConfig(BaseOptimizerConfig):
             raise ValueError(
                 f"min_temperature ({self.min_temperature}) must be < max_temperature ({self.max_temperature})"
             )
-        if self.replica_temperatures is not None and any(t <= 0 for t in self.replica_temperatures):
-            raise ValueError("replica_temperatures must all be > 0")
+        if self.replica_temperatures is not None:
+            if any(t <= 0 for t in self.replica_temperatures):
+                raise ValueError("replica_temperatures must all be > 0")
+            if self.num_results is not None and len(self.replica_temperatures) != self.num_results:
+                raise ValueError(
+                    f"replica_temperatures length ({len(self.replica_temperatures)}) "
+                    f"must equal num_results ({self.num_results})"
+                )
         return self
 
 
@@ -197,7 +204,8 @@ class MCMCOptimizer(Optimizer):
     With ``replica_temperatures`` (parallel tempering), adjacent-temperature trajectories
     exchange states every ``swap_interval`` steps. Only the coldest replica samples the
     target distribution; the hotter ones are exploration chains. Results are ordered
-    coldest-first and each snapshot records ``replica_temperatures`` in result order.
+    coldest-first (index 0 is the target-distribution sample) and each snapshot records
+    ``replica_temperatures`` in result order.
 
     Attributes:
         num_results: Number of result sequences to optimize in parallel.
@@ -278,6 +286,8 @@ class MCMCOptimizer(Optimizer):
             None if config.replica_temperatures is None else sorted(config.replica_temperatures)
         )
         self._swap_interval = config.swap_interval
+        self._swap_count = 0
+        self._accepted_swap_count = 0
 
     def run(self) -> None:
         """Execute Metropolis-Hastings MCMC sampling for sequence optimization.
@@ -297,6 +307,7 @@ class MCMCOptimizer(Optimizer):
         self._prepare_run()
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         assert self.num_proposals is not None  # noqa: S101 -- mypy type narrowing
+        # Re-checked here: num_results may be inherited from the Program after config validation.
         if self._replica_temperatures is not None and len(self._replica_temperatures) != self.num_results:
             raise ValueError(
                 f"replica_temperatures length ({len(self._replica_temperatures)}) "
@@ -504,8 +515,8 @@ class MCMCOptimizer(Optimizer):
         assert self._replica_temperatures is not None  # noqa: S101 -- mypy type narrowing
         temps = self._replica_temperatures
         base = self._temperature_schedule(step, self.num_steps)
-        ladder = sorted(range(len(temps)), key=lambda i: temps[i])
-        for i, j in itertools.pairwise(ladder):
+        # Temperatures are sorted ascending in __init__, so adjacent indices are adjacent rungs.
+        for i, j in itertools.pairwise(range(len(temps))):
             delta = self.energy_scores[i] - self.energy_scores[j]
             log_ratio = min(delta * (1.0 / (base * temps[i]) - 1.0 / (base * temps[j])), MAX_EXP_ARG)
             self._swap_count += 1
