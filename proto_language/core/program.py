@@ -54,8 +54,9 @@ from typing import Any, Literal
 import pandas as pd
 from proto_tools.utils.tool_pool import ToolPool
 
-from proto_language.core.generator import GeneratorInputType
+from proto_language.core.generator import Generator, GeneratorInputType
 from proto_language.core.optimizer import Optimizer, derive_seeds
+from proto_language.utils.base import BaseConfig, ConfigField
 from proto_language.utils.io import (
     build_results,
     flatten_table,
@@ -64,6 +65,65 @@ from proto_language.utils.io import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class StagePromotionConfig(BaseConfig):
+    """Pruning applied to the candidate pool handed from one stage to the next.
+
+    Candidates are ranked by the finished stage's energy (lower is better); the best
+    ``max_candidates`` are kept, greedily skipping any within ``min_hamming`` of an
+    already-kept candidate. The next optimizer re-expands the promoted pool to its
+    ``num_results`` by cycling copies, so pruning concentrates rather than shrinks it.
+
+    Attributes:
+        max_candidates (int | None): Keep at most this many top candidates (None = no cap).
+        min_hamming (float): Minimum normalized Hamming distance between kept candidates, over the
+            segments that differ across candidates (fixed flanks are ignored).
+
+    Examples:
+        Keep the best 32 candidates, skipping near-duplicates:
+        >>> StagePromotionConfig(max_candidates=32, min_hamming=0.05)
+    """
+
+    max_candidates: int | None = ConfigField(
+        default=None, title="Max Candidates", description="Keep at most this many top candidates (None = no cap).", ge=1
+    )
+    min_hamming: float = ConfigField(
+        default=0.0,
+        title="Min Hamming",
+        description="Min normalized Hamming distance between kept candidates, over segments that vary.",
+        ge=0,
+        le=1,
+    )
+
+
+def _normalized_hamming(a: str, b: str) -> float:
+    """Mismatch fraction over the longer string; length differences count as mismatches."""
+    n = max(len(a), len(b))
+    return (sum(x != y for x, y in zip(a, b, strict=False)) + abs(len(a) - len(b))) / n if n else 0.0
+
+
+def _select_promoted(keys: list[str], energies: list[float], config: StagePromotionConfig) -> list[int]:
+    """Return pool indices to promote, in energy order.
+
+    Args:
+        keys (list[str]): Per-candidate sequence key used for Hamming comparisons.
+        energies (list[float]): Per-candidate stage energies (lower is better).
+        config (StagePromotionConfig): Promotion settings.
+
+    Returns:
+        list[int]: Kept indices, best first.
+    """
+    pool = len(keys)
+    target = pool if config.max_candidates is None else min(config.max_candidates, pool)
+    order = sorted(range(pool), key=lambda i: energies[i] if math.isfinite(energies[i]) else math.inf)
+    kept: list[int] = []
+    for i in order:
+        if len(kept) == target:
+            break
+        if all(_normalized_hamming(keys[i], keys[j]) >= config.min_hamming for j in kept):
+            kept.append(i)
+    return kept
 
 
 class Program:
@@ -145,6 +205,7 @@ class Program:
         verbose: bool = False,
         compute: ToolPool | None = None,
         seed: int | None = None,
+        promotion: StagePromotionConfig | None = None,
     ) -> None:
         """Initialize a Program with a list of optimizers to run sequentially.
 
@@ -163,6 +224,9 @@ class Program:
             seed (int | None): Random seed for fully reproducible optimization. When set,
                 derives unique optimizer config seeds, overriding optimizer-level
                 seeds. Same seed + same input = same output.
+            promotion (StagePromotionConfig | None): Prune each stage's result pool
+                before handing it to the next stage, which re-expands it to its
+                num_results by cycling copies. None (default) hands off the full pool.
 
         Raises:
             ValueError: If optimizers list is empty or if optimizers don't share
@@ -180,6 +244,7 @@ class Program:
 
         self.optimizers = optimizers
         self.num_results = num_results
+        self.promotion = promotion
 
         # Flow num_results to optimizers that don't have it set. Optimizers can optionally override
         for opt in self.optimizers:
@@ -336,6 +401,47 @@ class Program:
         # 7. Validate each generator's input_type contract is satisfiable in stage order.
         self._validate_generator_inputs()
 
+    @staticmethod
+    def _check_logits_handoff(stage_idx: int, optimizer: Optimizer, logits_segments: set[int]) -> None:
+        """Raise if a logits-reading generator has none to read; update ``logits_segments`` for later stages.
+
+        A generator reads logits iff it keeps them (``_preserve_logits_after_sample()``).
+
+        Args:
+            stage_idx (int): Index of the stage being checked.
+            optimizer (Optimizer): The stage's optimizer.
+            logits_segments (set[int]): Ids of segments carrying logits into this stage; updated in place.
+
+        Raises:
+            ValueError: If a generator that reads logits has none on its segment, or another generator on
+                that segment in the same stage clears them.
+        """
+        by_segment: dict[int, list[Generator]] = {}
+        for generator in optimizer.generators:
+            if generator.is_assigned:
+                for segment in generator.segments:
+                    by_segment.setdefault(id(segment), []).append(generator)
+        for generator in optimizer.generators:
+            if not (generator.is_assigned and generator._preserve_logits_after_sample()):
+                continue
+            primary = generator.segments[0]
+            name, label = generator.__class__.__name__, primary.label or "unlabeled"
+            if id(primary) not in logits_segments:
+                raise ValueError(
+                    f"Stage {stage_idx} generator {name} reads logits, but segment {label!r} has none at this "
+                    f"stage. Give it logits (e.g. a GradientOptimizer stage before it, or starting logits), or "
+                    f"use a generator that reads only the sequence."
+                )
+            clearers = [g.__class__.__name__ for g in by_segment[id(primary)] if not g._preserve_logits_after_sample()]
+            if clearers:
+                raise ValueError(
+                    f"Stage {stage_idx} generator {name} reads logits on segment {label!r}, but {clearers} in the "
+                    f"same stage clear them when they mutate it."
+                )
+        for segment_id, generators in by_segment.items():
+            if not all(g._preserve_logits_after_sample() for g in generators):
+                logits_segments.discard(segment_id)
+
     def _validate_generator_inputs(self) -> None:
         """Walk optimizer stages in order; raise if any generator's declared input is unavailable at runtime.
 
@@ -346,11 +452,9 @@ class Program:
               runtime (``CyclingOptimizer`` via pipeline/conditioning_fn; ``BeamSearchOptimizer`` via ``config.prompt``).
             - ``STRUCTURE``: ``generator.config.structure_inputs`` must be non-empty, or the stage must be a
               ``CyclingOptimizer`` (named pipeline or conditioning_fn supplies structures).
-
-        Note:
-            ``LOGITS`` is not checked here — ``PositionWeightGenerator`` raises a clear runtime error
-            (``"Proposal on segment 'X' has no logits."``) if wired outside a ``GradientOptimizer``.
-            Stale-logits/structure invalidation is also enforced at runtime in ``Generator.sample()``.
+            - Logits: a generator that reads ``proposal.logits`` needs them on its segment: from the segment's
+              starting sequences, a stage whose ``_seeded_logits_segments()`` includes it (e.g. ``GradientOptimizer``
+              seeds its target), or earlier stages whose generators all keep logits. No other generator on that segment in the same stage may clear them.
 
         Raises:
             ValueError: If any generator's declared ``input_type`` is not satisfied at its stage.
@@ -365,8 +469,17 @@ class Program:
             for segment in construct.segments
             if segment.populated_sequences
         }
+        # Segments whose proposals carry logits going into each stage.
+        logits_segments: set[int] = {
+            id(segment)
+            for construct in self.constructs
+            for segment in construct.segments
+            if any(seq.logits is not None for seq in [segment.original_sequence, *segment.proposal_sequences])
+        }
 
         for stage_idx, optimizer in enumerate(self.optimizers):
+            logits_segments.update(id(segment) for segment in optimizer._seeded_logits_segments())
+            self._check_logits_handoff(stage_idx, optimizer, logits_segments)
             # Cycling/BeamSearch supply input dynamically; skip the config-source check for those input_types.
             under_cycling = isinstance(optimizer, CyclingOptimizer)
             supplies_prompts = under_cycling or isinstance(optimizer, BeamSearchOptimizer)
@@ -433,8 +546,8 @@ class Program:
     def run(self, *, device: Literal["modal"] | None = None) -> None:
         """Execute the sequence optimization process for all optimizers sequentially.
 
-        Each optimizer builds on the results of the previous one. State automatically
-        persists between optimizers through the shared construct objects.
+        Each optimizer starts from the previous one's results, which it reads from the
+        construct objects all stages share.
 
         Args:
             device (Literal["modal"] | None): Route GPU tool calls to Modal. Missing
@@ -504,6 +617,9 @@ class Program:
                 # Clear stale initial states from subsequent optimizers
                 for opt in self.optimizers[stage_index + 1 :]:
                     opt._initial_state = None
+            elif stage_index > 0:
+                # A re-run restores the already-promoted pool, so promote only on first run.
+                self._promote_candidates(stage_index - 1)
 
             optimizer = self.optimizers[stage_index]
             stage_label = f"Stage {stage_index + 1}/{len(self.optimizers)}"
@@ -593,6 +709,31 @@ class Program:
         yield
         logger.info(f"{label} complete in {time.perf_counter() - start:.1f}s")
 
+    def _promote_candidates(self, prev_stage: int) -> None:
+        """Prune every segment's result pool by the same promoted indices.
+
+        Args:
+            prev_stage (int): Index of the finished stage whose pool is handed off.
+
+        Raises:
+            ValueError: If the pool size does not match the stage's energy count.
+        """
+        if self.promotion is None:
+            return
+        energies = list(self.optimizers[prev_stage].energy_scores)
+        segments = [seg for construct in self.constructs for seg in construct.segments]
+        pools = [seg.result_sequences for seg in segments]
+        if any(len(pool) != len(energies) for pool in pools):
+            raise ValueError(
+                f"Stage {prev_stage} pool sizes {[len(p) for p in pools]} != {len(energies)} energy scores"
+            )
+        varying = [pool for pool in pools if len({str(seq) for seq in pool}) > 1]
+        keys = ["".join(str(pool[i]) for pool in varying) for i in range(len(energies))]
+        kept = _select_promoted(keys, energies, self.promotion)
+        logger.info(f"Promoting {len(kept)}/{len(energies)} candidates from stage {prev_stage + 1}")
+        for seg in segments:
+            seg.result_sequences = [seg.result_sequences[i] for i in kept]
+
     def get_stage_results(self, stage_index: int) -> dict[str, Any]:
         """Get results from a specific optimization stage."""
         if stage_index < 0 or stage_index >= len(self._stage_results):
@@ -621,9 +762,9 @@ class Program:
     def serialize_state(self) -> dict[str, Any]:
         """Serialize program state for persistence between stages.
 
-        Stores sequence identity plus optimizer handoff state. Constraint and
-        generator metadata are excluded since they will be re-evaluated in
-        subsequent stages.
+        Stores each segment's result sequences with the fields the next stage reads
+        (sequence, logits, structure). Constraint and generator metadata are excluded
+        since later stages re-evaluate them.
         """
         segment_states = []
         for construct in self.constructs:
@@ -671,7 +812,7 @@ class Program:
                 f"but state has {len(state['segments'])} segments"
             )
 
-        for segment, segment_state in zip(all_segments, state["segments"], strict=False):
+        for segment, segment_state in zip(all_segments, state["segments"], strict=True):
             segment.result_sequences = [Sequence.from_dict(seq_data) for seq_data in segment_state["result_sequences"]]
 
         # Update current_stage if specified (for resuming multi-stage optimization)

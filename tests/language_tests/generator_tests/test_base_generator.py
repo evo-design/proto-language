@@ -279,6 +279,20 @@ class TestGeneratorBase:
         with pytest.raises(RuntimeError, match="requires a starting sequence"):
             gen._validate_generator()
 
+    def test_structure_generator_seeds_placeholders_without_warning(self, caplog):
+        """Inverse folding seeds ``'X'`` on empty proposals; the placeholder is not an invalid residue."""
+        gen = ConcreteInverseFoldingGenerator()
+        segment = Segment(length=6, sequence_type="protein", label="binder")
+        p_get, p_key = _patch_registry(_mock_spec(supported_types=["protein"]))
+        with p_get, p_key:
+            gen.assign(segment)
+        segment.proposal_sequences = [Sequence(sequence="", sequence_type="protein")]
+
+        gen._validate_generator()
+
+        assert segment.proposal_sequences[0].sequence == "XXXXXX"
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
     def test_sample_clears_stale_logits_for_non_logits_generators(self):
         """Non-LOGITS generators must clear ``proposal.logits`` since the new sequence makes them stale."""
         import numpy as np

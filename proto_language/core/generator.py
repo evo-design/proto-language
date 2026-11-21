@@ -33,6 +33,7 @@ from collections.abc import Iterable
 from enum import Enum
 from typing import Any, ClassVar
 
+from proto_language.core.constraint import Constraint
 from proto_language.core.segment import Segment
 
 logger = logging.getLogger(__name__)
@@ -289,6 +290,10 @@ class Generator(ABC):
         """Return whether proposal structures remain valid after ``_sample()`` mutates proposals."""
         return self.input_type == GeneratorInputType.STRUCTURE
 
+    def _bind_constraints(self, constraints: list[Constraint]) -> None:
+        """Receive the owning optimizer's constraints; no-op unless a generator needs them."""
+        del constraints
+
     def _set_program_seed(self, seed: int | None) -> None:
         """Set or clear the program-derived seed stream."""
         self._rng = None if seed is None else random.Random(seed)  # noqa: S311 -- non-cryptographic
@@ -327,7 +332,6 @@ class Generator(ABC):
             )
 
         if self.input_type == GeneratorInputType.STRUCTURE and not segment.proposals_populated:
-            unknown_sequence = "X" * segment.sequence_length
             logger.info(
                 "%s: seeding %d positions as 'X' (unknown) on segment %r; structure determines residues.",
                 self.__class__.__name__,
@@ -335,7 +339,7 @@ class Generator(ABC):
                 segment.label or "unlabeled",
             )
             for sequence in segment.proposal_sequences:
-                sequence.sequence = unknown_sequence
+                sequence.set_placeholder(segment.sequence_length)
 
         logger.debug(
             "Generator validated: %s, input_type=%s, segments=%d",
