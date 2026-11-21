@@ -33,7 +33,7 @@ from proto_language.core.program import Program
 from proto_language.core.segment import Segment
 from proto_language.core.sequence import Sequence
 from proto_language.generator.generator_registry import GeneratorRegistry, GeneratorSpec
-from proto_language.optimizer.optimizer_registry import OptimizerRegistry, OptimizerSpec
+from proto_language.optimizer.optimizer_registry import OptimizerRegistry, OptimizerSpec, constraint_incompatibility
 from proto_language.utils.base import BaseRegistry, BaseSpec
 from proto_language.utils.field_docs import field_docs_from_docstrings
 
@@ -131,7 +131,7 @@ class OptimizerSpecMetadata(BaseModel):
     )
     compatible_generators: list[str] | None = Field(
         default=None,
-        description="Generator keys this optimizer accepts; None means any unclaimed generator.",
+        description="Generator keys this optimizer accepts; None means any generator.",
     )
     required_constraint_mode: Literal["discrete", "gradient"] | None = Field(
         default=None,
@@ -471,17 +471,13 @@ class CompatibilityReport(BaseModel):
 
 
 def _compatible_for_optimizer(key: str) -> CompatibilityReport:
-    """For an optimizer, list constraints (mode-matching) and generators it accepts."""
+    """For an optimizer, list the constraints and generators it accepts."""
     spec = OptimizerRegistry.get(key)
     constraints: list[str] = []
     for c in list_specs("constraint"):
-        c_constraint: ConstraintSpec = c  # type: ignore[assignment]
-        if (
-            spec.required_constraint_mode is None
-            or (spec.required_constraint_mode == "discrete" and c_constraint.mode in {"discrete", "dual"})
-            or (spec.required_constraint_mode == "gradient" and c_constraint.mode in {"gradient", "dual"})
-        ):
-            constraints.append(c_constraint.key)
+        c_spec: ConstraintSpec = c  # type: ignore[assignment]
+        if constraint_incompatibility(spec, c_spec) is None:
+            constraints.append(c_spec.key)
 
     if spec.compatible_generators is None:
         generators = [g.key for g in list_specs("generator")]
@@ -497,16 +493,12 @@ def _compatible_for_optimizer(key: str) -> CompatibilityReport:
 
 
 def _compatible_for_constraint(key: str) -> CompatibilityReport:
-    """For a constraint, list optimizers whose required_constraint_mode the constraint satisfies."""
+    """For a constraint, list optimizers it can pair with."""
     spec = ConstraintRegistry.get(key)
     optimizers: list[str] = []
     for o in list_specs("optimizer"):
         o_spec: OptimizerSpec = o  # type: ignore[assignment]
-        if (
-            o_spec.required_constraint_mode is None
-            or (o_spec.required_constraint_mode == "discrete" and spec.mode in {"discrete", "dual"})
-            or (o_spec.required_constraint_mode == "gradient" and spec.mode in {"gradient", "dual"})
-        ):
+        if constraint_incompatibility(o_spec, spec) is None:
             optimizers.append(o_spec.key)
     return CompatibilityReport(kind="constraint", key=key, compatible_optimizers=sorted(optimizers))
 

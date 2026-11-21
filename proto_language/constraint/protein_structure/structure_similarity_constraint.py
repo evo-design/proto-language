@@ -26,6 +26,7 @@ from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
     resolve_metric,
+    resolve_structure_tool,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY, sigmoid_score
@@ -159,7 +160,7 @@ class StructureRMSDConfig(StructureSimilarityConfig):
     ``min_target_plddt``) from ``StructureSimilarityConfig`` and tool selection
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
-    ``alphafold2_binder_config``) from ``StructureBasedConstraintConfig``.
+    ``alphafold2_binder_config``, ``opendde_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         inflection_point_angstroms (float):
@@ -211,7 +212,7 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
     ``min_target_plddt``) from ``StructureSimilarityConfig`` and tool selection
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
-    ``alphafold2_binder_config``) from ``StructureBasedConstraintConfig``.
+    ``alphafold2_binder_config``, ``opendde_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         plddt_threshold (float | None):
@@ -268,7 +269,8 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str | None:
             chains = [{"sequence": seq, "entity_type": detect_sequence_type(seq)} for seq in config.target_chains]
             complexes = [Complex(chains=chains)]
 
-        output = predict_structures(complexes, config.structure_tool, config.tool_config)
+        tool = resolve_structure_tool(config.structure_tool, complexes)
+        output = predict_structures(complexes, tool, config.config_for_tool(tool))
 
         metrics = dict(output.structures[0].metrics.items())
         target_plddt = resolve_metric(metrics, "avg_plddt")
@@ -326,7 +328,8 @@ def structure_rmsd_constraint(
         structure_complexes.append(Complex(chains=chains))
 
     try:
-        prediction = predict_structures(structure_complexes, config.structure_tool, config.tool_config)
+        tool = resolve_structure_tool(config.structure_tool, structure_complexes)
+        prediction = predict_structures(structure_complexes, tool, config.config_for_tool(tool))
     except Exception as e:
         raise RuntimeError(
             f"structure-rmsd: {config.structure_tool} prediction failed for {len(structure_complexes)} complexes: {e}"
@@ -427,7 +430,8 @@ def structure_tmscore_constraint(
         structure_complexes.append(Complex(chains=chains))
 
     try:
-        prediction = predict_structures(structure_complexes, config.structure_tool, config.tool_config)
+        tool = resolve_structure_tool(config.structure_tool, structure_complexes)
+        prediction = predict_structures(structure_complexes, tool, config.config_for_tool(tool))
     except Exception as e:
         raise RuntimeError(
             f"structure-tmscore: {config.structure_tool} prediction failed for {len(structure_complexes)} complexes: {e}"
