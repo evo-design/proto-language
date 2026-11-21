@@ -5,6 +5,8 @@ predicted binding. ``metric="probability"`` scores ``1 - affinity_probability_bi
 probability); ``metric="affinity"`` linearly penalizes the predicted ``affinity_pred_value``
 (log10 IC50 in μM) above ``target_affinity``, reaching 1.0 at ``target_affinity + affinity_tolerance``.
 Each complex needs at least one protein and exactly one ligand (SMILES) segment.
+Use this for the affinity head; ``boltz2-binding-strength`` instead scores Boltz-2 structure
+confidence (ipTM, pLDDT, PDE) and also covers protein-protein and protein-nucleic-acid complexes.
 
 Examples:
     Score a designed protein against a fixed ligand by binder probability:
