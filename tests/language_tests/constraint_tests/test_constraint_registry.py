@@ -461,7 +461,7 @@ class TestFactoryMethod:
 
             # Without backward, create() returns Constraint without gradient support.
             plain = ConstraintRegistry.create(
-                key="gc-content", segments=[dna_segment], config_dict={"min_gc": 40.0, "max_gc": 60.0}
+                key="max-homopolymer", segments=[dna_segment], config_dict={"max_length": 4}
             )
             assert not plain.supports_gradient
         finally:
