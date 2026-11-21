@@ -43,6 +43,12 @@ class CMAESOptimizerConfig(BaseOptimizerConfig):
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
         sigma0 (float): Initial global step size in logit units.
+
+    Note:
+        The search dimension is ``n = L * |vocab|`` (about 4000 for a 200-residue protein),
+        so with the default population the covariance and step-size learning rates are small
+        and the search moves slowly. It suits short segments or modest budgets of expensive
+        scorers; raise ``population_size`` for longer segments.
     """
 
     num_steps: int = ConfigField(
@@ -224,10 +230,17 @@ class CMAESOptimizer(Optimizer):
             for i, seq in enumerate(target.proposal_sequences):
                 seq.logits = x[i // lam, i % lam].reshape(shape)
             self.generator.sample()
-            self.score_energy()
+            # Argmax decoding often maps nearby samples to the same sequence; score each once.
+            self._score_distinct_per_trajectory(lam)
             energies = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
 
             for k in range(K):
+                if all(o != "accepted" for o in self._proposal_outcomes[k * lam : (k + 1) * lam]):
+                    # Every sample failed a filter, so there is no ranking to learn from; keep the distribution.
+                    logger.warning(
+                        f"CMAESOptimizer step {step}: trajectory {k} had no passing samples; skipping update"
+                    )
+                    continue
                 order = np.argsort(energies[k], kind="stable")
                 if energies[k, order[0]] < best_energies[k]:
                     best_energies[k] = float(energies[k, order[0]])
@@ -248,7 +261,6 @@ class CMAESOptimizer(Optimizer):
             if step % self.tracking_interval == 0 or step == self.config.num_steps:
                 self._snapshot(step, best, best_energies, mean.reshape(K, *shape), sigma)
                 logger.info(f"CMAESOptimizer step {step}: best energy {min(best_energies):.4f}")
-            self._clear_tool_cache()
 
     @staticmethod
     def _initial_mean(seq: Sequence, n: int) -> np.ndarray:
@@ -268,9 +280,11 @@ class CMAESOptimizer(Optimizer):
         pools = [seg.proposal_sequences for seg in self.segments]
         keys = [(i // lam, *(pool[i].sequence for pool in pools)) for i in range(len(pools[0]))]
         first: dict[tuple[Any, ...], int] = {}
-        for key in keys:
-            first.setdefault(key, len(first))
-        unique = [keys.index(key) for key in first]
+        unique: list[int] = []
+        for i, key in enumerate(keys):
+            if key not in first:
+                first[key] = len(unique)
+                unique.append(i)
         for seg, pool in zip(self.segments, pools, strict=True):
             seg.proposal_sequences = [pool[i] for i in unique]
         self.score_energy()

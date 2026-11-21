@@ -54,8 +54,9 @@ def test_energy_improves() -> None:
 
     opt.score_energy = _record  # type: ignore[method-assign]
     opt.run()
-    # Step 0 decodes the start sequence and scores it once per trajectory.
+    # Each distinct decoded sequence is scored once per trajectory, at step 0 and every generation.
     assert pool_sizes[0] == 2
+    assert all(size <= 2 * 16 for size in pool_sizes[1:])
     assert opt.history[0]["time_step"] == 0
     first = opt.history[0]["results"][0]["energy_score"]
     assert first == pytest.approx(0.5)
@@ -86,3 +87,19 @@ def test_step0_keeps_best_sample_per_trajectory() -> None:
     opt.score_energy = _record  # type: ignore[method-assign]
     opt.run()
     assert [r["energy_score"] for r in opt.history[0]["results"]] == [min(e) for e in step0]
+
+
+def test_duplicate_samples_scored_once() -> None:
+    """With a tiny step size every argmax decode equals the start, so each generation scores one per trajectory."""
+    gen = PositionWeightGenerator(PositionWeightGeneratorConfig(sampling_mode="argmax"))
+    opt, seg = _build(gen, num_results=2, num_steps=3, population_size=8, sigma0=1e-6, seed=0)
+    pool_sizes: list[int] = []
+    score_energy = opt.score_energy
+
+    def _record() -> None:
+        pool_sizes.append(len(seg.proposal_sequences))
+        score_energy()
+
+    opt.score_energy = _record  # type: ignore[method-assign]
+    opt.run()
+    assert pool_sizes == [2, 2, 2, 2]
