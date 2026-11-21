@@ -5,6 +5,9 @@ are averaged: Tm outside ``[tm_min, tm_max]`` (linear, capped at 1.0 at ``tm_tol
 hairpin / homodimer ΔG below ``hairpin_dg_min`` / ``homodimer_dg_min`` (linear, 1.0 at
 ``dg_tolerance`` kcal/mol more stable than the threshold).
 
+Each proposal is scored as a single oligo: forward/reverse heterodimers are not checked. Oligos must
+be plain ACGT; any other base (e.g. ``N``) makes the tool raise for the whole batch.
+
 Examples:
     Keep a 20-nt primer at Tm 58-62 °C without stable hairpins or self-dimers:
     >>> from proto_language.constraint import ConstraintRegistry
@@ -21,7 +24,6 @@ from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.core import ConstraintOutput, Sequence
-from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import BaseConfig, ConfigField
 
 
@@ -77,7 +79,7 @@ class Primer3ThermodynamicsConstraintConfig(BaseConfig):
 
 def _linear_penalty(excess: float, tolerance: float) -> float:
     """Map a threshold violation to ``[0, 1]``, reaching 1.0 at ``tolerance``."""
-    return min(MAX_ENERGY, max(0.0, excess) / tolerance)
+    return min(1.0, max(0.0, excess) / tolerance)
 
 
 @constraint(
@@ -103,6 +105,9 @@ def primer3_thermodynamics_constraint(
         list[ConstraintOutput]: Mean of the Tm, hairpin and homodimer penalties in ``[0, 1]``
             (0 = all within thresholds). ``metadata`` carries ``tm``, ``hairpin_dg``,
             ``homodimer_dg`` and the per-term penalties.
+
+    Raises:
+        ValueError: If an oligo contains a base other than A, C, G or T (raised by the Primer3 tool).
     """
     output = run_primer3_thermodynamics(
         Primer3ThermodynamicsInput(oligos=[seq.sequence for (seq,) in input_sequences]), config.primer3_config
