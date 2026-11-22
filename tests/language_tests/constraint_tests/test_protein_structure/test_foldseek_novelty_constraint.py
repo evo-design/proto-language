@@ -16,7 +16,7 @@ from tests.helpers.mock_structure import MockStructure
 _MODULE = "proto_language.constraint.protein_structure.foldseek_novelty_constraint"
 
 
-def _hit(target_id: str, query_tm: float, evalue: float = 1e-3) -> FoldseekHit:
+def _hit(target_id: str, query_tm: float | None, evalue: float = 1e-3) -> FoldseekHit:
     return FoldseekHit(
         database="local_db",
         target_id=target_id,
@@ -30,7 +30,9 @@ def _hit(target_id: str, query_tm: float, evalue: float = 1e-3) -> FoldseekHit:
         target_end=50,
         evalue=evalue,
         bit_score=40.0,
-        metrics=FoldseekHitMetrics(alignment_tm_score=0.9, query_tm_score=query_tm, target_tm_score=0.6),
+        metrics=None
+        if query_tm is None
+        else FoldseekHitMetrics(alignment_tm_score=0.9, query_tm_score=query_tm, target_tm_score=0.6),
     )
 
 
@@ -63,3 +65,13 @@ def test_foldseek_novelty_requires_attached_structure():
     """A proposal without an attached structure raises instead of being folded here."""
     with pytest.raises(ValueError, match="attached Structure"):
         foldseek_novelty_constraint([(Sequence("MKTAYIAKQRQISFVK", "protein"),)], FoldseekNoveltyConfig())
+
+
+def test_foldseek_novelty_tm_score_rejects_hits_without_tm_scores():
+    """In tm_score mode, hits that carry no TM-scores raise instead of scoring as novel."""
+    config = FoldseekNoveltyConfig(metric="tm_score", foldseek_config={"search_mode": "local", "local_db": "/dbs/pdb"})
+    hits = [_hit("a", None)]
+    search = FoldseekSearchOutput(ticket_id="", hits=hits, num_hits=1, databases_queried=["db"], result_url="")
+    proposal = Sequence("MKTAYIAKQRQISFVK", "protein", structure=MockStructure())
+    with patch(f"{_MODULE}.run_foldseek_search", return_value=search), pytest.raises(ValueError, match="TM-scores"):
+        foldseek_novelty_constraint([(proposal,)], config)

@@ -1,4 +1,4 @@
-"""Structure novelty constraint: penalize Foldseek TM-score to known structures above a ceiling.
+"""Structure novelty constraint: penalize significant Foldseek hits (e-value or TM-score) to known structures.
 
 The ``Structure`` attached to each protein proposal is searched with the proto-tools
 ``foldseek-search`` tool, either on the public Foldseek server (``foldseek_config.search_mode="remote"``,
@@ -11,6 +11,7 @@ A missing structure raises.
 
 - ``metric="tm_score"`` (local only; the server returns no TM-scores): 0.0 while the top
   query-normalized TM-score is at or below ``max_tm_score``, rising linearly to 1.0 at TM 1.0.
+  Hits without TM-scores raise (local Foldseek output always carries them).
 - ``metric="evalue"``: 1.0 if any hit has an e-value at or below ``max_evalue``, else 0.0.
   Filtered here because the public server ignores ``foldseek_config.evalue``. This 0/1 step gives an
   optimizer no gradient toward novelty, so it suits a filter (``threshold``) better than a weighted
@@ -112,7 +113,8 @@ def foldseek_novelty_constraint(
             ``top_tm_score`` (top query TM-score, None unless local), ``top_hit_id`` and ``num_hits``.
 
     Raises:
-        ValueError: If a proposal has no attached structure.
+        ValueError: If a proposal has no attached structure, or ``metric="tm_score"`` and the
+            search returns hits without TM-scores.
     """
     results: list[ConstraintOutput] = []
     for (seq,) in input_sequences:
@@ -124,6 +126,8 @@ def foldseek_novelty_constraint(
         tm_scores = [(hit.metrics["query_tm_score"], hit.target_id) for hit in hits if hit.metrics is not None]
         top_tm, top_tm_id = max(tm_scores, default=(None, None))
         if config.metric == "tm_score":
+            if hits and top_tm is None:
+                raise ValueError("foldseek-novelty metric='tm_score' got Foldseek hits without TM-scores.")
             top_id = top_tm_id
             score = calculate_percentage_range_deviation(100.0 * (top_tm or 0.0), 0.0, 100.0 * config.max_tm_score)
         else:
