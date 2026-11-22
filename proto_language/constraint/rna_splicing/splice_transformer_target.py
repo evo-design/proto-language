@@ -129,6 +129,40 @@ def remap_positions(positions: list[int], start: int) -> list[int]:
     return [pos - start for pos in positions]
 
 
+#: Logit placed on each fixed base so the tool's softmax treats a segment without logits as one-hot.
+_FIXED_BASE_LOGIT = 100.0
+
+
+def _segment_logits(seq: Sequence) -> tuple[np.ndarray, bool]:
+    """Return a segment's ``(L, 4)`` A,C,G,T logits and whether they came from its fixed sequence.
+
+    Args:
+        seq (Sequence): One DNA segment of a proposal.
+
+    Returns:
+        tuple[np.ndarray, bool]: The segment's own logits (``False``) or a saturated one-hot
+            encoding of ``seq.sequence`` when it carries no logits (``True``).
+
+    Raises:
+        ValueError: On non-canonical logits, or a fixed sequence with bases other than A, C, G, T.
+    """
+    if seq.logits is None:
+        index = {base: i for i, base in enumerate("ACGT")}
+        invalid = sorted(set(seq.sequence) - set(index))
+        if invalid:
+            raise ValueError(f"SpliceTransformer cannot one-hot encode fixed segment bases {invalid}.")
+        fixed = np.zeros((len(seq.sequence), 4))
+        fixed[np.arange(len(seq.sequence)), [index[base] for base in seq.sequence]] = _FIXED_BASE_LOGIT
+        return fixed, True
+    logits = np.asarray(seq.logits, dtype=float)
+    if seq.ordered_vocab() != ["A", "C", "G", "T"] or logits.shape != (len(seq.sequence), 4):
+        raise ValueError(
+            "SpliceTransformer requires DNA logits with shape (L, 4) in A,C,G,T order; "
+            f"got shape {logits.shape} with vocabulary {seq.ordered_vocab()}."
+        )
+    return logits, False
+
+
 #: One differentiable quantity: (channel name, 0-indexed windowed position).
 ChannelPosition = tuple[str, int]
 #: Maps each requested quantity's probability to its objective weight (weights sum to 1).
@@ -143,6 +177,7 @@ def splice_transformer_window_backward(
     left_context: str,
     right_context: str,
     plan: WindowPlan,
+    score_key: str,
     direction: Literal["max", "min"],
     temperature: float,
     soft: float,
@@ -155,14 +190,16 @@ def splice_transformer_window_backward(
     rows, and sent (batched per concatenated length) to ``splice-transformer-gradient`` with one single-position term per
     requested quantity. The loss is ``1 - sum(w * p)`` for ``"max"`` and ``sum(w * p)`` for
     ``"min"``, composed with :func:`compose_terms`, so it equals the forward score on one-hot
-    input. Rows outside the window receive zero gradient.
+    input. Rows outside the window, and segments without logits (fixed, sent as a saturated
+    one-hot), receive zero gradient.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One ``(left_flank, intron_core,
-            right_flank)`` tuple per proposal, each carrying ``(L, 4)`` A,C,G,T logits.
+            right_flank)`` tuple per proposal; segments with logits carry ``(L, 4)`` A,C,G,T logits.
         left_context (str): 5' flanking context, exactly ``CONTEXT_LENGTH`` bp.
         right_context (str): 3' flanking context, exactly ``CONTEXT_LENGTH`` bp.
         plan (WindowPlan): Window start, quantities, weigher and extra metrics for a target length.
+        score_key (str): Metrics key under which the loss is reported.
         direction (Literal['max', 'min']): Whether higher probability lowers the loss.
         temperature (float): Softmax temperature applied to the logits.
         soft (float): Soft-sequence mixing coefficient.
@@ -189,17 +226,11 @@ def splice_transformer_window_backward(
         else ClippedLinearGoal(scale=1.0, floor=0.0, ceiling=1.0)
     )
     targets: list[list[np.ndarray]] = []
+    fixed: list[list[bool]] = []
     for segments in input_sequences:
-        blocks = []
-        for seq in segments:
-            logits = np.asarray(seq.logits, dtype=float)
-            if seq.ordered_vocab() != ["A", "C", "G", "T"] or logits.shape != (len(seq.sequence), 4):
-                raise ValueError(
-                    "SpliceTransformer requires DNA logits with shape (L, 4) in A,C,G,T order; "
-                    f"got shape {logits.shape} with vocabulary {seq.ordered_vocab()}."
-                )
-            blocks.append(logits)
-        targets.append(blocks)
+        encoded = [_segment_logits(seq) for seq in segments]
+        targets.append([logits for logits, _ in encoded])
+        fixed.append([is_fixed for _, is_fixed in encoded])
 
     # One tool call per concatenated length: the window and requested terms depend only on it.
     by_length: dict[int, list[int]] = {}
@@ -253,9 +284,13 @@ def splice_transformer_window_backward(
             full_gradient = np.zeros_like(full_targets[proposal_idx])
             full_gradient[window_start:window_end] = window_gradient
             bounds = np.cumsum([0] + [block.shape[0] for block in targets[proposal_idx]])
+            gradient = tuple(
+                np.zeros_like(full_gradient[lo:hi]) if is_fixed else full_gradient[lo:hi]
+                for (lo, hi), is_fixed in zip(itertools.pairwise(bounds), fixed[proposal_idx], strict=True)
+            )
             results[proposal_idx] = GradientConstraintOutput(
-                gradient=tuple(full_gradient[lo:hi] for lo, hi in itertools.pairwise(bounds)),
+                gradient=gradient,
                 loss=objective.objective_loss,
-                metrics={"loss": objective.objective_loss, "target_window_start": window_start, **extra_metrics},
+                metrics={score_key: objective.objective_loss, "target_window_start": window_start, **extra_metrics},
             )
     return [results[idx] for idx in range(len(input_sequences))]

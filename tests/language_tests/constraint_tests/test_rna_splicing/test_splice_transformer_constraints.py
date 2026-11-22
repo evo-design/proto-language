@@ -38,13 +38,15 @@ from proto_language.core import Segment, Sequence
 
 def test_boundary_registered():
     spec = ConstraintRegistry.get("splice-transformer-intron-boundary")
-    assert [slot.label for slot in spec.input_labels] == ["Left Flank", "Intron Core", "Right Flank"]
+    assert [getattr(slot, "label", slot) for slot in spec.input_labels] == ["Left Flank", "Intron Core", "Right Flank"]
+    assert [getattr(slot, "requires_logits", False) for slot in spec.input_labels] == [False, True, False]
     assert spec.key == "splice-transformer-intron-boundary"
 
 
 def test_specificity_registered():
     spec = ConstraintRegistry.get("splice-transformer-specificity")
-    assert [slot.label for slot in spec.input_labels] == ["Left Flank", "Intron Core", "Right Flank"]
+    assert [getattr(slot, "label", slot) for slot in spec.input_labels] == ["Left Flank", "Intron Core", "Right Flank"]
+    assert [getattr(slot, "requires_logits", False) for slot in spec.input_labels] == [False, True, False]
     assert spec.key == "splice-transformer-specificity"
 
 
@@ -489,3 +491,31 @@ def test_backward_batches_equal_length_proposals():
         results = splice_transformer_specificity_gradient_backward(proposals, config=config)
     assert [len(call.args[0].inputs) for call in mock_run.call_args_list] == [2, 1]
     assert [len(r.gradient) for r in results] == [3, 3, 3]
+
+
+def test_backward_treats_flanks_without_logits_as_fixed():
+    """Only the intron core needs logits; fixed flanks go in as one-hot and get zero gradient."""
+    config = SpliceTransformerSpecificityConfig(
+        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+        splice_pos=[250, 400],
+        tissue="BRAIN",
+    )
+    designed = _one_hot_segments((300, 700, 200))
+    fixed_flanks = (
+        Sequence(designed[0].sequence, sequence_type="dna"),
+        designed[1],
+        Sequence(designed[2].sequence, sequence_type="dna"),
+    )
+    with patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool) as mock_run:
+        designed_result, fixed_result = splice_transformer_specificity_gradient_backward(
+            [designed, fixed_flanks], config=config
+        )
+    window_start = fixed_result.metrics["target_window_start"]
+    sent = np.asarray(mock_run.call_args[0][0].inputs[1].logits.root)
+    assert np.array_equal(sent[: 300 - window_start].argmax(axis=1), designed[0].logits[window_start:].argmax(axis=1))
+    assert fixed_result.loss == pytest.approx(designed_result.loss)
+    assert fixed_result.metrics["splice_transformer_specificity_score"] == fixed_result.loss
+    assert not fixed_result.gradient[0].any() and not fixed_result.gradient[2].any()
+    np.testing.assert_allclose(fixed_result.gradient[1], designed_result.gradient[1])
+    assert designed_result.gradient[0].any()

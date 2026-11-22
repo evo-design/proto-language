@@ -156,7 +156,8 @@ def splice_transformer_specificity_gradient_backward(
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One ``(left_flank, intron_core,
-            right_flank)`` tuple per proposal, each with ``(L, 4)`` logits.
+            right_flank)`` tuple per proposal. The intron core carries ``(L, 4)`` logits; a flank
+            without logits is treated as fixed and gets a zero gradient.
         config (SpliceTransformerSpecificityConfig): Validated constraint configuration.
         temperature (float | None): Optimizer-scheduled temperature; defaults to ``config.temperature``.
         soft (float): Optimizer-scheduled soft-sequence mixing coefficient.
@@ -186,6 +187,7 @@ def splice_transformer_specificity_gradient_backward(
         left_context=config.left_context,
         right_context=config.right_context,
         plan=plan,
+        score_key="splice_transformer_specificity_score",
         direction=config.direction,
         temperature=config.temperature if temperature is None else temperature,
         soft=soft,
@@ -204,9 +206,9 @@ def splice_transformer_specificity_gradient_backward(
     category="rna_splicing",
     supported_sequence_types=["dna"],
     input_labels=[
-        InputSlot(label="Left Flank", requires_logits=True),
+        "Left Flank",
         InputSlot(label="Intron Core", requires_logits=True),
-        InputSlot(label="Right Flank", requires_logits=True),
+        "Right Flank",
     ],
     backward=splice_transformer_specificity_gradient_backward,
 )
