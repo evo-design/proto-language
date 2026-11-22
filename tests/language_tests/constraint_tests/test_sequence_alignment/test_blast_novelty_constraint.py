@@ -77,6 +77,12 @@ def test_blast_novelty_submits_batch_once_and_routes_hits():
     config = BlastNoveltyConfig(blast_config={"program": "blastp", "database": "swissprot"})
     outs, submitted = _run([Sequence(q, "protein") for q in queries], config, hits)
     assert submitted == [f">proposal_0\n{queries[0]}\n>proposal_1\n{queries[1]}\n"]
+    # The same batch reuses the same query path, so the path-keyed tool cache can hit.
+    paths = []
+    with patch(_PATCH, side_effect=lambda inputs, _cfg: paths.append(inputs.query) or BlastSearchOutput(hits=hits)):
+        for _ in range(2):
+            blast_novelty_constraint([(Sequence(q, "protein"),) for q in queries], config)
+    assert paths[0] == paths[1]
     assert [out.metadata["top_hit_id"] for out in outs] == ["first", "second"]
     assert [out.score for out in outs] == pytest.approx([0.0, 25.0 / 30.0])
 

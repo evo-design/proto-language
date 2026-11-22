@@ -122,11 +122,17 @@ def blast_novelty_constraint(
     fasta = "".join(
         f">{query_id}\n{seq.sequence}\n" for query_id, (seq,) in zip(query_ids, input_sequences, strict=True)
     )
-    with tempfile.TemporaryDirectory(prefix="blast_novelty_") as tmp_dir:
-        # The tool cache keys on the query path, so name the file by its content.
-        query_path = Path(tmp_dir) / f"{hashlib.sha256(fasta.encode()).hexdigest()[:16]}.fasta"
+    # The tool cache keys on the query path: a content-addressed file in a fixed directory lets an
+    # identical batch hit it, and a path is only ever reused for the same content.
+    query_path = (
+        Path(tempfile.gettempdir())
+        / "proto_language_blast_novelty"
+        / f"{hashlib.sha256(fasta.encode()).hexdigest()}.fasta"
+    )
+    query_path.parent.mkdir(parents=True, exist_ok=True)
+    if not query_path.exists():
         query_path.write_text(fasta)
-        output = run_blast_search(BlastSearchInput(query=query_path), config.blast_config)
+    output = run_blast_search(BlastSearchInput(query=query_path), config.blast_config)
 
     hits_by_query: dict[str, list[BlastHit]] = {query_id: [] for query_id in query_ids}
     for hit in output.hits:
