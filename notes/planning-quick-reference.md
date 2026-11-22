@@ -39,6 +39,7 @@ final_biological_design_plan.md       → final review → implement
 | De novo + property predictor + conditioned generator           | Cycling                                                               |
 | De novo + differentiable generator + differentiable constraint | Gradient                                                              |
 | De novo + capable scoring, no cycling/gradient path            | Black-box MCMC / simulated annealing                                  |
+| Refinement where one MCMC chain gets trapped in local minima   | MCMC parallel tempering (`replica_temperatures`, constant schedule)   |
 | Single segment, no gradient path, position-weight logits       | Separable CMA-ES over logits (`cma-es`)                               |
 | Pareto trade-off panel (GA `nsga2-constrained` ranks filters)  | Rejection sampling / GA with `survivor_selection="nsga2"`             |
 | Expensive scorer, cheap proposals                              | Surrogate-assisted search (`surrogate`)                               |
