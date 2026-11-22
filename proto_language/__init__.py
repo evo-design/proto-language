@@ -211,6 +211,8 @@ from proto_language.optimizer import (
     BeamSearchOptimizer,
     BeamSearchOptimizerConfig,
     BeamState,
+    CMAESOptimizer,
+    CMAESOptimizerConfig,
     CyclingOptimizer,
     CyclingOptimizerConfig,
     GeneticAlgorithmOptimizer,
@@ -454,6 +456,8 @@ __all__ = [
     "CyclingOptimizerConfig",
     "GradientOptimizer",
     "GradientOptimizerConfig",
+    "CMAESOptimizer",
+    "CMAESOptimizerConfig",
     # Logging
     "setup_logging",
     "get_logger",
