@@ -575,7 +575,8 @@ class Program:
             device (Literal["modal"] | None): Route GPU tool calls to Modal. Missing
                 apps deploy when first called; CPU tools continue to run locally.
             checkpoint_dir (Path | str | None): Directory for ``stage_{i}.json`` files,
-                written atomically after each completed stage. None writes nothing.
+                written atomically after each completed stage. A fresh (non-resume) run
+                first deletes any ``stage_*.json`` already there. None writes nothing.
             resume (bool): Continue after the last checkpointed stage in
                 ``checkpoint_dir`` (starts fresh if none exists).
             deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
@@ -608,6 +609,10 @@ class Program:
         if resume:
             assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
             self._load_checkpoint(ckpt_dir)
+        elif ckpt_dir is not None:
+            # A fresh run owns the directory: drop earlier runs' stages so a later resume cannot pick them up.
+            for stale in ckpt_dir.glob("stage_*.json"):
+                stale.unlink()
 
         seed_str = f", seed={self.seed}" if self.seed is not None else ""
         logger.info(f"Running program: {len(self.optimizers)} stage(s), num_results={self.num_results}{seed_str}")
@@ -668,7 +673,10 @@ class Program:
         self._stage_results = payload["stage_results"]
         for opt, history in zip(self.optimizers, payload["histories"], strict=False):
             opt.history = history
-        self.optimizers[stage].energy_scores = payload["energy_scores"]
+        # JSON stores non-finite energies as null; restore them as inf (rejected proposals).
+        self.optimizers[stage].energy_scores = [
+            float("inf") if score is None else score for score in payload["energy_scores"]
+        ]
         logger.info(f"Resumed from {path}: continuing at stage {stage + 2}/{len(self.optimizers)}")
 
     def run_stage(

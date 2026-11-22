@@ -857,12 +857,11 @@ class Optimizer(ABC):
         Returns:
             bool: Whether the current stage should stop early.
         """
-        config = self.config
-        patience = config.plateau_patience if isinstance(config, PlateauStopConfig) else None
-        if patience is not None and self.energy_scores:
-            min_delta = config.plateau_min_delta if isinstance(config, PlateauStopConfig) else 0.0
+        plateau = self.config if isinstance(self.config, PlateauStopConfig) else None
+        patience = None if plateau is None else plateau.plateau_patience
+        if plateau is not None and patience is not None and self.energy_scores:
             best = min(self.energy_scores)
-            if best < self._plateau_best - min_delta:
+            if best < self._plateau_best - plateau.plateau_min_delta:
                 self._plateau_best, self._plateau_wait = best, 0
             else:
                 self._plateau_wait += 1

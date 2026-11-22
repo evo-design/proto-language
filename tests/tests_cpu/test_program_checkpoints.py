@@ -8,12 +8,14 @@ import pytest
 from proto_tools.transforms.masking import MaskingStrategy
 
 from proto_language.constraint import gc_content_constraint
-from proto_language.core import Constraint, Construct, Optimizer, Program, Segment
+from proto_language.core import Constraint, Construct, Optimizer, Program, Segment, StagePromotionConfig
 from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
 from proto_language.optimizer import MCMCOptimizer, MCMCOptimizerConfig
 
 
-def _make_program(num_stages: int = 2, num_steps: int = 5, seed: int = 7) -> Program:
+def _make_program(
+    num_stages: int = 2, num_steps: int = 5, seed: int = 7, promotion: StagePromotionConfig | None = None
+) -> Program:
     segment = Segment(sequence="A" * 30, sequence_type="dna", label="seg")
     construct = Construct([segment])
     optimizers: list[Optimizer] = []
@@ -25,7 +27,7 @@ def _make_program(num_stages: int = 2, num_steps: int = 5, seed: int = 7) -> Pro
         gc = Constraint(inputs=[segment], function=gc_content_constraint, function_config={"min_gc": 60, "max_gc": 80})
         config = MCMCOptimizerConfig(num_results=2, proposals_per_result=4, num_steps=num_steps)
         optimizers.append(MCMCOptimizer(constructs=[construct], generators=[gen], constraints=[gc], config=config))
-    return Program(optimizers=optimizers, num_results=2, seed=seed)
+    return Program(optimizers=optimizers, num_results=2, seed=seed, promotion=promotion)
 
 
 def _final(program: Program) -> tuple[list[str], list[float]]:
@@ -48,6 +50,29 @@ def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> 
     assert resumed.get_stage_results(0)["results"][0]["energy_score"] is not None
     assert len(resumed.extract_results(resumed.energy_scores)["results"]) == 2
     assert (tmp_path / "stage_1.json").exists()
+
+
+def test_resume_restores_infinite_energies_for_promotion(tmp_path: Path) -> None:
+    """A rejected (inf) energy is saved as null and must come back as inf so promotion can rank it."""
+    promotion = StagePromotionConfig(max_candidates=1)
+    _make_program(promotion=promotion).run(checkpoint_dir=tmp_path)
+    (tmp_path / "stage_1.json").unlink()
+    stage0 = tmp_path / "stage_0.json"
+    payload = json.loads(stage0.read_text())
+    payload["energy_scores"][0] = None
+    stage0.write_text(json.dumps(payload))
+
+    resumed = _make_program(promotion=promotion)
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+
+    assert resumed.optimizers[0].energy_scores[0] == float("inf")
+    assert resumed.current_stage == 2
+
+
+def test_fresh_run_clears_earlier_checkpoints(tmp_path: Path) -> None:
+    (tmp_path / "stage_5.json").write_text("{}")
+    _make_program(num_stages=1).run(checkpoint_dir=tmp_path)
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
 
 
 def test_resume_fingerprint_mismatch_raises(tmp_path: Path) -> None:
