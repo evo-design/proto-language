@@ -1298,13 +1298,17 @@ class TestCyclingFoldConstruct:
         pdb = make_mock_structure().structure_pdb
         two_chain = Structure(structure=pdb.replace("END\n", "") + pdb.replace(" A   1", " B   1"))
 
+        self.folds: list[Structure] = []  # Every returned fold, a distinct object, in call order
+
         class _FakeOutput:
             def __init__(self, n: int):
-                self.structures = [two_chain] * n
+                self.structures = [two_chain.model_copy() for _ in range(n)]
 
         def _fake_predict_structures(batch, _toolkit, _tool_config):
             complexes.extend(batch)
-            return _FakeOutput(len(batch))
+            output = _FakeOutput(len(batch))
+            self.folds.extend(output.structures)
+            return output
 
         monkeypatch.setattr(proto_tools, "predict_structures", _fake_predict_structures)
 
@@ -1333,13 +1337,14 @@ class TestCyclingFoldConstruct:
         return complexes, structure_inputs
 
     def test_fixed_partner_folded_and_only_target_redesigned(self, monkeypatch):
+        """The cycle and the final refold fold the partner+binder complex; results carry the refold."""
         binder = Segment(sequence="ACDEF", sequence_type="protein", label="binder")
         partner = Segment(sequence="GHIKLMN", sequence_type="protein", label="partner")
         complexes, structure_inputs = self._run(monkeypatch, [partner, binder], (binder,))
 
-        assert [[(c.id, c.sequence) for c in cx.chains] for cx in complexes] == [
-            [("A", "GHIKLMN"), ("B", "ACDEF")]
-        ] * 2 + [[("A", "GHIKLMN"), ("B", "WWWWW")]] * 2  # One cycle plus the final refold
+        chains = [[(c.id, c.sequence) for c in cx.chains] for cx in complexes]
+        assert chains == [[("A", "GHIKLMN"), ("B", "ACDEF")]] * 2 + [[("A", "GHIKLMN"), ("B", "WWWWW")]] * 2
+        assert all(r.structure is fold for r, fold in zip(binder.result_sequences, self.folds[2:], strict=True))
         assert [si.chain_ids_to_redesign for si in structure_inputs] == [["B"], ["B"]]
         assert [s.sequence for s in binder.result_sequences] == ["WWWWW"] * 2
         assert [s.sequence for s in partner.result_sequences] == ["GHIKLMN"] * 2
