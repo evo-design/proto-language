@@ -1269,6 +1269,26 @@ class TestCyclingFoldConstruct:
         with pytest.raises(ValueError, match="output_chain_id"):
             self._run(monkeypatch, [copy_a, copy_b], (copy_a, copy_b), generator)
 
+    def test_target_in_several_constructs_is_rejected(self):
+        """Which construct to fold would be ambiguous, so fold_construct requires exactly one."""
+        binder = Segment(sequence="ACDEF", sequence_type="protein", label="binder")
+        partners = [Segment(sequence="GHIKL", sequence_type="protein", label=f"p{i}") for i in range(2)]
+        generator = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig())
+        generator.assign(binder)
+        with pytest.raises(ValueError, match="exactly one construct"):
+            CyclingOptimizer(
+                target_segment=binder,
+                constructs=[Construct([partner, binder]) for partner in partners],
+                generators=[generator],
+                constraints=[],
+                config=CyclingOptimizerConfig(
+                    num_steps=1,
+                    num_results=1,
+                    pipeline="protein-hunter",
+                    protein_hunter=ProteinHunterPipelineConfig(fold_construct=True),
+                ),
+            )
+
     def test_output_chain_must_be_the_target_chain(self, monkeypatch):
         """A mismatched output_chain_id raises when the optimizer is built, before any fold."""
         binder = Segment(sequence="ACDEF", sequence_type="protein", label="binder")

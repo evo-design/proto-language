@@ -79,7 +79,10 @@ class ProteinHunterPipelineConfig(BaseConfig):
             + linker + tag) would fold as several; use it for constructs whose segments are separate
             molecules. A generator's ``output_chain_id``, if set, must name the target's chain label
             (``"A"`` for the first construct segment, ``"B"`` next, ...); ``proteinmpnn-homooligomer``
-            requires it, naming any tied chain.
+            requires it, naming any tied chain. The target must belong to exactly one construct.
+            Each proposal's attached ``structure``, and so each result's, is then the whole complex,
+            so constraints that read attached structures score the complex unless they select
+            chains (e.g. ``binder_chain``/``target_chains``).
     """
 
     structure_tool: CyclingStructureTool = ConfigField(
@@ -113,14 +116,14 @@ def _create_protein_hunter_conditioning_fn(
         config (CyclingOptimizerConfig): Constraint configuration controlling evaluation parameters.
         target_segment (Segment | None): Segment being optimized; required with ``fold_construct``.
         generator (Generator | None): Target generator whose segments are tied; required with ``fold_construct``.
-        construct (Construct | None): Construct containing the target; required with ``fold_construct``.
+        construct (Construct | None): The one construct containing the target; required with ``fold_construct``.
 
     Returns:
         Callable[..., Any]: Conditioning function; it raises ``ValueError`` when called if a
             fixed partner segment of ``construct`` has no sequence.
 
     Raises:
-        ValueError: If ``fold_construct`` is set without a target, generator and construct, or the
+        ValueError: If ``fold_construct`` is set without a target, generator and single construct, or the
             generator's ``output_chain_id`` is not a chain being redesigned (it is required with
             ``proteinmpnn-homooligomer``).
     """
@@ -132,7 +135,9 @@ def _create_protein_hunter_conditioning_fn(
     redesign: list[str] = []
     if config.protein_hunter is not None and config.protein_hunter.fold_construct:
         if target_segment is None or generator is None or construct is None:
-            raise ValueError("fold_construct needs the target segment, its generator and the construct holding it.")
+            raise ValueError(
+                "fold_construct needs the target segment, its generator and exactly one construct holding it."
+            )
         segments = construct.segments
         tied = generator.segments
         if isinstance(generator, ProteinMPNNHomooligomerGenerator):
@@ -232,7 +237,9 @@ def _build_pipeline_conditioning_fn(
             f"Pipeline '{config.pipeline}' requires a generator with input_type={required_input_type!r}, "
             f"got {generator.input_type!r}."
         )
-    construct = next((c for c in constructs if target_segment in c.segments), None)
+    # Ambiguous when the target sits in several constructs; a pipeline that needs one then raises.
+    holding = [c for c in constructs if target_segment in c.segments]
+    construct = holding[0] if len(holding) == 1 else None
     return spec["factory"](config, target_segment, generator, construct)  # type: ignore[no-any-return]
 
 
