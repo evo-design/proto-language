@@ -141,8 +141,7 @@ class Sequence:
         Args:
             sequence (str): The sequence string to validate.
 
-        Raises:
-            ValueError: If sequence contains invalid characters for this sequence type.
+        Invalid genetic characters are logged as a warning, not raised.
         """
         if self.sequence_type == "ligand":
             validate_smiles(sequence)
@@ -209,16 +208,21 @@ class Sequence:
 
     @sequence.setter
     def sequence(self, new_sequence: str) -> None:
-        """Set a new sequence string with validation.
+        """Set a new sequence string with validation (invalid characters are warned about).
 
         Args:
             new_sequence (str): The new sequence string to set.
-
-        Raises:
-            ValueError: If the new sequence contains invalid characters.
         """
         self._validate_sequence(new_sequence)
         self._sequence = new_sequence
+
+    def set_placeholder(self, length: int) -> None:
+        """Fill with ``length`` unknown residues (``'X'``) for a generator to replace, skipping validation.
+
+        Args:
+            length (int): Number of placeholder positions.
+        """
+        self._sequence = "X" * length
 
     @property
     def logits(self) -> np.ndarray | None:
