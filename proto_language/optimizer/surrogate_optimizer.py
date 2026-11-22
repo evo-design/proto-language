@@ -202,14 +202,10 @@ class SurrogateOptimizer(Optimizer):
         if all(seq.sequence for segment in self.segments for seq in segment.result_sequences):
             for segment in self.segments:
                 segment.proposal_sequences = copy.deepcopy(segment.result_sequences)
-            starts = self._proposal_strings()
-            scored_seqs = list(dict.fromkeys(starts))
-            for segment in self.segments:
-                segment.proposal_sequences = [segment.proposal_sequences[starts.index(s)] for s in scored_seqs]
-            self.score_energy()
-            scored_energies = list(self.energy_scores)
-            energy_of = dict(zip(scored_seqs, scored_energies, strict=True))
-            result_energies = [energy_of[s] for s in starts]
+            self._score_distinct_proposals()
+            result_energies = list(self.energy_scores)
+            energy_of = dict(zip(self._proposal_strings(), result_energies, strict=True))
+            scored_seqs, scored_energies = list(energy_of), list(energy_of.values())
         self.energy_scores = list(result_energies)
         self._save_progress_snapshot(time_step=0, optimizer_metadata=self._metadata(0))
 
