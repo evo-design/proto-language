@@ -120,7 +120,9 @@ Useful public helpers:
 
 ## Checkpoints
 
-`Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences, that stage's energies, all stage results and histories so far, and a fingerprint of stage count, optimizer classes, segment labels/lengths, and seed); `run(checkpoint_dir=..., resume=True)` loads the highest-numbered file and reruns from the next stage.
+`Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences, that stage's energies, all stage results and histories so far, and a fingerprint of stage count, optimizer classes, segment labels/lengths, and seed), so once it is written the previous stage's file is deleted and the directory holds one checkpoint. `run(checkpoint_dir=..., resume=True)` loads the highest-numbered `stage_<n>.json` (other names are ignored) and reruns from the next stage; if that was the last stage, nothing reruns and the restored results export as the finished run did.
+
+A fresh run (`resume=False`) treats `checkpoint_dir` as its own: it deletes every `stage_<n>.json` already there, logging a warning that names them, so a later resume cannot pick up another run's stages. Use a new directory per run to keep old checkpoints.
 
 `run(deadline=...)` takes an absolute `time.time()` deadline. Optimizers that opt in via `_supports_early_stop = True` (MCMC, genetic algorithm, cycling, gradient, rejection sampling) stop mid-stage; others (e.g. beam search, whose partial beams are shorter than the target) only stop between stages. The deadline is deliberately wall-clock, unlike proto-tools' monotonic in-process timeouts, so it survives checkpoint/resume and supports "stop at 5pm" semantics.
 

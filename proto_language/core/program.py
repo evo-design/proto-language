@@ -49,6 +49,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -70,6 +71,8 @@ from proto_language.utils.io import (
 from proto_language.utils.serialization import make_json_safe
 
 logger = logging.getLogger(__name__)
+
+_CHECKPOINT_NAME = re.compile(r"stage_(\d+)\.json")
 
 
 class StagePromotionConfig(BaseConfig):
@@ -100,6 +103,16 @@ class StagePromotionConfig(BaseConfig):
         ge=0,
         le=1,
     )
+
+
+def _checkpoint_files(checkpoint_dir: Path) -> dict[int, Path]:
+    """Map stage index to its ``stage_<n>.json`` file in ``checkpoint_dir``, ignoring other names."""
+    files = {}
+    for path in checkpoint_dir.glob("stage_*.json"):
+        match = _CHECKPOINT_NAME.fullmatch(path.name)
+        if match is not None:
+            files[int(match.group(1))] = path
+    return files
 
 
 def _normalized_hamming(a: str, b: str) -> float:
@@ -574,9 +587,10 @@ class Program:
         Args:
             device (Literal["modal"] | None): Route GPU tool calls to Modal. Missing
                 apps deploy when first called; CPU tools continue to run locally.
-            checkpoint_dir (Path | str | None): Directory for ``stage_{i}.json`` files,
-                written atomically after each completed stage. A fresh (non-resume) run
-                first deletes any ``stage_*.json`` already there. None writes nothing.
+            checkpoint_dir (Path | str | None): Directory for the ``stage_{i}.json``
+                checkpoint, rewritten atomically after each completed stage (only the
+                latest is kept). A fresh (non-resume) run first deletes, with a warning,
+                any ``stage_<n>.json`` already there. None writes nothing.
             resume (bool): Continue after the last checkpointed stage in
                 ``checkpoint_dir`` (starts fresh if none exists).
             deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
@@ -606,13 +620,19 @@ class Program:
             for opt in self.optimizers[1:]:
                 opt._initial_state = None
 
+        if ckpt_dir is not None and self.seed is None:
+            logger.warning("checkpoint_dir is set but seed is None; a resumed run will not match an uninterrupted one")
         if resume:
             assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
             self._load_checkpoint(ckpt_dir)
         elif ckpt_dir is not None:
             # A fresh run owns the directory: drop earlier runs' stages so a later resume cannot pick them up.
-            for stale in ckpt_dir.glob("stage_*.json"):
-                stale.unlink()
+            stale = sorted(_checkpoint_files(ckpt_dir).values())
+            if stale:
+                names = ", ".join(path.name for path in stale)
+                logger.warning(f"Fresh run (resume=False) deleting earlier checkpoint(s) in {ckpt_dir}: {names}")
+            for path in stale:
+                path.unlink()
 
         seed_str = f", seed={self.seed}" if self.seed is not None else ""
         logger.info(f"Running program: {len(self.optimizers)} stage(s), num_results={self.num_results}{seed_str}")
@@ -638,7 +658,7 @@ class Program:
         }
 
     def _write_checkpoint(self, checkpoint_dir: Path, stage_index: int) -> None:
-        """Atomically write the cumulative checkpoint for a completed stage."""
+        """Atomically write the cumulative checkpoint for a completed stage and drop older ones."""
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         payload = {
             "stage": stage_index,
@@ -650,17 +670,22 @@ class Program:
         }
         path = checkpoint_dir / f"stage_{stage_index}.json"
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(make_json_safe(payload)))
+        # Constraint metadata may hold values make_json_safe passes through (e.g. Path); stringify like exports do.
+        tmp.write_text(json.dumps(make_json_safe(payload), default=str))
         os.replace(tmp, path)
+        # Each file is cumulative and resume reads only the newest, so earlier stages are redundant.
+        for stage, old in _checkpoint_files(checkpoint_dir).items():
+            if stage != stage_index:
+                old.unlink()
         logger.info(f"Checkpoint written: {path}")
 
     def _load_checkpoint(self, checkpoint_dir: Path) -> None:
         """Restore the last completed stage from ``checkpoint_dir``, if any."""
-        stages = sorted(int(p.stem.split("_")[1]) for p in checkpoint_dir.glob("stage_*.json"))
-        if not stages:
+        files = _checkpoint_files(checkpoint_dir)
+        if not files:
             logger.info(f"No checkpoint in {checkpoint_dir}; starting fresh")
             return
-        path = checkpoint_dir / f"stage_{stages[-1]}.json"
+        path = files[max(files)]
         payload = json.loads(path.read_text())
         expected = json.loads(json.dumps(self._checkpoint_fingerprint()))
         if payload["fingerprint"] != expected:

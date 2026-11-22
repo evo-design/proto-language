@@ -1,6 +1,7 @@
 """Tests for Program stage-boundary checkpoints, resume, and cooperative time limits."""
 
 import json
+import logging
 import time
 from pathlib import Path
 
@@ -34,13 +35,23 @@ def _final(program: Program) -> tuple[list[str], list[float]]:
     return [s.sequence for s in program.constructs[0].joined_sequences], list(program.energy_scores)
 
 
+def _crash() -> None:
+    raise RuntimeError("crash")
+
+
+def _run_until_stage_two_crashes(program: Program, checkpoint_dir: Path) -> None:
+    program.optimizers[1].run = _crash  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="crash"):
+        program.run(checkpoint_dir=checkpoint_dir)
+
+
 def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> None:
     reference = _make_program()
     reference.run()
 
     interrupted = _make_program()
-    interrupted.run(checkpoint_dir=tmp_path)
-    (tmp_path / "stage_1.json").unlink()  # simulate a crash during stage 2
+    _run_until_stage_two_crashes(interrupted, tmp_path)
+    (tmp_path / "stage_old.json").write_text("{}")  # stray files are not checkpoints
 
     resumed = _make_program()
     resumed.run(checkpoint_dir=tmp_path, resume=True)
@@ -49,7 +60,7 @@ def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> 
     assert _final(resumed) == _final(reference)
     assert resumed.get_stage_results(0)["results"][0]["energy_score"] is not None
     assert len(resumed.extract_results(resumed.energy_scores)["results"]) == 2
-    assert (tmp_path / "stage_1.json").exists()
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_1.json", "stage_old.json"]
 
 
 def test_resume_after_last_stage_exports_same_results(tmp_path: Path) -> None:
@@ -69,8 +80,7 @@ def test_resume_after_last_stage_exports_same_results(tmp_path: Path) -> None:
 def test_resume_restores_infinite_energies_for_promotion(tmp_path: Path) -> None:
     """A rejected (inf) energy is saved as null and must come back as inf so promotion can rank it."""
     promotion = StagePromotionConfig(max_candidates=1)
-    _make_program(promotion=promotion).run(checkpoint_dir=tmp_path)
-    (tmp_path / "stage_1.json").unlink()
+    _run_until_stage_two_crashes(_make_program(promotion=promotion), tmp_path)
     stage0 = tmp_path / "stage_0.json"
     payload = json.loads(stage0.read_text())
     payload["energy_scores"][0] = None
@@ -83,10 +93,12 @@ def test_resume_restores_infinite_energies_for_promotion(tmp_path: Path) -> None
     assert resumed.current_stage == 2
 
 
-def test_fresh_run_clears_earlier_checkpoints(tmp_path: Path) -> None:
+def test_fresh_run_clears_earlier_checkpoints(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     (tmp_path / "stage_5.json").write_text("{}")
-    _make_program(num_stages=1).run(checkpoint_dir=tmp_path)
+    with caplog.at_level(logging.WARNING, logger="proto_language.core.program"):
+        _make_program(num_stages=1).run(checkpoint_dir=tmp_path)
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
+    assert any("deleting earlier checkpoint(s)" in r.message and "stage_5.json" in r.message for r in caplog.records)
 
 
 def test_resume_fingerprint_mismatch_raises(tmp_path: Path) -> None:
