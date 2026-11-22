@@ -121,26 +121,27 @@ def protein_low_complexity_gradient_backward(
     *,
     config: ProteinLowComplexityConfig,
     temperature: float = 1.0,
-    soft: float = 1.0,
     hard: float = 0.0,
     **kwargs: Any,  # noqa: ARG001
 ) -> list[GradientConstraintOutput]:
     """Gradient of the windowed low-complexity penalty with respect to logits.
 
     The relaxed sequence comes from ``relax_logits``, shared with the other closed-form gradient
-    constraints: ``P = softmax(logits / T)``, ``U = (1 - soft) * logits + soft * P``, with the
-    straight-through branch mixing in ``one_hot(argmax(P))``. Window composition is the mean of
-    ``U`` over the window, so the penalty only bites once the state sharpens -- a diffuse early
-    state looks near-uniform and carries no penalty.
+    constraints, with ``soft`` fixed at 1: ``M = (1 - hard) * softmax(logits / T) + hard *
+    one_hot(argmax)``. Entropy needs a probability distribution, and blending in raw logits
+    (``soft < 1``) would not give one, so the composition always comes from the probabilities and
+    ``soft`` is ignored. At ``hard=1`` this is the forward's one-hot. Window composition is the
+    mean of ``M`` over the window, so the penalty only bites once the state sharpens -- a diffuse
+    early state looks near-uniform and carries no penalty.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One single-segment tuple per proposal,
             each carrying ``(L, V)`` logits.
         config (ProteinLowComplexityConfig): Constraint configuration.
         temperature (float): Softmax temperature for the relaxation.
-        soft (float): Blend from the raw logits (0) to softmax probabilities (1).
         hard (float): Straight-through coefficient; 1 forwards a one-hot.
-        kwargs (Any): Ignored; absorbs extra backward keyword arguments.
+        kwargs (Any): Ignored, including the optimizer's ``soft``: the composition always uses
+            softmax probabilities.
 
     Returns:
         list[GradientConstraintOutput]: One per proposal; ``gradient`` is a one-tuple of the
@@ -157,7 +158,8 @@ def protein_low_complexity_gradient_backward(
                 )
             )
             continue
-        relaxed, _, backward = relax_logits(logits, temperature, soft, hard)
+        # soft is fixed at 1: entropy is only defined on a probability distribution.
+        relaxed, _, backward = relax_logits(logits, temperature, 1.0, hard)
         penalty, window_gradient, _ = _penalty(_window_means(relaxed, config.window), config.min_entropy)
         grad = backward(_scatter(window_gradient, logits.shape[0], config.window))
         results.append(

@@ -52,6 +52,25 @@ def test_the_gradient_matches_a_finite_difference_while_the_state_is_still_soft(
         assert out.gradient[0][position, symbol] == pytest.approx(finite, rel=1e-3, abs=1e-9)
 
 
+@pytest.mark.parametrize("hard", [0.0, 1.0])
+def test_soft_below_one_does_not_change_the_penalty(hard: float) -> None:
+    """Raw logits are not a distribution, so the composition ignores ``soft`` (e.g. a 0-to-1 ramp)."""
+    rng = np.random.default_rng(1)
+    config = ProteinLowComplexityConfig()
+    diverse = Sequence("A" * 40, "protein")
+    diverse.logits = rng.normal(size=(40, 20)) * 3
+    repetitive = Sequence("A" * 40, "protein")
+    repetitive.logits = np.full((40, 20), -3.0)
+    repetitive.logits[:, 15] = 3.0
+
+    for sequence in (diverse, repetitive):
+        (at_one,) = protein_low_complexity_gradient_backward([(sequence,)], config=config, soft=1.0, hard=hard)
+        (at_zero,) = protein_low_complexity_gradient_backward([(sequence,)], config=config, soft=0.0, hard=hard)
+        assert 0.0 <= at_zero.loss <= config.min_entropy
+        assert at_zero.loss == pytest.approx(at_one.loss)
+        np.testing.assert_allclose(at_zero.gradient[0], at_one.gradient[0])
+
+
 def test_min_entropy_must_be_reachable_by_the_window() -> None:
     """A 12-residue window tops out near 0.83, so a 0.9 floor would penalize every window."""
     with pytest.raises(ValueError, match="highest entropy"):
