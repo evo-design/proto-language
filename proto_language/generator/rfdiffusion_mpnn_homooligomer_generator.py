@@ -167,7 +167,8 @@ class RFdiffusionMPNNHomooligomerGenerator(Generator):
         """Design symmetric assemblies and write the protomer sequence onto each proposal.
 
         Raises:
-            RuntimeError: If the pipeline yields fewer designs than the number of proposals.
+            RuntimeError: If a backbone's chain count differs from the symmetry order, or the
+                pipeline yields fewer designs than the number of proposals.
         """
         segment = self.segment
         num_proposals = segment.num_proposals
@@ -193,13 +194,17 @@ class RFdiffusionMPNNHomooligomerGenerator(Generator):
         backbones = list(rfd_output.designed_structures[0])[:num_backbones]
 
         # De novo backbones carry no fixed positions, so every chain is a protomer as-is.
-        structure_inputs = [
-            ProteinMPNNHomooligomerStructureInput(
-                structure=backbone.structure,
-                protomer_chains=backbone.structure.get_chain_ids(),
+        structure_inputs = []
+        for backbone in backbones:
+            chain_ids = backbone.structure.get_chain_ids()
+            if len(chain_ids) != self.symmetry_order:
+                raise RuntimeError(
+                    f"RFdiffusion3 {self.symmetry} backbone has {len(chain_ids)} chains {chain_ids}, "
+                    f"expected one per subunit ({self.symmetry_order})."
+                )
+            structure_inputs.append(
+                ProteinMPNNHomooligomerStructureInput(structure=backbone.structure, protomer_chains=chain_ids)
             )
-            for backbone in backbones
-        ]
         mpnn_config = self.proteinmpnn_config.model_copy(update={"seed": self._next_seed()})
         mpnn_output = run_proteinmpnn_sample_homooligomer(
             inputs=ProteinMPNNHomooligomerSampleInput(inputs=structure_inputs), config=mpnn_config
@@ -216,7 +221,7 @@ class RFdiffusionMPNNHomooligomerGenerator(Generator):
             )
 
         key = self._spec.key
-        for proposal, (backbone, design) in zip(segment.proposal_sequences, designs[:num_proposals], strict=False):
+        for proposal, (backbone, design) in zip(segment.proposal_sequences, designs[:num_proposals], strict=True):
             proposal.sequence = design.chains[0].sequence
             proposal.structure = backbone.structure
             proposal._generator_metadata[key] = {
