@@ -53,3 +53,18 @@ def test_boltz2_affinity_score_transform(config_dict, expected):
     assert entry["score"] == pytest.approx(expected)
     assert entry["data"]["affinity_pred_value"] == pytest.approx(0.5)
     assert proposal.structure is not None
+
+
+def test_boltz2_affinity_rejects_unsupported_sequence_type():
+    """A DNA input is rejected when the constraint is created."""
+    segments = [Segment(sequence="ACGTACGT", sequence_type="dna"), _segments()[1]]
+    with pytest.raises(TypeError, match="does not support sequence type 'dna'"):
+        ConstraintRegistry.create(key="boltz2-affinity", segments=segments, config_dict={})
+
+
+def test_boltz2_affinity_rejects_complex_without_ligand():
+    """A protein-only complex fails input validation before the tool runs."""
+    constraint = ConstraintRegistry.create(key="boltz2-affinity", segments=_segments()[:1], config_dict={})
+    with patch(_PATCH) as mock_run, pytest.raises(ValueError, match="exactly one"):
+        constraint.evaluate()
+    mock_run.assert_not_called()
