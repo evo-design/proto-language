@@ -1,12 +1,18 @@
 """Sequence novelty constraint: penalize BLAST identity to known sequences above a ceiling.
 
-Each proposal is searched with the proto-tools ``blast-search`` tool, either online against an NCBI
-database (``blast_config.database``, e.g. ``nt``/``nr``; slow and rate-limited) or locally against a
-BLAST+ database stem (``search_mode="local"``, ``local_db``). Hits covering less than
+The proposals of one batch are searched together with the proto-tools ``blast-search`` tool, as one
+multi-record FASTA query whose hits are routed back to proposals by ``qseqid``: either online against
+an NCBI database (``blast_config.database``, e.g. ``nt``/``nr``; slow and rate-limited, so one
+submission per batch rather than per proposal) or locally against a BLAST+ database stem
+(``search_mode="local"``, ``local_db``). Hits covering less than
 ``min_query_coverage`` of the query are ignored; coverage is measured per HSP (one local alignment),
 so a subject matched by several short HSPs does not add them up. The score is 0.0 while the top
 remaining percent identity is at or below ``max_identity`` and rises linearly to 1.0 at 100% identity
 (``calculate_percentage_range_deviation``). No qualifying hits scores 0.0.
+
+``blast_config.evalue`` is unset by default, so BLAST's default cutoff of 10 applies. An identical match
+to a short peptide can have an E-value above 10 and go unreported, which reads as novel: raise
+``blast_config.evalue`` for short peptides (for local search also consider ``task="blastp-short"``).
 
 Use it to check novelty against public NCBI databases (``nr``, ``nt``, Swiss-Prot) without a local
 copy, or for DNA queries. For proteins against your own reference set, ``protein-max-identity``
@@ -25,9 +31,13 @@ Examples:
     >>> c.config.min_query_coverage  # 0.5
 """
 
+import hashlib
+import tempfile
+from pathlib import Path
 from typing import Any
 
 from proto_tools import BlastSearchConfig, BlastSearchInput, run_blast_search
+from proto_tools.tools.sequence_alignment import BlastHit
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.core import ConstraintOutput, Sequence
@@ -47,7 +57,8 @@ class BlastNoveltyConfig(BaseConfig):
         min_query_coverage (float): Minimum fraction of the query a single HSP must span
             to count (filters short local matches; HSPs of one subject are not summed).
         blast_config (BlastSearchConfig): BLAST search settings; ``program`` must match the
-            input type (blastn/blastx/tblastx for DNA, blastp/tblastn for protein).
+            input type (blastn/blastx/tblastx for DNA, blastp/tblastn for protein). Its
+            ``evalue`` defaults to BLAST's 10; raise it for short peptides (see module docs).
     """
 
     max_identity: float = ConfigField(
@@ -96,16 +107,41 @@ def blast_novelty_constraint(
             and ``num_hits`` (qualifying hits).
 
     Raises:
-        ValueError: If ``blast_config.program`` does not match a proposal's sequence type.
+        ValueError: If ``blast_config.program`` does not match a proposal's sequence type, or
+            BLAST returns a hit for a query that was not submitted.
     """
     program = config.blast_config.program
-    results: list[ConstraintOutput] = []
     for (seq,) in input_sequences:
         if _PROGRAM_QUERY_TYPE[program] != seq.sequence_type:
             raise ValueError(f"blast_config.program={program!r} cannot search a {seq.sequence_type} query.")
-        output = run_blast_search(BlastSearchInput(query=seq.sequence), config.blast_config)
+    if not input_sequences:
+        return []
+
+    # One multi-record query per batch: the online NCBI service is rate-limited per submission.
+    query_ids = [f"proposal_{i}" for i in range(len(input_sequences))]
+    fasta = "".join(
+        f">{query_id}\n{seq.sequence}\n" for query_id, (seq,) in zip(query_ids, input_sequences, strict=True)
+    )
+    with tempfile.TemporaryDirectory(prefix="blast_novelty_") as tmp_dir:
+        # The tool cache keys on the query path, so name the file by its content.
+        query_path = Path(tmp_dir) / f"{hashlib.sha256(fasta.encode()).hexdigest()[:16]}.fasta"
+        query_path.write_text(fasta)
+        output = run_blast_search(BlastSearchInput(query=query_path), config.blast_config)
+
+    hits_by_query: dict[str, list[BlastHit]] = {query_id: [] for query_id in query_ids}
+    for hit in output.hits:
+        if hit.qseqid not in hits_by_query:
+            raise ValueError(f"BLAST returned a hit for query {hit.qseqid!r}, which was not submitted.")
+        hits_by_query[hit.qseqid].append(hit)
+
+    results: list[ConstraintOutput] = []
+    for query_id, (seq,) in zip(query_ids, input_sequences, strict=True):
         query_len = len(seq.sequence)
-        hits = [hit for hit in output.hits if (abs(hit.qend - hit.qstart) + 1) / query_len >= config.min_query_coverage]
+        hits = [
+            hit
+            for hit in hits_by_query[query_id]
+            if (abs(hit.qend - hit.qstart) + 1) / query_len >= config.min_query_coverage
+        ]
         top = max(hits, key=lambda hit: hit.pident, default=None)
         identity = top.pident if top is not None else 0.0
         metadata: dict[str, Any] = {
