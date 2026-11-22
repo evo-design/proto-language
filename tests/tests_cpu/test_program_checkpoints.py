@@ -127,10 +127,27 @@ def test_fresh_run_clears_earlier_checkpoints(tmp_path: Path, caplog: pytest.Log
     assert any("deleting earlier checkpoint(s)" in r.message and "stage_5.json" in r.message for r in caplog.records)
 
 
-def test_resume_fingerprint_mismatch_raises(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [
+        ({"seed": 8}, r"fingerprint\.seed: checkpoint=7, program=8"),
+        ({"num_steps": 6}, r"fingerprint\.stages\[0\]\.config\.num_steps: checkpoint=5, program=6"),
+    ],
+)
+def test_resume_fingerprint_mismatch_names_the_difference(
+    tmp_path: Path, changed: dict[str, int], message: str
+) -> None:
     _make_program().run(checkpoint_dir=tmp_path)
-    with pytest.raises(ValueError, match="does not match"):
-        _make_program(seed=8).run(checkpoint_dir=tmp_path, resume=True)
+    with pytest.raises(ValueError, match=message):
+        _make_program(**changed).run(checkpoint_dir=tmp_path, resume=True)  # type: ignore[arg-type]
+
+
+def test_resume_ignores_run_environment_fields(tmp_path: Path) -> None:
+    _make_program().run(checkpoint_dir=tmp_path)
+    resumed = _make_program()
+    resumed.optimizers[0].config.verbose = True
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+    assert resumed.current_stage == 2
 
 
 @pytest.mark.parametrize(("kind", "last_time_step"), [("mcmc", 1), ("ga", 1), ("rejection-sampling", 4)])

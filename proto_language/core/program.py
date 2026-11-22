@@ -73,6 +73,9 @@ from proto_language.utils.serialization import make_json_safe
 logger = logging.getLogger(__name__)
 
 _CHECKPOINT_NAME = re.compile(r"stage_(\d+)\.json")
+# Config fields left out of the resume fingerprint: where tools run, logging, and a tool's failure
+# limit may differ between runs of the same program without changing its results.
+_FINGERPRINT_EXCLUDED_FIELDS = frozenset({"device", "verbose", "prediction_timeout"})
 
 
 class StagePromotionConfig(BaseConfig):
@@ -113,6 +116,37 @@ def _checkpoint_files(checkpoint_dir: Path) -> dict[int, Path]:
         if match is not None:
             files[int(match.group(1))] = path
     return files
+
+
+def _without_excluded_fields(value: Any) -> Any:
+    """Drop ``_FINGERPRINT_EXCLUDED_FIELDS`` keys from nested JSON-safe data."""
+    if isinstance(value, dict):
+        return {k: _without_excluded_fields(v) for k, v in value.items() if k not in _FINGERPRINT_EXCLUDED_FIELDS}
+    if isinstance(value, list):
+        return [_without_excluded_fields(v) for v in value]
+    return value
+
+
+def _fingerprint_differences(saved: Any, current: Any, path: str = "fingerprint") -> list[str]:
+    """List the paths where two JSON fingerprints differ, with both values."""
+    if isinstance(saved, dict) and isinstance(current, dict):
+        keys = [*saved, *(k for k in current if k not in saved)]
+        return [
+            diff
+            for key in keys
+            for diff in _fingerprint_differences(
+                saved.get(key, "<missing>"), current.get(key, "<missing>"), f"{path}.{key}"
+            )
+        ]
+    if isinstance(saved, list) and isinstance(current, list) and len(saved) == len(current):
+        return [
+            diff
+            for i, pair in enumerate(zip(saved, current, strict=True))
+            for diff in _fingerprint_differences(*pair, f"{path}[{i}]")
+        ]
+    if saved == current:
+        return []
+    return [f"{path}: checkpoint={repr(saved)[:80]}, program={repr(current)[:80]}"]
 
 
 def _normalized_hamming(a: str, b: str) -> float:
@@ -596,9 +630,9 @@ class Program:
                 for the whole run, checked cooperatively. None runs every stage to the end.
 
         Raises:
-            ValueError: If ``resume`` is set without ``checkpoint_dir``, or the checkpoint's
-                stage count, optimizer types, segment lengths or seed differ from this program
-                (configs and constraints are not compared).
+            ValueError: If ``resume`` is set without ``checkpoint_dir``, or the checkpoint was
+                written by a different program (seed, ``num_results``, promotion, segments,
+                or an optimizer, generator, or constraint config); the error names what differs.
             TimeoutError: If the deadline cuts a stage short (that stage is not
                 checkpointed) or passes with stages left (after the checkpoint). Results
                 so far stay on the program, e.g. ``export(stage=...)``.
@@ -622,9 +656,11 @@ class Program:
 
         if ckpt_dir is not None and self.seed is None:
             logger.warning("checkpoint_dir is set but seed is None; a resumed run will not match an uninterrupted one")
+        # Taken before any stage runs: some optimizers adjust their own config while running.
+        fingerprint = self._checkpoint_fingerprint() if ckpt_dir is not None else {}
         if resume:
             assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
-            self._load_checkpoint(ckpt_dir)
+            self._load_checkpoint(ckpt_dir, fingerprint)
         elif ckpt_dir is not None:
             # A fresh run owns the directory: drop earlier runs' stages so a later resume cannot pick them up.
             stale = sorted(_checkpoint_files(ckpt_dir).values())
@@ -644,26 +680,56 @@ class Program:
                 if self.optimizers[optimizer_stage_idx]._stop_reason == "deadline":
                     raise TimeoutError(f"Deadline cut {stage_label} short; it is not checkpointed and reruns on resume")
                 if ckpt_dir is not None:
-                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx)
+                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint)
                 remaining = len(self.optimizers) - optimizer_stage_idx - 1
                 if remaining and deadline is not None and time.time() >= deadline:
                     raise TimeoutError(f"Deadline reached after {stage_label}; {remaining} stage(s) not run")
 
     def _checkpoint_fingerprint(self) -> dict[str, Any]:
-        """Return the light program identity a checkpoint must match to be resumed."""
-        return {
-            "num_stages": len(self.optimizers),
-            "optimizers": [opt.__class__.__name__ for opt in self.optimizers],
-            "segments": [[seg.label, seg.sequence_length] for c in self.constructs for seg in c.segments],
-            "seed": self.seed,
-        }
+        """Return the program identity a checkpoint must match to be resumed.
 
-    def _write_checkpoint(self, checkpoint_dir: Path, stage_index: int) -> None:
+        Covers everything that changes results: seed, ``num_results``, promotion,
+        segments, and per stage the optimizer, generator, and constraint configs
+        (minus ``_FINGERPRINT_EXCLUDED_FIELDS``). Returned in the JSON form a
+        checkpoint stores, so a saved and a fresh fingerprint compare equal.
+        """
+        fingerprint = {
+            "seed": self.seed,
+            "num_results": self.num_results,
+            "promotion": self.promotion,
+            "segments": [[seg.label, seg.sequence_length] for c in self.constructs for seg in c.segments],
+            "stages": [
+                {
+                    "optimizer": opt.__class__.__name__,
+                    "config": opt.config,
+                    "generators": [
+                        {"generator": gen.__class__.__name__, "config": getattr(gen, "config", None)}
+                        for gen in opt.generators
+                    ],
+                    "constraints": [
+                        {
+                            "label": con.label,
+                            "function": getattr(con.function, "__name__", None),
+                            "weight": con.weight,
+                            "threshold": con.threshold,
+                            "function_config": con.function_config,
+                            "backward_config": con.backward_config,
+                        }
+                        for con in opt.constraints
+                    ],
+                }
+                for opt in self.optimizers
+            ],
+        }
+        safe = _without_excluded_fields(make_json_safe(fingerprint))
+        return dict(json.loads(json.dumps(safe, default=str)))
+
+    def _write_checkpoint(self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any]) -> None:
         """Atomically write the cumulative checkpoint for a completed stage and drop older ones."""
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         payload = {
             "stage": stage_index,
-            "fingerprint": self._checkpoint_fingerprint(),
+            "fingerprint": fingerprint,
             "state": self.serialize_state(),
             "energy_scores": self.optimizers[stage_index].energy_scores,
             "stage_results": self._stage_results,
@@ -680,7 +746,7 @@ class Program:
                 old.unlink()
         logger.info(f"Checkpoint written: {path}")
 
-    def _load_checkpoint(self, checkpoint_dir: Path) -> None:
+    def _load_checkpoint(self, checkpoint_dir: Path, fingerprint: dict[str, Any]) -> None:
         """Restore the last completed stage from ``checkpoint_dir``, if any."""
         files = _checkpoint_files(checkpoint_dir)
         if not files:
@@ -688,12 +754,10 @@ class Program:
             return
         path = files[max(files)]
         payload = json.loads(path.read_text())
-        expected = json.loads(json.dumps(self._checkpoint_fingerprint()))
-        if payload["fingerprint"] != expected:
-            raise ValueError(
-                f"Checkpoint {path} does not match this program: "
-                f"checkpoint={payload['fingerprint']}, program={expected}"
-            )
+        diffs = _fingerprint_differences(payload["fingerprint"], fingerprint)
+        if diffs:
+            more = f" (+{len(diffs) - 5} more)" if len(diffs) > 5 else ""
+            raise ValueError(f"Checkpoint {path} does not match this program: {'; '.join(diffs[:5])}{more}")
         stage = payload["stage"]
         self.restore_state(payload["state"], stage_index=stage + 1)
         self._stage_results = payload["stage_results"]
