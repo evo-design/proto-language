@@ -1,6 +1,6 @@
 {
   "name": "esmfold2_binder_design",
-  "description": "Gradient hallucination of a binder against a fixed target with ESMFold2. Stage 1 relaxes the binder sequence and descends on the distogram objective (inter_contact 0.5, intra_contact 0.5, globularity 0.2; add epitope 0.5 when target hotspots are known) plus the ESM C pseudo-perplexity at weight 0.15, each gradient normalized before the weighted sum, with the softmax temperature cosine-annealed 1 -> 0.01 and the learning rate (0.1) scaled by it; cysteines are excluded and each trajectory starts from near-uniform logits. A windowed low-complexity term runs alongside the structure terms, weighted highest early while the relaxed state is still soft enough to carry its gradient, since hallucinating against a structure objective otherwise drifts into repetitive sequence that SEG masks. Stage 2 refolds every design (3 recycles, 200 sampling steps), keeps minibinders below pI 6 and above the complexity floor, and ranks by 0.5 * ESMFold2 iPTM + 0.5 * distogram iPTM proxy. Target: human PD-L1 IgV (4ZQK chain A, residues 18-132); binder: 80 aa.",
+  "description": "Gradient hallucination of a binder against a fixed target with ESMFold2. Stage 1 relaxes the binder sequence and descends on the distogram objective (inter_contact 0.5, intra_contact 0.5, globularity 0.2; add epitope 0.5 when target hotspots are known) plus the ESM C pseudo-perplexity at weight 0.15, each gradient normalized before the weighted sum, with the softmax temperature cosine-annealed 1 -> 0.01 and the learning rate (0.1) scaled by it; cysteines are excluded and each trajectory starts from near-uniform logits. Stage 2 refolds every design (3 recycles, 200 sampling steps) and ranks by 0.5 * ESMFold2 iPTM + 0.5 * distogram iPTM proxy. Target: human PD-L1 IgV (4ZQK chain A, residues 18-132); binder: 80 aa.",
   "version": "1.0",
   "seed": 0,
   "num_results": 8,
@@ -74,18 +74,6 @@
             "plm_passes": 4,
             "model_checkpoint": "esmfold2"
           }
-        },
-        {
-          "key": "protein-low-complexity",
-          "label": "low_complexity",
-          "targets": [
-            "binder"
-          ],
-          "weight": 0.5,
-          "config": {
-            "window": 12,
-            "min_entropy": 0.6
-          }
         }
       ],
       "optimizer": {
@@ -117,15 +105,7 @@
             "excluded_symbols": [
               "C"
             ]
-          },
-          "constraint_weight_schedules": [
-            {
-              "constraint_label": "low_complexity",
-              "start_weight": 0.5,
-              "end_weight": 0.1,
-              "schedule": "linear"
-            }
-          ]
+          }
         }
       }
     },
@@ -159,29 +139,6 @@
           "config": {
             "target_sequence": "AFTVTVPKDLYVVEYGSNMTIECKFPVEKQLDLAALIVYWEMEDKNIIQFVHGEEDLKVQHSSYRQRARLLKDQLSLGNAALQITDVKLQDAGVYRCMISYGGADYKRITVKVNA",
             "model_checkpoint": "esmfold2"
-          }
-        },
-        {
-          "key": "protein-isoelectric-point",
-          "label": "minibinder_pi",
-          "targets": [
-            "binder"
-          ],
-          "threshold": 0.0,
-          "config": {
-            "max_pi": 6.0
-          }
-        },
-        {
-          "key": "protein-low-complexity",
-          "label": "low_complexity_filter",
-          "targets": [
-            "binder"
-          ],
-          "threshold": 0.0254,
-          "config": {
-            "window": 12,
-            "min_entropy": 0.6
           }
         }
       ],

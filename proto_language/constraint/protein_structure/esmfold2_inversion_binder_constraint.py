@@ -50,14 +50,38 @@ def _default_weights(
     return {term.id: 1.0 for term in terms}
 
 
-class _ESMFold2InversionBaseConfig(BaseConfig):
+class _ESMFold2ModelConfig(BaseConfig):
+    """ESMFold2 model settings shared by every constraint in this module.
+
+    Attributes:
+        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with. Prefer an
+            ``experimental`` checkpoint for contact and interface terms: its distogram reaches
+            52 angstroms rather than 22, so a contact cutoff still masks most of the range.
+        device (str): Device used for ESMFold2 inference.
+    """
+
+    model_checkpoint: ESMFold2Checkpoint = ConfigField(
+        default="esmfold2",
+        title="Model Checkpoint",
+        description="ESMFold2 variant; prefer an 'experimental' checkpoint for contact and interface terms.",
+    )
+    device: str = ConfigField(
+        default="cuda",
+        title="Device",
+        description="Device used for ESMFold2 inference.",
+    )
+
+
+class _ESMFold2InversionBaseConfig(_ESMFold2ModelConfig):
     """Settings shared by the ESMFold2 inversion constraints.
 
     Attributes:
         term_weights (dict[str, float]): Weight per tool term to compose.
         model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with; prefer an
             experimental head for contact and interface terms.
-        lm_dropout (float): Inference-time pair-representation dropout; experimental only.
+        lm_dropout (float): Inference-time dropout over the language-model pair representation.
+            Raising it diversifies trajectories across repeated runs; experimental checkpoints
+            only, 0 disables it.
         plm_passes (int): Mask draws for the pseudo-perplexity term.
         temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
         device (str): Device used for ESMFold2 inference.
@@ -69,13 +93,6 @@ class _ESMFold2InversionBaseConfig(BaseConfig):
         min_length=1,
         title="Term Weights",
         description="Weight per tool term to compose.",
-    )
-    model_checkpoint: ESMFold2Checkpoint = ConfigField(
-        default="esmfold2",
-        title="Model Checkpoint",
-        description="ESMFold2 variant to fold with. Prefer an 'experimental' checkpoint for contact and "
-        "interface terms: its distogram reaches 52 angstroms rather than 22, so a contact cutoff still masks "
-        "most of the range.",
     )
     plm_passes: int = ConfigField(
         default=1,
@@ -89,18 +106,12 @@ class _ESMFold2InversionBaseConfig(BaseConfig):
         title="Gradient Temperature",
         description="Fallback softmax temperature; optimizer schedules take precedence.",
     )
-    device: str = ConfigField(
-        default="cuda",
-        title="Device",
-        description="Device used for ESMFold2 inference.",
-    )
     lm_dropout: float = ConfigField(
         default=0.0,
         ge=0.0,
         lt=1.0,
         title="Pair Representation Dropout",
-        description="Inference-time dropout over the language-model pair representation. Raising it diversifies "
-        "trajectories across repeated runs; experimental checkpoints only, 0 disables it.",
+        description="Pair-representation dropout to diversify runs; experimental checkpoints only, 0 disables.",
     )
 
     @model_validator(mode="after")
@@ -433,7 +444,7 @@ def esmfold2_inversion_constraint(
     return _forward(input_sequences, config)
 
 
-class ESMFold2DistogramIptmConfig(BaseConfig):
+class ESMFold2DistogramIptmConfig(_ESMFold2ModelConfig):
     """Configuration for the ESMFold2 distogram iPTM proxy constraint.
 
     Attributes:
@@ -446,18 +457,6 @@ class ESMFold2DistogramIptmConfig(BaseConfig):
     target_sequence: str = ConfigField(
         title="Target Sequence",
         description="Fixed target chain in canonical one-letter amino acids.",
-    )
-    model_checkpoint: ESMFold2Checkpoint = ConfigField(
-        default="esmfold2",
-        title="Model Checkpoint",
-        description="ESMFold2 variant to fold with. Prefer an 'experimental' checkpoint for contact and "
-        "interface terms: its distogram reaches 52 angstroms rather than 22, so a contact cutoff still masks "
-        "most of the range.",
-    )
-    device: str = ConfigField(
-        default="cuda",
-        title="Device",
-        description="Device used for ESMFold2 inference.",
     )
 
 
