@@ -8,6 +8,10 @@ from proto_language.constraint.protein_structure.af3_offtarget_iptm_specificity_
     AF3OffTargetIPTMSpecificityConfig,
     af3_offtarget_iptm_specificity_constraint,
 )
+from proto_language.constraint.protein_structure.boltz2_affinity_constraint import (
+    Boltz2AffinityConstraintConfig,
+    boltz2_affinity_constraint,
+)
 from proto_language.constraint.protein_structure.boltz_binding_strength_constraint import (
     boltz_binding_strength_constraint,
 )
@@ -36,6 +40,16 @@ from proto_language.constraint.protein_structure.dna_motif_specificity_constrain
 from proto_language.constraint.protein_structure.dna_phosphate_contact_constraint import (
     DNAPhosphateContactConfig,
     dna_phosphate_contact_constraint,
+)
+from proto_language.constraint.protein_structure.esmfold2_inversion_binder_constraint import (
+    ESMFold2DistogramIptmConfig,
+    ESMFold2InversionBinderConfig,
+    ESMFold2InversionConfig,
+    esmfold2_distogram_iptm_constraint,
+    esmfold2_inversion_binder_constraint,
+    esmfold2_inversion_binder_gradient_backward,
+    esmfold2_inversion_constraint,
+    esmfold2_inversion_gradient_backward,
 )
 from proto_language.constraint.protein_structure.gyration_radius_constraint import gyration_radius_constraint
 from proto_language.constraint.protein_structure.ipsae_constraint import (
@@ -68,6 +82,14 @@ from proto_language.constraint.protein_structure.structure_confidence_constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     AlphaFold2BinderStructureConfig,
     StructureBasedConstraintConfig,
+)
+from proto_language.constraint.protein_structure.structure_developability_constraint import (
+    DSSPSecondaryStructureConstraintConfig,
+    PDockQ2ConstraintConfig,
+    PyRosettaSAPConstraintConfig,
+    dssp_secondary_structure_constraint,
+    pdockq2_constraint,
+    pyrosetta_sap_constraint,
 )
 from proto_language.constraint.protein_structure.structure_ensemble_similarity_constraint import (
     structure_ensemble_rmsd_constraint,
@@ -115,8 +137,18 @@ __all__ = [
     "protein_symmetry_ring_constraint",
     "protein_globularity_constraint",
     "boltz_binding_strength_constraint",
+    "Boltz2AffinityConstraintConfig",
+    "boltz2_affinity_constraint",
     "PyRosettaInterfaceConfig",
     "pyrosetta_interface_constraint",
+    "ESMFold2InversionConfig",
+    "esmfold2_inversion_constraint",
+    "esmfold2_inversion_gradient_backward",
+    "ESMFold2InversionBinderConfig",
+    "esmfold2_inversion_binder_constraint",
+    "esmfold2_inversion_binder_gradient_backward",
+    "ESMFold2DistogramIptmConfig",
+    "esmfold2_distogram_iptm_constraint",
     "AF3ChainPairProtDNAIPTMConfig",
     "af3_chain_pair_prot_dna_iptm_constraint",
     "AF3OffTargetIPTMSpecificityConfig",
@@ -139,6 +171,12 @@ __all__ = [
     "protein_dna_ipsae_constraint",
     "Metal3DProbabilityConfig",
     "metal3d_probability_constraint",
+    "DSSPSecondaryStructureConstraintConfig",
+    "dssp_secondary_structure_constraint",
+    "PyRosettaSAPConstraintConfig",
+    "pyrosetta_sap_constraint",
+    "PDockQ2ConstraintConfig",
+    "pdockq2_constraint",
     "StructurePreparationConfig",
     "prepare_structures_for_proposals",
     "thread_sequences_onto_structure",
