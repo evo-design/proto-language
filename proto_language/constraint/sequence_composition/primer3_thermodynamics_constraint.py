@@ -6,7 +6,9 @@ hairpin / homodimer ΔG below ``hairpin_dg_min`` / ``homodimer_dg_min`` (linear,
 ``dg_tolerance`` kcal/mol more stable than the threshold).
 
 Each proposal is scored as a single oligo: forward/reverse heterodimers are not checked. Oligos must
-be plain ACGT; any other base (e.g. ``N``) makes the tool raise for the whole batch.
+be plain ACGT; any other base (e.g. ``N``) makes the tool raise for the whole batch. Oligos must also
+be at most ``PRIMER3_MAX_OLIGO_LENGTH`` (60) nt, Primer3's limit for hairpin and homodimer ΔG; a longer
+proposal raises before the tool is called.
 
 Examples:
     Keep a 20-nt primer at Tm 58-62 °C without stable hairpins or self-dimers:
@@ -25,6 +27,9 @@ from pydantic import model_validator
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils.base import BaseConfig, ConfigField
+
+#: Longest oligo Primer3 computes hairpin and homodimer ΔG for (its thermodynamic alignment limit).
+PRIMER3_MAX_OLIGO_LENGTH = 60
 
 
 class Primer3ThermodynamicsConstraintConfig(BaseConfig):
@@ -109,11 +114,23 @@ def primer3_thermodynamics_constraint(
             ``homodimer_dg`` and the per-term penalties.
 
     Raises:
-        ValueError: If an oligo contains a base other than A, C, G or T (raised by the Primer3 tool).
+        ValueError: If an oligo is longer than ``PRIMER3_MAX_OLIGO_LENGTH`` nt, contains a base
+            other than A, C, G or T (raised by the Primer3 tool), or the tool returns a result
+            count that does not match the inputs.
     """
-    output = run_primer3_thermodynamics(
-        Primer3ThermodynamicsInput(oligos=[seq.sequence for (seq,) in input_sequences]), config.primer3_config
-    )
+    if not input_sequences:
+        return []
+    oligos = [seq.sequence for (seq,) in input_sequences]
+    too_long = [(idx, len(oligo)) for idx, oligo in enumerate(oligos) if len(oligo) > PRIMER3_MAX_OLIGO_LENGTH]
+    if too_long:
+        raise ValueError(
+            f"primer3-thermodynamics scores oligos of at most {PRIMER3_MAX_OLIGO_LENGTH} nt (Primer3's hairpin/"
+            f"homodimer limit); got (proposal, length) {too_long[:5]}."
+        )
+
+    output = run_primer3_thermodynamics(Primer3ThermodynamicsInput(oligos=oligos), config.primer3_config)
+    if len(output.results) != len(oligos):
+        raise ValueError(f"Primer3 returned {len(output.results)} results for {len(oligos)} oligos.")
 
     results: list[ConstraintOutput] = []
     for res in output.results:
