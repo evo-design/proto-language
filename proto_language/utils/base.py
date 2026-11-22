@@ -111,6 +111,33 @@ class BaseOptimizerConfig(BaseConfig):
     )
 
 
+class PlateauStopConfig(BaseOptimizerConfig):
+    """Optimizer config with an opt-in plateau stop, for iterative optimizers.
+
+    Attributes:
+        plateau_patience (int | None): Stop a stage once this many consecutive
+            completed iterations fail to improve the best (lowest) result energy
+            seen in that stage. The first iteration sets that baseline, so a flat
+            energy stops after ``plateau_patience + 1`` iterations. None disables
+            the plateau stop.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts
+            as an improvement for ``plateau_patience``.
+    """
+
+    plateau_patience: int | None = ConfigField(
+        default=None,
+        ge=1,
+        title="Plateau Patience",
+        description="Stop after N iterations in a row without improving the best energy (first sets it). None disables.",
+    )
+    plateau_min_delta: float = ConfigField(
+        default=0.0,
+        ge=0.0,
+        title="Plateau Min Delta",
+        description="Minimum decrease of the best energy that counts as improvement for plateau_patience.",
+    )
+
+
 SpecType = TypeVar("SpecType", bound="BaseSpec")
 
 

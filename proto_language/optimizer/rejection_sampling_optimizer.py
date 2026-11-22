@@ -44,7 +44,7 @@ from proto_language.core import (
     Sequence,
 )
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import ConfigField, PlateauStopConfig
 from proto_language.utils.io import build_proposal_results
 from proto_language.utils.pareto import extract_objective_vectors, nsga2_ranked_indices, nsga2_select_survivors
 
@@ -89,7 +89,7 @@ def _proposal_filter_metadata(proposal: dict[str, Any]) -> tuple[str, str | None
     return "passed", None
 
 
-class RejectionSamplingOptimizerConfig(BaseOptimizerConfig):
+class RejectionSamplingOptimizerConfig(PlateauStopConfig):
     """Configuration object for RejectionSamplingOptimizer.
 
     The Rejection Sampling optimizer generates or receives proposal sequences
@@ -125,6 +125,11 @@ class RejectionSamplingOptimizerConfig(BaseOptimizerConfig):
         verbose (bool): Print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
+            Here an iteration is one proposal batch (``proposal_batch_size`` proposals).
+
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
 
     Note:
         If filter constraints reject many proposals (returning inf/nan energies),
@@ -240,6 +245,7 @@ class RejectionSamplingOptimizer(Optimizer):
     _require_non_empty_generators = False
     _allow_unpopulated_constraint_inputs_without_generators = True
     config: RejectionSamplingOptimizerConfig
+    _supports_early_stop = True
 
     def __init__(
         self,
@@ -408,8 +414,7 @@ class RejectionSamplingOptimizer(Optimizer):
         self.num_samples = candidate_count
         self.num_steps = candidate_count
         self.num_proposals = candidate_count
-        self.proposal_batch_size = candidate_count
-        self.config.proposal_batch_size = candidate_count
+        self.proposal_batch_size = candidate_count  # Not written to config: the user's config stays as given
         self.energy_scores = [float("inf")] * candidate_count
 
     def _insert_into_results(self, pos: int, proposal_idx: int, energy: float) -> None:
@@ -614,11 +619,16 @@ class RejectionSamplingOptimizer(Optimizer):
                 if self._last_saved_proposal_number != proposals_generated:
                     self._save_proposal_snapshot(proposals_generated, batch_num, batch_size - 1)
                 break
+            if proposals_generated < self.num_samples and self._should_stop():  # The last batch is a full finish
+                break
 
             batch_num += 1
 
         if not threshold_met and self._last_saved_proposal_number != proposals_generated:
             self._save_proposal_snapshot(proposals_generated, last_batch_num, batch_size - 1)
+        if self._stop_reason is not None:
+            # Proposal snapshots bypass _save_progress_snapshot, so record the early stop on the last one.
+            self.history[-1]["optimizer"]["stop_reason"] = self._stop_reason
 
         if not threshold_met and len(self._result_energies) < self.num_results:
             logger.warning(

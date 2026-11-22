@@ -39,6 +39,7 @@ import copy
 import logging
 import math
 import random
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
@@ -54,7 +55,7 @@ from proto_language.core.construct import Construct
 from proto_language.core.generator import Generator
 from proto_language.core.segment import Segment
 from proto_language.core.sequence import Sequence
-from proto_language.utils.base import BaseOptimizerConfig
+from proto_language.utils.base import BaseOptimizerConfig, PlateauStopConfig
 from proto_language.utils.io import (
     build_proposal_results,
     build_results,
@@ -124,6 +125,7 @@ class Optimizer(ABC):
     _require_non_empty_generators: bool = True
     _require_non_empty_constraints: bool = True
     _allow_unpopulated_constraint_inputs_without_generators: bool = False
+    _supports_early_stop: bool = False  # Opt-in once run() checks _should_stop(); else deadline is between stages
     config: BaseOptimizerConfig
 
     @abstractmethod
@@ -183,6 +185,10 @@ class Optimizer(ABC):
         self.history: list[dict[str, Any]] = []
         self._initial_state: dict[str, Any] | None = None  # Captured on first run() for restart
         self._labels_deduplicated: bool = False
+        self._stop_deadline: float | None = None  # time.time() seconds, armed by Program
+        self._stop_reason: Literal["deadline", "plateau"] | None = None  # Set by _should_stop
+        self._plateau_best = math.inf  # Best (lowest) min energy this stage
+        self._plateau_wait = 0  # Completed iterations since the last improvement
 
         # Per-proposal tracking (set by score_energy / optimizer-specific logic)
         self._proposal_outcomes: list[str] = []
@@ -370,6 +376,66 @@ class Optimizer(ABC):
         self._proposal_energy_scores = list(self.energy_scores)
 
         self._clear_tool_cache()
+
+    def _score_distinct_proposals(self, group_size: int | None = None) -> None:
+        """Score each distinct proposal once, then copy its results to the duplicates.
+
+        Proposals are keyed by their sequences across all segments. With ``group_size``,
+        the pool is split into consecutive groups of that size (e.g. one per trajectory)
+        and duplicates are only shared within a group; ``None`` treats the whole pool as
+        one group. ``score_energy`` runs on the distinct proposals only and the full pool is
+        restored afterwards. ``energy_scores``, ``_proposal_energy_scores`` and
+        ``_proposal_outcomes`` are expanded back to the full pool's order, and each duplicate
+        receives a deep copy of its representative's constraint metadata and shares its
+        structure. Duplicates keep their own logits, which may differ from the
+        representative's (e.g. CMA-ES samples). ``_last_constraint_scores`` and
+        ``_last_filter_pass_counts`` are recounted over the full pool too, so the filter and
+        scoring summaries describe every proposal.
+
+        Args:
+            group_size (int | None): Size of the consecutive groups within which duplicates
+                are shared, or ``None`` for the whole pool.
+
+        Examples:
+            >>> optimizer._score_distinct_proposals(group_size=population_size)
+            >>> len(optimizer.energy_scores) == len(segment.proposal_sequences)  # True
+        """
+        pools = [segment.proposal_sequences for segment in self.segments]
+        keys = [
+            (i // group_size if group_size else 0, *(pool[i].sequence for pool in pools)) for i in range(len(pools[0]))
+        ]
+        first: dict[tuple[Any, ...], int] = {}
+        unique: list[int] = []
+        for i, key in enumerate(keys):
+            if key not in first:
+                first[key] = len(unique)
+                unique.append(i)
+        for segment, pool in zip(self.segments, pools, strict=True):
+            segment.proposal_sequences = [pool[i] for i in unique]
+        try:
+            self.score_energy()
+        finally:
+            for segment, pool in zip(self.segments, pools, strict=True):
+                segment.proposal_sequences = pool
+        idx = [first[key] for key in keys]
+        for pool in pools:
+            for i, j in enumerate(idx):
+                representative = pool[unique[j]]
+                if pool[i] is not representative:
+                    pool[i]._constraints_metadata = copy.deepcopy(representative._constraints_metadata)
+                    pool[i].structure = representative.structure
+        self.energy_scores = [self.energy_scores[j] for j in idx]
+        self._proposal_energy_scores = list(self.energy_scores)
+        self._proposal_outcomes = [self._proposal_outcomes[j] for j in idx]
+        self._last_constraint_scores = {
+            label: [scores[j] for j in idx] for label, scores in self._last_constraint_scores.items()
+        }
+        # Filters run in order and an outcome names the first filter that rejected it.
+        remaining = len(idx)
+        for label in self._last_filter_pass_counts:
+            rejected = self._proposal_outcomes.count(label)
+            self._last_filter_pass_counts[label] = (remaining - rejected, remaining)
+            remaining -= rejected
 
     def _format_filter_summary(self) -> str | None:
         """Format filter pass/fail summary from the last score_energy call."""
@@ -793,6 +859,8 @@ class Optimizer(ABC):
                 "num_results must be set. Set it via the optimizer config or use Program(num_results=...)."
             )
         self._reset_seed_state()
+        self._plateau_best, self._plateau_wait = math.inf, 0  # Plateau tracking is per run
+        self._stop_reason = None
         if self._initial_state is None:
             self._capture_initial_state()
         else:
@@ -833,6 +901,43 @@ class Optimizer(ABC):
         self._labels_deduplicated = False
         self.history = []
 
+    def _arm_stop(self, deadline: float | None) -> None:
+        """Arm the cooperative stop checked by ``_should_stop``.
+
+        Args:
+            deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds).
+        """
+        self._stop_deadline = deadline
+
+    def _should_stop(self) -> bool:
+        """Return True once the armed deadline passes or the energy plateaus.
+
+        Loops call this after each completed iteration except the last (a stage that ran
+        all its iterations finished, even past the deadline) and, when it returns True,
+        save a final snapshot and break; ``_save_progress_snapshot`` then records the reason
+        as ``stop_reason`` in that snapshot's ``optimizer`` metadata. The first call
+        sets the plateau baseline, so ``plateau_patience=n`` stops after ``n + 1`` calls
+        when the energy never improves.
+
+        Returns:
+            bool: Whether the current stage should stop early.
+        """
+        plateau = self.config if isinstance(self.config, PlateauStopConfig) else None
+        patience = None if plateau is None else plateau.plateau_patience
+        if plateau is not None and patience is not None and self.energy_scores:
+            best = min(self.energy_scores)
+            if best < self._plateau_best - plateau.plateau_min_delta:
+                self._plateau_best, self._plateau_wait = best, 0
+            else:
+                self._plateau_wait += 1
+        if self._stop_deadline is not None and time.time() >= self._stop_deadline:
+            self._stop_reason = "deadline"
+            return True
+        if patience is not None and self._plateau_wait >= patience:
+            self._stop_reason = "plateau"
+            return True
+        return False
+
     def _save_progress_snapshot(
         self,
         time_step: int,
@@ -847,7 +952,8 @@ class Optimizer(ABC):
 
         Args:
             time_step (int): Current optimization time step index.
-            optimizer_metadata (dict[str, Any]): Timepoint-level optimizer data.
+            optimizer_metadata (dict[str, Any]): Timepoint-level optimizer data; ``stop_reason``
+                is added once ``_should_stop`` has returned True.
         """
         expected_len = len(self.segments[0].result_sequences)
         for segment in self.segments:
@@ -863,6 +969,8 @@ class Optimizer(ABC):
         result = build_results(self.constructs, self.energy_scores)
         result["time_step"] = time_step
         result["optimizer"] = optimizer_metadata
+        if self._stop_reason is not None:
+            result["optimizer"] = {**optimizer_metadata, "stop_reason": self._stop_reason}
 
         if self.track_proposals and self._proposal_outcomes:
             result["proposal_results"] = build_proposal_results(
