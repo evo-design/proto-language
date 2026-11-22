@@ -203,6 +203,9 @@ class SurrogateOptimizer(Optimizer):
             for segment in self.segments:
                 segment.proposal_sequences = copy.deepcopy(segment.result_sequences)
             self._score_distinct_proposals()
+            # The scored copies carry this stage's constraint metadata (shared with duplicates).
+            for segment in self.segments:
+                segment.result_sequences = list(segment.proposal_sequences)
             result_energies = list(self.energy_scores)
             energy_of = dict(zip(self._proposal_strings(), result_energies, strict=True))
             scored_seqs, scored_energies = list(energy_of), list(energy_of.values())

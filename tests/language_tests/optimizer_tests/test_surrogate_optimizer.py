@@ -44,8 +44,9 @@ def test_surrogate_improves_with_limited_evaluations() -> None:
 
     opt.run()
 
-    # Identical starting results are scored once and no sequence is scored twice.
+    # Identical starting results are scored once and all carry that call's metadata; no sequence is scored twice.
     assert [len(batch) for batch in CALLS] == [1] + [5] * 6
+    assert all(r["constructs"][0]["segments"][0]["constraints"] for r in opt.history[0]["results"])
     scored = [s for batch in CALLS for s in batch]
     assert len(scored) == len(set(scored))
     assert len(segment.result_sequences) == 2
