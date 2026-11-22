@@ -184,7 +184,8 @@ class PyRosettaSAPConstraintConfig(BaseConfig):
 
     Attributes:
         chain (str | None): Chain to score in the attached structure; ``None`` uses its first
-            chain, so a binder-target complex is scored on the binder alone.
+            chain. Only that chain is passed to PyRosetta, so a binder cut from a binder-target
+            complex is scored as if isolated: target residues neither count nor bury its surface.
         max_sap_score (float): SAP score mapped to the worst score 1.0; the score is
             ``min(1, sap / max_sap_score)``. SAP is size-dependent, so tune per design length.
         pyrosetta_config (PyRosettaSAPConfig): PyRosetta SAP runtime settings.
@@ -225,8 +226,9 @@ def pyrosetta_sap_constraint(
 ) -> list[ConstraintOutput]:
     """Score one chain's SAP score (lower is more soluble).
 
-    SAP is summed over ``chain`` of the attached structure and mapped to
-    ``min(1, sap / max_sap_score)``.
+    ``chain`` is cut out of the attached structure (``Structure.select_chain``) and SAP is
+    computed on that chain alone, so other chains add no residues and no burial context.
+    The SAP score is mapped to ``min(1, sap / max_sap_score)``.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal 1-tuples whose
@@ -255,9 +257,7 @@ def pyrosetta_sap_constraint(
     chains = [config.chain or s.get_chain_ids()[0] for s in structures]
     output = run_pyrosetta_sap(
         PyRosettaSAPInput(
-            inputs=[
-                ScoringStructureInput(structure=s, chains_to_score=[c]) for s, c in zip(structures, chains, strict=True)
-            ]
+            inputs=[ScoringStructureInput(structure=s.select_chain(c)) for s, c in zip(structures, chains, strict=True)]
         ),
         config.pyrosetta_config,
     )

@@ -65,17 +65,20 @@ def test_dssp_rejects_inverted_range():
         DSSPSecondaryStructureConstraintConfig(min_sheet_pct=50.0, max_sheet_pct=10.0)
 
 
-@pytest.mark.parametrize("sap,expected", [(10.0, 0.25), (80.0, 1.0)])
-def test_sap_scores_first_chain_of_attached_complex(sap, expected):
-    config = PyRosettaSAPConstraintConfig(max_sap_score=40.0)
+@pytest.mark.parametrize("chain,scored,sap,expected", [(None, "A", 10.0, 0.25), ("B", "B", 80.0, 1.0)])
+def test_sap_scores_one_chain_cut_from_attached_complex(chain, scored, sap, expected):
+    config = PyRosettaSAPConstraintConfig(chain=chain, max_sap_score=40.0)
     with patch(
         f"{_MODULE}.run_pyrosetta_sap", return_value=SimpleNamespace(results=[SimpleNamespace(sap_score=sap)])
     ) as mock:
         [result] = pyrosetta_sap_constraint([_carrier("AB")], config)
 
-    assert list(mock.call_args[0][0].inputs[0].chains_to_score.chains) == ["A"]
+    # PyRosetta sees only the scored chain, so the partner adds no burial context.
+    sap_input = mock.call_args[0][0].inputs[0]
+    assert sap_input.structure.get_chain_ids() == [scored]
+    assert sap_input.chains_to_score is None
     assert result.score == pytest.approx(expected)
-    assert result.metadata == {"sap_score": sap, "sap_chain": "A"}
+    assert result.metadata == {"sap_score": sap, "sap_chain": scored}
 
 
 def test_pdockq2_defaults_to_first_chain_as_binder():
