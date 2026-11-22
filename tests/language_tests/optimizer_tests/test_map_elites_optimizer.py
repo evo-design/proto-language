@@ -84,6 +84,13 @@ def test_archive_fills_cells_and_results_are_distinct() -> None:
     assert set(archive[0]["descriptor_scores"]) == {"gc"}
 
 
+def test_duplicate_children_are_scored_once() -> None:
+    opt = _build(["gc"], num_iterations=2)
+    opt.generators[0].sample = lambda: None  # type: ignore[method-assign]  # children stay copies of the lone elite
+    assert _run_recording_pool_sizes(opt) == [1, 1, 1]
+    assert len(opt.archive) == 1
+
+
 def test_selection_spreads_across_descriptor_space() -> None:
     opt = _build(["gc"], num_iterations=1)
     seq = [Sequence("AAAA", sequence_type="dna")]

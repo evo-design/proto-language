@@ -173,17 +173,10 @@ class MAPElitesOptimizer(Optimizer):
         """Seed the archive from the starting pool, then iterate mutate-score-insert."""
         self._prepare_run()
         self.archive = {}
-        pools = [segment.proposal_sequences for segment in self.segments]
-        # Skip scoring a length-only (empty) starting pool; score each distinct start once.
-        if all(seq.sequence for pool in pools for seq in pool):
-            keys = list(zip(*([seq.sequence for seq in pool] for pool in pools), strict=True))
-            keep = [keys.index(key) for key in dict.fromkeys(keys)]
-            for segment, pool in zip(self.segments, pools, strict=True):
-                segment.proposal_sequences = [pool[i] for i in keep]
+        # Skip scoring a length-only (empty) starting pool.
+        if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
             self._score_and_insert()
         self._save_snapshot(0)
-        for segment, pool in zip(self.segments, pools, strict=True):
-            segment.proposal_sequences = pool
         for step in range(1, self.num_steps + 1):
             if self.archive:
                 elites = list(self.archive.values())
@@ -203,6 +196,7 @@ class MAPElitesOptimizer(Optimizer):
     def _score_and_insert(self) -> None:
         """Score the proposal pool and place each accepted proposal in its descriptor cell.
 
+        Each distinct proposal is scored once and its results are copied to its duplicates.
         Descriptor and fitness scores are read from each proposal's constraint metadata,
         which is written even when the compiler groups scorers into one backend call.
         Fitness sums the weighted scores of the non-descriptor scoring constraints.
@@ -210,7 +204,7 @@ class MAPElitesOptimizer(Optimizer):
         Raises:
             ValueError: If a descriptor score falls outside [0, 1].
         """
-        self.score_energy()
+        self._score_distinct_proposals()
         bins = self.config.bins_per_descriptor
         population = [s.proposal_sequences for s in self.segments]
         segments = list(self.segments)
