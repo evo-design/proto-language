@@ -32,6 +32,32 @@ from proto_language.utils.sequence_matrices import (
 logger = logging.getLogger(__name__)
 
 
+def _recombination(energies: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Pick the samples that update a trajectory and their recombination weights.
+
+    The best ``len(weights)`` samples by energy are recombined with ``weights``. Samples that
+    failed a filter have infinite energy; when fewer than ``len(weights)`` passed, only the
+    passing ones are recombined, with the leading weights renormalized, so failed samples do
+    not pull the mean toward rejected regions. With enough passing samples this is the
+    standard selection.
+
+    Args:
+        energies (np.ndarray): One trajectory's sample energies, ``(lambda,)``.
+        weights (np.ndarray): Recombination weights for the best ``mu`` samples, summing to 1.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: Indices of the selected samples, best first, and their
+            weights (summing to 1). Both are empty when no sample passed.
+    """
+    order = np.argsort(energies, kind="stable")
+    selected = order[: min(len(weights), int(np.isfinite(energies).sum()))]
+    if len(selected) == len(weights):
+        return selected, weights  # Not renormalized, so the standard update is reproduced exactly
+    if not len(selected):
+        return selected, weights[:0]
+    return selected, weights[: len(selected)] / weights[: len(selected)].sum()
+
+
 class CMAESOptimizerConfig(PlateauStopConfig):
     """Configuration for separable CMA-ES logit search.
 
@@ -93,7 +119,7 @@ class CMAESOptimizer(Optimizer):
     Each trajectory adapts a Gaussian mean, diagonal covariance and step size over the
     flattened ``(L, |vocab|)`` logits, starting from the target's logits (else its one-hot, else zeros).
     Samples are decoded by the ``PositionWeightGenerator`` and scored with ``score_energy``;
-    the best half of each generation updates the distribution. Results are each
+    the best half of each generation's passing samples updates the distribution. Results are each
     trajectory's best decoded sequence and energy, with the trajectory's current mean as
     ``logits``: the learned position-weight matrix, reusable by a later stage.
 
@@ -238,26 +264,28 @@ class CMAESOptimizer(Optimizer):
             energies = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
 
             for k in range(K):
-                if all(o != "accepted" for o in self._proposal_outcomes[k * lam : (k + 1) * lam]):
+                selected, w_k = _recombination(energies[k], w)
+                if not len(selected):
                     # Every sample failed a filter, so there is no ranking to learn from; keep the distribution.
                     logger.warning(
                         f"CMAESOptimizer step {step}: trajectory {k} had no passing samples; skipping update"
                     )
                     continue
-                order = np.argsort(energies[k], kind="stable")
-                if energies[k, order[0]] < best_energies[k]:
-                    best_energies[k] = float(energies[k, order[0]])
-                    best[k] = copy.deepcopy(target.proposal_sequences[k * lam + order[0]])
-                y_w = w @ y[k, order[:mu]]
+                if energies[k, selected[0]] < best_energies[k]:
+                    best_energies[k] = float(energies[k, selected[0]])
+                    best[k] = copy.deepcopy(target.proposal_sequences[k * lam + selected[0]])
+                # Equals mu_eff unless fewer than mu samples passed and the weights were renormalized.
+                mu_eff_k = 1.0 / float(np.sum(w_k**2))
+                y_w = w_k @ y[k, selected]
                 mean[k] += sigma[k] * y_w
-                p_s[k] = (1 - c_s) * p_s[k] + math.sqrt(c_s * (2 - c_s) * mu_eff) * y_w / np.sqrt(cov[k])
+                p_s[k] = (1 - c_s) * p_s[k] + math.sqrt(c_s * (2 - c_s) * mu_eff_k) * y_w / np.sqrt(cov[k])
                 ps_norm = float(np.linalg.norm(p_s[k]))
                 h_s = ps_norm / math.sqrt(1 - (1 - c_s) ** (2 * step)) < (1.4 + 2 / (n + 1)) * chi_n
-                p_c[k] = (1 - c_c) * p_c[k] + h_s * math.sqrt(c_c * (2 - c_c) * mu_eff) * y_w
+                p_c[k] = (1 - c_c) * p_c[k] + h_s * math.sqrt(c_c * (2 - c_c) * mu_eff_k) * y_w
                 # (1 - h_s) term compensates the variance lost when p_c's update is stalled (Hansen 2016).
                 delta_h = (1 - h_s) * c_c * (2 - c_c)
                 cov[k] = (
-                    (1 + c_1 * delta_h - c_1 - c_mu) * cov[k] + c_1 * p_c[k] ** 2 + c_mu * (w @ y[k, order[:mu]] ** 2)
+                    (1 + c_1 * delta_h - c_1 - c_mu) * cov[k] + c_1 * p_c[k] ** 2 + c_mu * (w_k @ y[k, selected] ** 2)
                 )
                 sigma[k] *= math.exp(c_s / d_s * (ps_norm / chi_n - 1))
 

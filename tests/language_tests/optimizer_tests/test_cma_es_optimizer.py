@@ -17,6 +17,7 @@ from proto_language.generator import (
     RandomProteinGeneratorConfig,
 )
 from proto_language.optimizer import CMAESOptimizer, CMAESOptimizerConfig
+from proto_language.optimizer.cma_es_optimizer import _recombination
 
 
 class _Cfg(BaseModel):
@@ -180,3 +181,19 @@ def test_stops_early(config: dict[str, Any], deadline: float | None, reason: str
             program.run(deadline=time.time() + deadline)
 
     assert (opt.history[-1]["time_step"], opt.history[-1]["optimizer"]["stop_reason"]) == (last_step, reason)
+
+
+def test_recombination_uses_only_passing_samples() -> None:
+    """With mu passing samples the standard weights are kept as-is; with fewer, only passing samples are used."""
+    weights = np.array([0.5, 0.3, 0.2])
+    inf = float("inf")
+
+    selected, w = _recombination(np.array([3.0, 1.0, inf, 2.0, 0.5, inf]), weights)
+    assert selected.tolist() == [4, 1, 3] and w is weights
+
+    selected, w = _recombination(np.array([inf, 1.0, inf, inf, 0.5, inf]), weights)
+    assert selected.tolist() == [4, 1]
+    np.testing.assert_allclose(w, [0.625, 0.375])
+
+    selected, w = _recombination(np.full(4, inf), weights)
+    assert len(selected) == 0 and len(w) == 0
