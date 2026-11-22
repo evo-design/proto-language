@@ -15,6 +15,28 @@ if TYPE_CHECKING:
     from proto_language.core.sequence import Sequence
 
 
+def one_hot_matrix(sequence: str, vocab: list[str]) -> np.ndarray:
+    """Return a ``(len(sequence), len(vocab))`` float one-hot matrix of ``sequence`` in ``vocab`` order.
+
+    Args:
+        sequence (str): Sequence; each character must be in ``vocab``.
+        vocab (list[str]): Symbol order of the columns.
+
+    Returns:
+        np.ndarray: One-hot matrix with shape ``(len(sequence), len(vocab))``.
+
+    Raises:
+        KeyError: If a character of ``sequence`` is not in ``vocab``.
+
+    Examples:
+        >>> one_hot_matrix("CA", ["A", "C"]).tolist()  # [[0.0, 1.0], [1.0, 0.0]]
+    """
+    index = {symbol: i for i, symbol in enumerate(vocab)}
+    matrix = np.zeros((len(sequence), len(vocab)))
+    matrix[np.arange(len(sequence)), [index[symbol] for symbol in sequence]] = 1.0
+    return matrix
+
+
 def one_hot_protein_matrix(sequence: str) -> list[list[float]]:
     """Return an exact (1.0, 0.0) one-hot matrix in ``PROTEIN_AMINO_ACIDS`` order.
 
@@ -30,13 +52,7 @@ def one_hot_protein_matrix(sequence: str) -> list[list[float]]:
     """
     from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
 
-    aa_index = {aa: i for i, aa in enumerate(PROTEIN_AMINO_ACIDS)}
-    n = len(PROTEIN_AMINO_ACIDS)
-    rows: list[list[float]] = []
-    for aa in sequence:
-        row = [0.0] * n
-        row[aa_index[aa]] = 1.0
-        rows.append(row)
+    rows: list[list[float]] = one_hot_matrix(sequence, list(PROTEIN_AMINO_ACIDS)).tolist()
     return rows
 
 

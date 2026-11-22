@@ -265,6 +265,8 @@ from proto_language.optimizer import (
     OptimizerSpec,
     RejectionSamplingOptimizer,
     RejectionSamplingOptimizerConfig,
+    SurrogateOptimizer,
+    SurrogateOptimizerConfig,
     optimizer,
 )
 from proto_language.utils.base import ConfigField
@@ -532,6 +534,8 @@ __all__ = [
     "BeamState",
     "RejectionSamplingOptimizer",
     "RejectionSamplingOptimizerConfig",
+    "SurrogateOptimizer",
+    "SurrogateOptimizerConfig",
     "CyclingOptimizer",
     "CyclingOptimizerConfig",
     "GradientOptimizer",

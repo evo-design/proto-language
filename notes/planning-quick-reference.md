@@ -43,6 +43,7 @@ final_biological_design_plan.md       → final review → implement
 | Single segment, no gradient path, position-weight logits       | Separable CMA-ES over logits (`cma-es`)                               |
 | Pareto trade-off panel (GA `nsga2-constrained` ranks filters)  | Rejection sampling / GA with `survivor_selection="nsga2"`             |
 | Diverse panel spanning one or two descriptor scores            | MAP-Elites (`map-elites`, `descriptor_constraints`)                   |
+| Expensive scorer, cheap proposals                              | Surrogate-assisted search (`surrogate`)                               |
 | Multiple branches fit different phases                         | Compose (broad-then-narrow, generate-then-verify, coarse-then-fine)   |
 | No branch fits                                                 | Upstream choices are wrong — return to generator/constraint selection |
 
