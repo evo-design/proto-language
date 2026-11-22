@@ -81,22 +81,39 @@ def test_sap_scores_one_chain_cut_from_attached_complex(chain, scored, sap, expe
     assert result.metadata == {"sap_score": sap, "sap_chain": scored}
 
 
-def test_pdockq2_defaults_to_first_chain_as_binder():
+@pytest.mark.parametrize(
+    "config,binder,targets",
+    [
+        (PDockQ2ConstraintConfig(), "A", ["B", "C"]),
+        (PDockQ2ConstraintConfig(target_chains=["C"]), "A", ["C"]),
+        # The default binder skips listed targets instead of colliding with them.
+        (PDockQ2ConstraintConfig(target_chains=["A"]), "B", ["A"]),
+    ],
+)
+def test_pdockq2_resolves_binder_and_target_chains(config, binder, targets):
     with patch(
         f"{_MODULE}.run_pdockq2", return_value=SimpleNamespace(metrics=SimpleNamespace(pdockq2=0.7))
     ) as mock_score:
-        [result] = pdockq2_constraint([_carrier("ABC")], PDockQ2ConstraintConfig())
+        [result] = pdockq2_constraint([_carrier("ABC")], config)
 
     pdockq2_input = mock_score.call_args[0][0]
-    assert pdockq2_input.binder_chain.chain == "A"
-    assert list(pdockq2_input.target_chains.chains) == ["B", "C"]
+    assert pdockq2_input.binder_chain.chain == binder
+    assert list(pdockq2_input.target_chains.chains) == targets
     assert result.score == pytest.approx(0.3)
+    assert result.metadata == {"pdockq2": 0.7, "binder_chain": binder, "target_chains": targets}
     assert not result.structures
 
 
-def test_pdockq2_requires_multiple_chains():
-    with pytest.raises(ValueError, match="at least two"):
-        pdockq2_constraint([_carrier("A")], PDockQ2ConstraintConfig())
+@pytest.mark.parametrize(
+    "chain_ids,config,match",
+    [
+        ("A", PDockQ2ConstraintConfig(), "at least two"),
+        ("AB", PDockQ2ConstraintConfig(target_chains=["A", "B"]), "no chain for the binder"),
+    ],
+)
+def test_pdockq2_rejects_complex_without_binder_and_target(chain_ids, config, match):
+    with pytest.raises(ValueError, match=match):
+        pdockq2_constraint([_carrier(chain_ids)], config)
 
 
 @pytest.mark.parametrize(

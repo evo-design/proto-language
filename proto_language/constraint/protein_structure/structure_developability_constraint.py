@@ -12,7 +12,7 @@ earlier stage). A missing structure raises.
 Constraints:
 - dssp-secondary-structure: DSSP helix/sheet/loop percentages of one chain vs. target ranges.
 - pyrosetta-sap: PyRosetta Spatial Aggregation Propensity of one chain (solubility proxy).
-- pdockq2: pDockQ2 interface quality of a multi-chain complex.
+- pdockq2: pDockQ2 interface quality of a multi-chain complex (needs its PAE matrix).
 
 Examples:
     Fold a binder with its target, then keep the binder mostly helical:
@@ -278,20 +278,21 @@ class PDockQ2ConstraintConfig(BaseConfig):
     """Config for the pDockQ2 interface-quality constraint.
 
     Attributes:
-        binder_chain (str | None): Binder chain in the attached complex; ``None`` uses its first chain.
-        target_chains (list[str] | None): Target chains; ``None`` uses every other chain.
+        binder_chain (str | None): Binder chain in the attached complex; ``None`` uses its first
+            chain not listed in ``target_chains``.
+        target_chains (list[str] | None): Target chains; ``None`` uses every chain except the binder.
         distance_cutoff (float): CA-CA distance cutoff (Å) for interface contacts.
     """
 
     binder_chain: str | None = ConfigField(
         default=None,
         title="Binder Chain",
-        description="Binder chain in the attached complex; empty uses its first chain.",
+        description="Binder chain in the attached complex; None uses its first non-target chain.",
     )
     target_chains: list[str] | None = ConfigField(
         default=None,
         title="Target Chains",
-        description="Target chains in the attached complex; empty uses every other chain.",
+        description="Target chains in the attached complex; None uses every chain except the binder.",
     )
     distance_cutoff: float = ConfigField(
         default=8.0,
@@ -329,8 +330,10 @@ def pdockq2_constraint(
     """Score interface quality of the attached complex with pDockQ2 (score = 1 - pDockQ2).
 
     The attached structure needs pLDDT B-factors and the PAE matrix at
-    ``metrics['pae']``; predictors emit it only with ``include_pae_matrix=True``
-    (``ipsae`` sets it, so an ``ipsae`` constraint listed first attaches a usable complex).
+    ``metrics['pae']``, which predictors emit only with ``include_pae_matrix=True``: set it
+    on the structure-predicting constraint's tool config, e.g. ``structure-plddt`` with
+    ``{"structure_tool": "boltz2", "boltz2_config": {"include_pae_matrix": True}}``.
+    Without it pDockQ2 raises ``structure.metrics['pae'] is missing``.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal 1-tuples whose
@@ -342,7 +345,8 @@ def pdockq2_constraint(
             / ``binder_chain`` / ``target_chains`` metadata.
 
     Raises:
-        ValueError: If a proposal has no attached structure or fewer than two chains.
+        ValueError: If a proposal has no attached structure, fewer than two chains, no
+            chain left for the binder, or no PAE matrix.
 
     Examples:
         >>> from proto_language.core import Constraint, Segment
@@ -361,7 +365,10 @@ def pdockq2_constraint(
         chain_ids = structure.get_chain_ids()
         if len(chain_ids) < 2:
             raise ValueError("pdockq2 requires an attached complex with at least two chains.")
-        binder = config.binder_chain or chain_ids[0]
+        listed_targets = config.target_chains or []
+        binder = config.binder_chain or next((c for c in chain_ids if c not in listed_targets), None)
+        if binder is None:
+            raise ValueError(f"pdockq2: target_chains {listed_targets} leave no chain for the binder.")
         targets = config.target_chains or [c for c in chain_ids if c != binder]
         output = run_pdockq2(
             PDockQ2Input(
