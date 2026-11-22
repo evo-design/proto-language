@@ -23,8 +23,6 @@ from pydantic import field_validator
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.rna_splicing.splice_positions import as_position_list, peak_windows
 from proto_language.constraint.rna_splicing.splice_transformer_target import (
-    ChannelPosition,
-    TermWeigher,
     apply_target_window,
     remap_positions,
     splice_target_window_start,
@@ -166,12 +164,14 @@ def splice_transformer_intron_boundary_gradient_backward(
 
     The loss is the forward score ``1 - combined``. Peak search (``max`` over each site's
     window) and ``reduction="min"`` are piecewise linear, so the gradient flows through the
-    active row and the active site group (a subgradient); the loss stays exact.
+    active row and the active site group (a subgradient); the loss stays exact. With
+    ``peak_search_radius > 0`` a forward-only pass first finds the peak rows, so only those
+    are differentiated. ``metrics`` mirror the forward ``metadata`` keys.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One ``(left_flank, intron_core,
             right_flank)`` tuple per proposal. The intron core carries ``(L, 4)`` logits; a flank
-            without logits is treated as fixed and gets a zero gradient.
+            without logits is treated as fixed (needs ``soft=1`` or ``hard=1``) and gets a zero gradient.
         config (SpliceTransformerIntronBoundaryConfig): Validated constraint configuration.
         temperature (float | None): Optimizer-scheduled temperature; defaults to ``config.temperature``.
         soft (float): Optimizer-scheduled soft-sequence mixing coefficient.
@@ -182,52 +182,35 @@ def splice_transformer_intron_boundary_gradient_backward(
         list[GradientConstraintOutput]: One result per proposal; ``gradient`` is a three-tuple
             aligned with the segments and ``loss`` equals the forward score.
     """
-
-    def plan(target_length: int) -> tuple[int, list[ChannelPosition], TermWeigher, dict[str, Any]]:
-        window_start = splice_target_window_start(target_length, config.donor_pos, config.acceptor_pos)
-        donor_windows = peak_windows(
-            remap_positions(config.donor_pos, window_start), config.peak_search_radius, SPLICE_TRANSFORMER_TARGET_LENGTH
-        )
-        acceptor_windows = peak_windows(
-            remap_positions(config.acceptor_pos, window_start),
-            config.peak_search_radius,
-            SPLICE_TRANSFORMER_TARGET_LENGTH,
-        )
-        groups = [("DONOR", donor_windows), ("ACCEPTOR", acceptor_windows)]
-        keys = list(dict.fromkeys((channel, row) for channel, windows in groups for w in windows for row in w))
-
-        def weigh(values: dict[ChannelPosition, float]) -> dict[ChannelPosition, float]:
-            # Per site, the first row attaining the max (np.max semantics); per group, the site mean.
-            peaks = [
-                [(channel, w[int(np.argmax([values[(channel, row)] for row in w]))]) for w in windows]
-                for channel, windows in groups
-            ]
-            means = [sum(values[key] for key in group) / len(group) for group in peaks]
-            if config.reduction == "min":
-                # min() keeps the donor on ties, as in forward.
-                group_shares = [1.0, 0.0] if means[0] <= means[1] else [0.0, 1.0]
-            else:
-                group_shares = [0.5, 0.5]
-            weights: dict[ChannelPosition, float] = {}
-            for group, share in zip(peaks, group_shares, strict=True):
-                for key in group:
-                    weights[key] = weights.get(key, 0.0) + share / len(group)
-            return weights
-
-        return window_start, keys, weigh, {"reduction": config.reduction}
-
-    return splice_transformer_window_backward(
+    outputs = splice_transformer_window_backward(
         input_sequences,
         left_context=config.left_context,
         right_context=config.right_context,
-        plan=plan,
-        score_key="splice_transformer_intron_boundary_score",
+        site_groups=[("DONOR", config.donor_pos), ("ACCEPTOR", config.acceptor_pos)],
+        peak_search_radius=config.peak_search_radius,
+        reduction=config.reduction,
         direction="max",
         temperature=config.temperature if temperature is None else temperature,
         soft=soft,
         hard=hard,
         device=config.splice_transformer_config.device,
     )
+    results = []
+    for output in outputs:
+        donor_prob, acceptor_prob = output.group_probabilities
+        metrics = {
+            "donor_pos": config.donor_pos,
+            "acceptor_pos": config.acceptor_pos,
+            "windowed_donor_pos": remap_positions(config.donor_pos, output.window_start),
+            "windowed_acceptor_pos": remap_positions(config.acceptor_pos, output.window_start),
+            "target_window_start": output.window_start,
+            "reduction": config.reduction,
+            "donor_score": 1.0 - donor_prob,
+            "acceptor_score": 1.0 - acceptor_prob,
+            "total_splice_score": output.loss,
+        }
+        results.append(GradientConstraintOutput(gradient=output.gradient, loss=output.loss, metrics=metrics))
+    return results
 
 
 @constraint(

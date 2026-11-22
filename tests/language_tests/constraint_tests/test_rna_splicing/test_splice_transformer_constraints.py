@@ -339,8 +339,11 @@ def test_boundary_requires_a_site_of_each_kind(field):
 # --- Backward (gradient) mode ---
 
 _TARGET_MODULE = "proto_language.constraint.rna_splicing.splice_transformer_target"
-_RNG = np.random.default_rng(0)
-_PROBS = _RNG.uniform(0.0, 1.0, size=(SPLICE_TRANSFORMER_TARGET_LENGTH, 18))
+_DONOR, _ACCEPTOR, _BRAIN = (SPLICE_CHANNEL_INDEX[name] for name in ("DONOR", "ACCEPTOR", "BRAIN"))
+_CONTEXTS = {
+    "left_context": "A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+    "right_context": "A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+}
 
 
 def _term_gradient(channel: int, row: int) -> np.ndarray:
@@ -350,189 +353,156 @@ def _term_gradient(channel: int, row: int) -> np.ndarray:
     return grad
 
 
-def _fake_gradient_tool(tool_input, tool_config):
-    """Answer each single-position term with _PROBS and _term_gradient."""
-    results = []
-    for candidate in tool_input.inputs:
-        metadata = GradientMetadata.from_input(
-            candidate.logits.root, vocab=["A", "C", "G", "T"], temperature=tool_input.temperature
-        )
-        terms = []
-        for term in tool_config.gradient_terms:
-            assert term.position_start == term.position_end
-            channel, row = SPLICE_CHANNEL_INDEX[term.channel], term.position_start - 1
-            terms.append(
-                SpliceTransformerTermGradient(
-                    term=term,
-                    term_value=float(_PROBS[row, channel]),
-                    gradient=_term_gradient(channel, row).tolist(),
-                    metadata=metadata,
-                )
+def _fake_gradient_tool(probs: np.ndarray):
+    """Answer each single-row term with ``probs`` and, when asked for gradients, _term_gradient."""
+
+    def run(tool_input, tool_config):
+        results = []
+        for candidate in tool_input.inputs:
+            metadata = GradientMetadata.from_input(
+                candidate.logits.root, vocab=["A", "C", "G", "T"], temperature=tool_input.temperature
             )
-        results.append(SpliceTransformerGradientResult(terms=terms, metrics={"target_length": 1000}))
-    return SpliceTransformerGradientOutput(results=results, vocab=["A", "C", "G", "T"])
+            terms = []
+            for term in tool_config.gradient_terms:
+                assert term.position_start == term.position_end
+                channel, row = SPLICE_CHANNEL_INDEX[term.channel], term.position_start - 1
+                gradient = _term_gradient(channel, row).tolist() if tool_config.compute_gradient else None
+                terms.append(
+                    SpliceTransformerTermGradient(
+                        term=term, term_value=float(probs[row, channel]), gradient=gradient, metadata=metadata
+                    )
+                )
+            results.append(SpliceTransformerGradientResult(terms=terms, metrics={"target_length": 1000}))
+        return SpliceTransformerGradientOutput(results=results, vocab=["A", "C", "G", "T"])
+
+    return run
 
 
-def _one_hot_segments(lengths: tuple[int, ...]) -> tuple[Sequence, ...]:
+def _one_hot_segments(rng: np.random.Generator, lengths: tuple[int, ...]) -> tuple[Sequence, ...]:
     segments = []
     for length in lengths:
-        idx = _RNG.integers(0, 4, size=length)
+        idx = rng.integers(0, 4, size=length)
         seq = Sequence("".join("ACGT"[i] for i in idx), sequence_type="dna")
         seq.logits = np.eye(4)[idx]
         segments.append(seq)
     return tuple(segments)
 
 
-def _forward_and_backward(module: str, forward, backward, segments, config):
-    """Run forward on the windowed _PROBS prediction and backward on the fake gradient tool."""
-    with patch(f"{module}.run_splice_transformer", return_value=SimpleNamespace(prediction=[_PROBS.tolist()])):
+def _forward_and_backward(forward, backward, segments, config, probs):
+    """Run forward on ``probs`` and backward on the fake tool; check the loss and metrics mirror forward."""
+    with patch(
+        f"{forward.__module__}.run_splice_transformer", return_value=SimpleNamespace(prediction=[probs.tolist()])
+    ):
         (forward_result,) = forward([segments], config)
-    with patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool) as mock_run:
+    with patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool(probs)) as mock_run:
         (backward_result,) = backward([segments], config=config, temperature=0.5, hard=1.0)
-    return forward_result, backward_result, mock_run
+    assert backward_result.loss == pytest.approx(forward_result.score, abs=1e-9)
+    assert backward_result.metrics.keys() == forward_result.metadata.keys()
+    for key, value in backward_result.metrics.items():
+        assert value == (
+            pytest.approx(forward_result.metadata[key]) if isinstance(value, float) else forward_result.metadata[key]
+        )
+    assert [g.shape for g in backward_result.gradient] == [(len(seq.sequence), 4) for seq in segments]
+    return backward_result, [call.args for call in mock_run.call_args_list]
 
 
 @pytest.mark.parametrize(("tissue", "direction"), [("AVERAGE", "max"), ("BRAIN", "min")])
-def test_specificity_backward_loss_matches_forward(tissue, direction):
-    segments = _one_hot_segments((300, 700, 200))  # 1200 bp, windowed
+def test_specificity_backward_matches_forward(tissue, direction):
+    rng = np.random.default_rng(0)
+    probs = rng.uniform(size=(SPLICE_TRANSFORMER_TARGET_LENGTH, 18))
+    segments = _one_hot_segments(rng, (300, 700, 200))  # 1200 bp, windowed
     config = SpliceTransformerSpecificityConfig(
-        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        splice_pos=[400, 650, 400],
-        tissue=tissue,
-        direction=direction,
+        **_CONTEXTS, splice_pos=[400, 650, 400], tissue=tissue, direction=direction
     )
-    forward_result, backward_result, mock_run = _forward_and_backward(
-        "proto_language.constraint.rna_splicing.splice_transformer_specificity",
-        splice_transformer_specificity,
-        splice_transformer_specificity_gradient_backward,
-        segments,
-        config,
+    result, calls = _forward_and_backward(
+        splice_transformer_specificity, splice_transformer_specificity_gradient_backward, segments, config, probs
     )
-    assert backward_result.loss == pytest.approx(forward_result.score, abs=1e-9)
-    tool_input, tool_config = mock_run.call_args[0]
+    ((tool_input, tool_config),) = calls
+    channels = range(3, 18) if tissue == "AVERAGE" else [_BRAIN]
     assert tool_input.temperature == 0.5 and tool_config.hard == 1.0
-    assert len(tool_config.gradient_terms) == 2 * (15 if tissue == "AVERAGE" else 1)
-
-
-def test_specificity_backward_gradient_is_windowed_per_segment():
-    segments = _one_hot_segments((300, 700, 200))
-    config = SpliceTransformerSpecificityConfig(
-        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        splice_pos=[400, 650, 400],
-        tissue="BRAIN",
-        direction="max",
-    )
-    _, backward_result, _ = _forward_and_backward(
-        "proto_language.constraint.rna_splicing.splice_transformer_specificity",
-        splice_transformer_specificity,
-        splice_transformer_specificity_gradient_backward,
-        segments,
-        config,
-    )
-    window_start = backward_result.metrics["target_window_start"]
-    assert [g.shape for g in backward_result.gradient] == [(300, 4), (700, 4), (200, 4)]
-    full = np.concatenate(backward_result.gradient)
-    brain = SPLICE_CHANNEL_INDEX["BRAIN"]
-    # d(1 - mean)/dp = -w per occurrence: position 400 counted twice, 650 once.
+    assert len(tool_config.gradient_terms) == 2 * len(channels)
+    # d(mean)/dp = w per occurrence: position 400 counted twice, 650 once, tissues averaged.
+    start = result.metrics["target_window_start"]
+    sign = -1.0 if direction == "max" else 1.0
     expected = np.zeros((1200, 4))
-    expected[window_start : window_start + 1000] = (
-        -(2 * _term_gradient(brain, 400 - window_start) + _term_gradient(brain, 650 - window_start)) / 3
+    expected[start : start + 1000] = (
+        sign
+        * sum(2 * _term_gradient(c, 400 - start) + _term_gradient(c, 650 - start) for c in channels)
+        / (3 * len(channels))
     )
-    np.testing.assert_allclose(full, expected)
+    np.testing.assert_allclose(np.concatenate(result.gradient), expected)
 
 
-@pytest.mark.parametrize("reduction", ["mean", "min"])
-def test_boundary_backward_loss_matches_forward(reduction):
-    segments = _one_hot_segments((200, 600, 200))
+@pytest.mark.parametrize(
+    ("reduction", "donor_pos", "acceptor_pos"),
+    [("mean", [199, 205], [800]), ("min", [199, 205], [800]), ("min", [199, 205], [-200])],
+    ids=["mean", "min", "negative-position"],
+)
+def test_boundary_backward_matches_forward_and_differentiates_only_peaks(reduction, donor_pos, acceptor_pos):
+    rng = np.random.default_rng(1)
+    probs = rng.uniform(size=(SPLICE_TRANSFORMER_TARGET_LENGTH, 18))
+    segments = _one_hot_segments(rng, (200, 600, 200))  # exactly 1000 bp, so -200 is row 800
     config = SpliceTransformerIntronBoundaryConfig(
-        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        donor_pos=[199, 205],
-        acceptor_pos=[800],
-        reduction=reduction,
-        peak_search_radius=2,
+        **_CONTEXTS, donor_pos=donor_pos, acceptor_pos=acceptor_pos, reduction=reduction, peak_search_radius=2
     )
-    forward_result, backward_result, _ = _forward_and_backward(
-        "proto_language.constraint.rna_splicing.splice_transformer_intron_boundary",
+    result, calls = _forward_and_backward(
         splice_transformer_intron_boundary,
         splice_transformer_intron_boundary_gradient_backward,
         segments,
         config,
+        probs,
     )
-    assert backward_result.loss == pytest.approx(forward_result.score, abs=1e-9)
-    assert [g.shape for g in backward_result.gradient] == [(200, 4), (600, 4), (200, 4)]
-
-
-def test_boundary_backward_gradient_follows_peak_rows():
-    segments = _one_hot_segments((200, 600, 200))
-    config = SpliceTransformerIntronBoundaryConfig(
-        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        donor_pos=[199],
-        acceptor_pos=[800],
-        peak_search_radius=2,
+    peaks = [
+        [(channel, pos - 2 + int(np.argmax(probs[pos - 2 : pos + 3, channel]))) for pos in positions]
+        for channel, positions in ((_DONOR, [199, 205]), (_ACCEPTOR, [800]))
+    ]
+    # A forward-only pass over all 15 window rows, then gradients for the 3 peak rows only.
+    assert [(cfg.compute_gradient, len(cfg.gradient_terms)) for _, cfg in calls] == [(False, 15), (True, 3)]
+    means = [np.mean([probs[row, channel] for channel, row in group]) for group in peaks]
+    shares = [0.5, 0.5] if reduction == "mean" else [float(means[0] <= means[1]), float(means[0] > means[1])]
+    expected = -sum(
+        share / len(group) * _term_gradient(*key) for group, share in zip(peaks, shares, strict=True) for key in group
     )
-    _, backward_result, _ = _forward_and_backward(
-        "proto_language.constraint.rna_splicing.splice_transformer_intron_boundary",
-        splice_transformer_intron_boundary,
-        splice_transformer_intron_boundary_gradient_backward,
-        segments,
-        config,
-    )
-    donor, acceptor = SPLICE_CHANNEL_INDEX["DONOR"], SPLICE_CHANNEL_INDEX["ACCEPTOR"]
-    donor_row = 197 + int(np.argmax(_PROBS[197:202, donor]))
-    acceptor_row = 798 + int(np.argmax(_PROBS[798:803, acceptor]))
-    expected = -0.5 * (_term_gradient(donor, donor_row) + _term_gradient(acceptor, acceptor_row))
-    np.testing.assert_allclose(np.concatenate(backward_result.gradient), expected)
+    np.testing.assert_allclose(np.concatenate(result.gradient), expected)
+    if reduction == "min":
+        weaker = int(means[1] < means[0])
+        assert not np.concatenate(result.gradient)[[row for _, row in peaks[1 - weaker]]].any()
 
 
 def test_backward_batches_equal_length_proposals():
-    config = SpliceTransformerSpecificityConfig(
-        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        splice_pos=[400],
-        tissue="BRAIN",
-    )
-    proposals = [
-        _one_hot_segments((300, 700, 200)),
-        _one_hot_segments((300, 700, 200)),
-        _one_hot_segments((200, 600, 200)),
-    ]
-    with patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool) as mock_run:
+    rng = np.random.default_rng(2)
+    config = SpliceTransformerSpecificityConfig(**_CONTEXTS, splice_pos=[400], tissue="BRAIN")
+    proposals = [_one_hot_segments(rng, lengths) for lengths in [(300, 700, 200), (300, 700, 200), (200, 600, 200)]]
+    probs = rng.uniform(size=(SPLICE_TRANSFORMER_TARGET_LENGTH, 18))
+    with patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool(probs)) as mock_run:
         results = splice_transformer_specificity_gradient_backward(proposals, config=config)
     assert [len(call.args[0].inputs) for call in mock_run.call_args_list] == [2, 1]
     assert [len(r.gradient) for r in results] == [3, 3, 3]
 
 
 def test_backward_treats_flanks_without_logits_as_fixed():
-    """Only the intron core needs logits; fixed flanks go in as one-hot and get zero gradient."""
-    config = SpliceTransformerSpecificityConfig(
-        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        splice_pos=[250, 400],
-        tissue="BRAIN",
-    )
-    designed = _one_hot_segments((300, 700, 200))
+    """Only the intron core needs logits; fixed flanks go in as saturated one-hot and get zero gradient."""
+    rng = np.random.default_rng(3)
+    config = SpliceTransformerSpecificityConfig(**_CONTEXTS, splice_pos=[250, 400], tissue="BRAIN")
+    designed = _one_hot_segments(rng, (300, 700, 200))
     fixed_flanks = (
         Sequence(designed[0].sequence, sequence_type="dna"),
         designed[1],
         Sequence(designed[2].sequence, sequence_type="dna"),
     )
-    with patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool) as mock_run:
+    probs = rng.uniform(size=(SPLICE_TRANSFORMER_TARGET_LENGTH, 18))
+    with patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool(probs)) as mock_run:
         designed_result, fixed_result = splice_transformer_specificity_gradient_backward(
             [designed, fixed_flanks], config=config
         )
     window_start = fixed_result.metrics["target_window_start"]
     sent = np.asarray(mock_run.call_args[0][0].inputs[1].logits.root)
     assert np.array_equal(sent[: 300 - window_start].argmax(axis=1), designed[0].logits[window_start:].argmax(axis=1))
+    assert sent[0].max() == FIXED_BASE_LOGIT
     assert fixed_result.loss == pytest.approx(designed_result.loss)
-    assert fixed_result.metrics["splice_transformer_specificity_score"] == fixed_result.loss
     assert not fixed_result.gradient[0].any() and not fixed_result.gradient[2].any()
     np.testing.assert_allclose(fixed_result.gradient[1], designed_result.gradient[1])
     assert designed_result.gradient[0].any()
-    assert sent[0].max() == FIXED_BASE_LOGIT
 
 
 @pytest.mark.parametrize(
@@ -542,15 +512,12 @@ def test_backward_treats_flanks_without_logits_as_fixed():
 )
 def test_backward_rejects_fixed_segments_it_cannot_reproduce(flank, soft, hard, match):
     """Raw logits (soft < 1, hard < 1) or N (all-zero in forward) cannot stand in for a fixed segment."""
-    config = SpliceTransformerSpecificityConfig(
-        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
-        splice_pos=[400],
-        tissue="BRAIN",
-    )
-    _, core, right = _one_hot_segments((300, 700, 200))
+    config = SpliceTransformerSpecificityConfig(**_CONTEXTS, splice_pos=[400], tissue="BRAIN")
+    _, core, right = _one_hot_segments(np.random.default_rng(4), (300, 700, 200))
     with (
-        patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool),
+        patch(
+            f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool(np.zeros((1000, 18)))
+        ),
         pytest.raises(ValueError, match=match),
     ):
         splice_transformer_specificity_gradient_backward(

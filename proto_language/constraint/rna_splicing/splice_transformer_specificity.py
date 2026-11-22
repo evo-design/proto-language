@@ -19,14 +19,11 @@ from proto_tools import (
     SpliceTransformerTissue,
     run_splice_transformer,
 )
-from proto_tools import TARGET_LENGTH as SPLICE_TRANSFORMER_TARGET_LENGTH
 from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.rna_splicing.splice_positions import as_position_list
 from proto_language.constraint.rna_splicing.splice_transformer_target import (
-    ChannelPosition,
-    TermWeigher,
     apply_target_window,
     remap_positions,
     splice_target_window_start,
@@ -147,12 +144,13 @@ def splice_transformer_specificity_gradient_backward(
     """Gradient of the tissue-specificity score w.r.t. the three segments' logits.
 
     The loss is the forward score: the mean tissue probability over ``splice_pos`` (mean over
-    all 15 tissues for ``"AVERAGE"``), or one minus it for ``direction="max"``.
+    all 15 tissues for ``"AVERAGE"``), or one minus it for ``direction="max"``. ``metrics``
+    mirror the forward ``metadata`` keys.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One ``(left_flank, intron_core,
             right_flank)`` tuple per proposal. The intron core carries ``(L, 4)`` logits; a flank
-            without logits is treated as fixed and gets a zero gradient.
+            without logits is treated as fixed (needs ``soft=1`` or ``hard=1``) and gets a zero gradient.
         config (SpliceTransformerSpecificityConfig): Validated constraint configuration.
         temperature (float | None): Optimizer-scheduled temperature; defaults to ``config.temperature``.
         soft (float): Optimizer-scheduled soft-sequence mixing coefficient.
@@ -163,32 +161,34 @@ def splice_transformer_specificity_gradient_backward(
         list[GradientConstraintOutput]: One result per proposal; ``gradient`` is a three-tuple
             aligned with the segments and ``loss`` equals the forward score.
     """
+    # "AVERAGE" is the mean over all 15 tissues of the same positions, i.e. one group per tissue.
     channels = _TISSUE_CHANNELS if config.tissue == "AVERAGE" else [config.tissue]
-
-    def plan(target_length: int) -> tuple[int, list[ChannelPosition], TermWeigher, dict[str, Any]]:
-        window_start = splice_target_window_start(target_length, config.splice_pos)
-        positions = remap_positions(config.splice_pos, window_start)
-        # Each occurrence of a position (and each averaged tissue) counts equally, as in forward.
-        weights: dict[ChannelPosition, float] = {}
-        share = 1.0 / (len(positions) * len(channels))
-        for pos in positions:
-            row = pos + SPLICE_TRANSFORMER_TARGET_LENGTH if pos < 0 else pos
-            for channel in channels:
-                weights[(channel, row)] = weights.get((channel, row), 0.0) + share
-        return window_start, list(weights), lambda _values: weights, {"windowed_splice_pos": positions}
-
-    return splice_transformer_window_backward(
+    outputs = splice_transformer_window_backward(
         input_sequences,
         left_context=config.left_context,
         right_context=config.right_context,
-        plan=plan,
-        score_key="splice_transformer_specificity_score",
+        site_groups=[(channel, config.splice_pos) for channel in channels],
+        peak_search_radius=0,
+        reduction="mean",
         direction=config.direction,
         temperature=config.temperature if temperature is None else temperature,
         soft=soft,
         hard=hard,
         device=config.splice_transformer_config.device,
     )
+    return [
+        GradientConstraintOutput(
+            gradient=output.gradient,
+            loss=output.loss,
+            metrics={
+                f"specificity_direction_{config.tissue}": config.direction,
+                f"specificity_score_{config.tissue}": output.loss,
+                "windowed_splice_pos": remap_positions(config.splice_pos, output.window_start),
+                "target_window_start": output.window_start,
+            },
+        )
+        for output in outputs
+    ]
 
 
 @constraint(
