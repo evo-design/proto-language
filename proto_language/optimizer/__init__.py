@@ -6,6 +6,7 @@ from proto_language.optimizer.beam_search_optimizer import (
     BeamSearchOptimizerConfig,
     BeamState,
 )
+from proto_language.optimizer.cma_es_optimizer import CMAESOptimizer, CMAESOptimizerConfig
 from proto_language.optimizer.cycling_optimizer import CyclingOptimizer, CyclingOptimizerConfig
 from proto_language.optimizer.genetic_algorithm_optimizer import (
     GeneticAlgorithmOptimizer,
@@ -56,4 +57,7 @@ __all__ = [
     "GradientOptimizer",
     "GradientOptimizerConfig",
     "ConstraintWeightSchedule",
+    # CMA-ES Optimizer
+    "CMAESOptimizer",
+    "CMAESOptimizerConfig",
 ]
