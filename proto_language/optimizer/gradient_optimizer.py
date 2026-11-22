@@ -54,7 +54,7 @@ from proto_language.optimizer.constraint_compiler import (
 from proto_language.optimizer.constraint_compiler.esmfold_provider import pin_auto_structure_tool
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils import softmax
-from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import BaseConfig, ConfigField, PlateauStopConfig
 from proto_language.utils.gradients import MERGERS, GradientMergerName, align_norms, normalize_gradient
 from proto_language.utils.ml_optimizers import ML_OPTIMIZERS, AdamConfig, MLOptimizerType
 from proto_language.utils.scheduling import SCHEDULES, Schedule, Scheduler
@@ -110,7 +110,7 @@ class ConstraintWeightSchedule(BaseConfig):
         return self
 
 
-class GradientOptimizerConfig(BaseOptimizerConfig):
+class GradientOptimizerConfig(PlateauStopConfig):
     """Configuration for gradient-based sequence optimization.
 
     Each GradientOptimizer runs one mode (fixed or ramping soft, with optional
@@ -147,6 +147,8 @@ class GradientOptimizerConfig(BaseOptimizerConfig):
         min_lr_scale (float): Floor for effective LR scale.
         tracking_interval (int): Steps between progress snapshots.
         track_proposals (bool): Record per-proposal results in history.
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
         save_best (bool): Return the lowest-loss result instead of the last iteration; costs one extra
             gradient evaluation per stage (the final update is scored through the gradient providers).
         constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label
@@ -495,6 +497,7 @@ class GradientOptimizer(Optimizer):
     # Class attribute required by OptimizerRegistry
     config_class = GradientOptimizerConfig
     config: GradientOptimizerConfig
+    _supports_early_stop = True
 
     def __init__(
         self,
@@ -737,7 +740,8 @@ class GradientOptimizer(Optimizer):
                         best_proposals[k] = pre_update_proposals[k]
 
             # 6. At tracked steps: discretize, sync proposals→results, snapshot
-            if step % self.tracking_interval == 0 or step == self.config.num_steps:
+            stop = step < self.config.num_steps and self._should_stop()  # The last step is a full finish
+            if step % self.tracking_interval == 0 or step == self.config.num_steps or stop:
                 self.generator.sample()
                 self._sync_proposals_to_results()
                 self._save_progress_snapshot(
@@ -757,15 +761,17 @@ class GradientOptimizer(Optimizer):
                 self._log_progress(step, temp, lr)
 
             self._clear_tool_cache()
+            if stop:
+                break
 
         if self.config.save_best:
-            # Energies are pre-update, so the final update was never scored; score it once.
+            # Energies are pre-update, so the last completed update was never scored; score it once.
             final_outputs = [
                 provider.compute(
                     temperature=temp,
                     soft=soft,
                     hard=hard,
-                    step=self.config.num_steps,
+                    step=step,
                     effective_weight=self._effective_weight,
                 )
                 for provider in self._gradient_providers

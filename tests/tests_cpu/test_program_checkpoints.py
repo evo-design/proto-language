@@ -1,0 +1,248 @@
+"""Tests for Program stage-boundary checkpoints, resume, and cooperative time limits."""
+
+import json
+import logging
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from proto_tools.transforms.masking import MaskingStrategy
+
+from proto_language.constraint import gc_content_constraint
+from proto_language.core import (
+    Constraint,
+    ConstraintOutput,
+    Construct,
+    Optimizer,
+    Program,
+    Segment,
+    StagePromotionConfig,
+)
+from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
+from proto_language.optimizer import (
+    GeneticAlgorithmOptimizer,
+    GeneticAlgorithmOptimizerConfig,
+    MCMCOptimizer,
+    MCMCOptimizerConfig,
+    RejectionSamplingOptimizer,
+    RejectionSamplingOptimizerConfig,
+)
+from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
+
+# Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
+_STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
+    "mcmc": lambda steps: (MCMCOptimizer, MCMCOptimizerConfig(num_results=2, proposals_per_result=4, num_steps=steps)),
+    "ga": lambda steps: (
+        GeneticAlgorithmOptimizer,
+        GeneticAlgorithmOptimizerConfig(num_results=2, population_size=4, num_generations=steps),
+    ),
+    "rejection-sampling": lambda steps: (
+        RejectionSamplingOptimizer,
+        RejectionSamplingOptimizerConfig(num_results=2, proposal_batch_size=4, num_samples=steps),
+    ),
+}
+
+
+def _make_program(
+    num_stages: int = 2,
+    num_steps: int = 5,
+    seed: int = 7,
+    promotion: StagePromotionConfig | None = None,
+    kind: str = "mcmc",
+) -> Program:
+    segment = Segment(sequence="A" * 30, sequence_type="dna", label="seg")
+    construct = Construct([segment])
+    optimizers: list[Optimizer] = []
+    for _ in range(num_stages):
+        gen = RandomNucleotideGenerator(
+            RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=2))
+        )
+        gen.assign(segment)
+        gc = Constraint(inputs=[segment], function=gc_content_constraint, function_config={"min_gc": 60, "max_gc": 80})
+        optimizer_class, config = _STAGES[kind](num_steps)
+        optimizers.append(optimizer_class(constructs=[construct], generators=[gen], constraints=[gc], config=config))
+    return Program(optimizers=optimizers, num_results=2, seed=seed, promotion=promotion)
+
+
+def _final(program: Program) -> tuple[list[str], list[float]]:
+    return [s.sequence for s in program.constructs[0].joined_sequences], list(program.energy_scores)
+
+
+def _crash() -> None:
+    raise RuntimeError("crash")
+
+
+def _run_until_stage_two_crashes(program: Program, checkpoint_dir: Path) -> None:
+    program.optimizers[1].run = _crash  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="crash"):
+        program.run(checkpoint_dir=checkpoint_dir)
+
+
+def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> None:
+    reference = _make_program()
+    reference.run()
+
+    interrupted = _make_program()
+    _run_until_stage_two_crashes(interrupted, tmp_path)
+    (tmp_path / "stage_old.json").write_text("{}")  # stray files are not checkpoints
+
+    resumed = _make_program()
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+
+    assert resumed.optimizers[0].history == json.loads(json.dumps(interrupted.optimizers[0].history))
+    assert _final(resumed) == _final(reference)
+    assert resumed.get_stage_results(0)["results"][0]["energy_score"] is not None
+    assert len(resumed.extract_results(resumed.energy_scores)["results"]) == 2
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_1.json", "stage_old.json"]
+
+
+def test_resume_after_last_stage_exports_same_results(tmp_path: Path) -> None:
+    """A requeued job killed after the final checkpoint must export what the finished run did."""
+    finished = _make_program()
+    finished.run(checkpoint_dir=tmp_path / "ckpt")
+    resumed = _make_program()
+    resumed.run(checkpoint_dir=tmp_path / "ckpt", resume=True)
+
+    expected, actual = finished.export(tmp_path / "finished"), resumed.export(tmp_path / "resumed")
+    files = sorted(p.relative_to(expected) for p in expected.rglob("*") if p.is_file())
+    assert files == sorted(p.relative_to(actual) for p in actual.rglob("*") if p.is_file())
+    for rel in files:
+        assert (actual / rel).read_bytes() == (expected / rel).read_bytes(), rel
+
+
+def test_resume_restores_infinite_energies_for_promotion(tmp_path: Path) -> None:
+    """A rejected (inf) energy is saved as null and must come back as inf so promotion can rank it."""
+    promotion = StagePromotionConfig(max_candidates=1)
+    _run_until_stage_two_crashes(_make_program(promotion=promotion), tmp_path)
+    stage0 = tmp_path / "stage_0.json"
+    payload = json.loads(stage0.read_text())
+    payload["energy_scores"][0] = None
+    stage0.write_text(json.dumps(payload))
+
+    resumed = _make_program(promotion=promotion)
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+
+    assert resumed.optimizers[0].energy_scores[0] == float("inf")
+    assert resumed.current_stage == 2
+
+
+def test_fresh_run_replaces_earlier_checkpoints_after_first_stage(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "stage_5.json").write_text("{}")
+    crashing = _make_program(num_stages=1)
+    crashing.optimizers[0].run = _crash  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING, logger="proto_language.core.program"), pytest.raises(RuntimeError):
+        crashing.run(checkpoint_dir=tmp_path)
+    assert any("will be replaced" in r.message and "stage_5.json" in r.message for r in caplog.records)
+    assert (tmp_path / "stage_5.json").exists()  # Nothing is deleted before a stage completes.
+
+    _make_program(num_stages=1).run(checkpoint_dir=tmp_path)
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
+
+
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [
+        ({"seed": 8}, r"fingerprint\.seed: checkpoint=7, program=8"),
+        ({"num_steps": 6}, r"fingerprint\.stages\[0\]\.config\.num_steps: checkpoint=5, program=6"),
+    ],
+)
+def test_resume_fingerprint_mismatch_names_the_difference(
+    tmp_path: Path, changed: dict[str, int], message: str
+) -> None:
+    _make_program().run(checkpoint_dir=tmp_path)
+    with pytest.raises(ValueError, match=message):
+        _make_program(**changed).run(checkpoint_dir=tmp_path, resume=True)  # type: ignore[arg-type]
+
+
+def test_resume_ignores_run_environment_fields(tmp_path: Path) -> None:
+    _make_program().run(checkpoint_dir=tmp_path)
+    resumed = _make_program()
+    resumed.optimizers[0].config.verbose = True
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+    assert resumed.current_stage == 2
+
+
+@pytest.mark.parametrize(("kind", "last_time_step"), [("mcmc", 1), ("ga", 1), ("rejection-sampling", 4)])
+def test_deadline_stops_after_first_iteration(kind: str, last_time_step: int) -> None:
+    """A passed deadline stops after one iteration (for rejection sampling, one batch of 4 proposals)."""
+    program = _make_program(num_stages=1, num_steps=1000, kind=kind)
+    with pytest.raises(TimeoutError, match="cut stage 1/1 short"):
+        program.run(deadline=time.time() - 1)
+    history = program.optimizers[0].history
+    assert history[-1]["time_step"] == last_time_step
+    assert history[-1]["optimizer"]["stop_reason"] == "deadline"
+
+
+def test_deadline_cut_stage_reruns_on_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stage the deadline cuts short is not checkpointed, so resume reruns it in full."""
+    reference = _make_program()
+    reference.run()
+
+    interrupted = _make_program()
+    stage_two = interrupted.optimizers[1]  # The deadline passes while stage 2 runs.
+    monkeypatch.setattr(stage_two, "_arm_stop", lambda _: setattr(stage_two, "_stop_deadline", time.time() - 1))
+    with pytest.raises(TimeoutError, match="cut stage 2/2 short"):
+        interrupted.run(checkpoint_dir=tmp_path)
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
+
+    resumed = _make_program()
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+    assert _final(resumed) == _final(reference)
+    assert "stop_reason" not in resumed.optimizers[1].history[-1]["optimizer"]
+
+
+class _SeededConfig(BaseConfig):
+    """Config with a seed field, which running a stage fills from the program seed.
+
+    Attributes:
+        seed (int | None): Runtime seed.
+    """
+
+    seed: int | None = ConfigField(default=None, title="Seed", description="Runtime seed.")
+
+
+def _g_fraction(input_sequences: list[tuple], config: _SeededConfig) -> list[ConstraintOutput]:
+    return [ConstraintOutput(score=1 - seq.sequence.count("G") / len(seq.sequence)) for (seq,) in input_sequences]
+
+
+def test_same_program_resumes_after_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seeds a stage writes into constraint configs do not block resuming the same Program object."""
+    program = _make_program()
+    for opt in program.optimizers:
+        opt.constraints[0] = Constraint(
+            inputs=opt.constraints[0].inputs, function=_g_fraction, function_config=_SeededConfig()
+        )
+    stage_two = program.optimizers[1]
+    monkeypatch.setattr(stage_two, "_arm_stop", lambda _: setattr(stage_two, "_stop_deadline", time.time() - 1))
+    with pytest.raises(TimeoutError):
+        program.run(checkpoint_dir=tmp_path)
+    assert program.optimizers[0].constraints[0].function_config.seed is not None
+    monkeypatch.undo()
+
+    program.run(checkpoint_dir=tmp_path, resume=True)
+    assert program.current_stage == 2
+    # The rerun stage's history starts over instead of keeping the cut-short attempt's entries.
+    assert [h["time_step"] for h in stage_two.history] == list(range(6))
+    assert all("stop_reason" not in h["optimizer"] for h in stage_two.history)
+
+
+def test_deadline_after_final_iteration_is_a_finish(tmp_path: Path) -> None:
+    program = _make_program(num_stages=1, num_steps=1)
+    program.run(checkpoint_dir=tmp_path, deadline=time.time() - 1)
+    assert "stop_reason" not in program.optimizers[0].history[-1]["optimizer"]
+    assert (tmp_path / "stage_0.json").exists()
+
+
+def test_deadline_between_stages_raises_after_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Optimizers that cannot stop early finish the stage; the deadline then stops the run."""
+    monkeypatch.setattr(MCMCOptimizer, "_supports_early_stop", False)
+    program = _make_program(num_steps=3)
+    with pytest.raises(TimeoutError, match="Deadline reached after stage 1/2"):
+        program.run(checkpoint_dir=tmp_path, deadline=time.time() - 1)
+    history = program.optimizers[0].history
+    assert history[-1]["time_step"] == 3
+    assert "stop_reason" not in history[-1]["optimizer"]
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
