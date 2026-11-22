@@ -1,11 +1,14 @@
 """Minimal tests verifying core behavior of the SurrogateOptimizer."""
 
+import time
+from typing import Any
+
 import numpy as np
 import pytest
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import BaseModel, ValidationError
 
-from proto_language.core import Constraint, ConstraintOutput, Construct, Segment, Sequence
+from proto_language.core import Constraint, ConstraintOutput, Construct, Program, Segment, Sequence
 from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
 from proto_language.optimizer import SurrogateOptimizer, SurrogateOptimizerConfig
 
@@ -89,8 +92,10 @@ _t_fraction_constraint._constraint_supported_sequence_types = ["dna"]  # type: i
 _t_fraction_constraint._constraint_num_input_sequences_per_tuple = 1  # type: ignore[attr-defined]
 
 
-def _build(seed: int = 0, num_rounds: int = 2, filtered: bool = True) -> tuple[SurrogateOptimizer, Segment]:
-    segment = Segment(sequence="A" * 12, sequence_type="dna")
+def _build(
+    seed: int = 0, num_rounds: int = 2, filtered: bool = True, sequence: str = "A" * 12, **config: Any
+) -> tuple[SurrogateOptimizer, Segment]:
+    segment = Segment(sequence=sequence, sequence_type="dna")
     gen = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=2)))
     gen.assign(segment)
     constraints = [Constraint(inputs=[segment], function=_non_g_constraint, function_config=_EmptyConfig())]
@@ -98,11 +103,11 @@ def _build(seed: int = 0, num_rounds: int = 2, filtered: bool = True) -> tuple[S
         constraints.append(
             Constraint(inputs=[segment], function=_t_fraction_constraint, function_config=_EmptyConfig(), threshold=0.0)
         )
-    config = SurrogateOptimizerConfig(
-        num_rounds=num_rounds, candidates_per_round=60, evaluations_per_round=5, num_results=1, seed=seed
+    opt_config = SurrogateOptimizerConfig(
+        num_rounds=num_rounds, candidates_per_round=60, evaluations_per_round=5, num_results=1, seed=seed, **config
     )
     return SurrogateOptimizer(
-        constructs=[Construct([segment])], generators=[gen], constraints=constraints, config=config
+        constructs=[Construct([segment])], generators=[gen], constraints=constraints, config=opt_config
     ), segment
 
 
@@ -152,3 +157,20 @@ def test_lcb_ties_are_broken_at_random(monkeypatch: pytest.MonkeyPatch) -> None:
     first_novel = [c[0] for c in dict.fromkeys(c for c in candidates if c not in set(starts))][:5]
     scored = [s for batch in CALLS[1:] for s in batch]
     assert sorted(scored) != sorted(first_novel)
+
+
+@pytest.mark.parametrize(
+    ("config", "deadline", "reason", "last_round"),
+    [({}, -1.0, "deadline", 1), ({"plateau_patience": 1}, None, "plateau", 2)],
+)
+def test_stops_early(config: dict[str, Any], deadline: float | None, reason: str, last_round: int) -> None:
+    """A passed deadline stops after round 1, an all-G start (energy 0) once patience runs out; both snapshot."""
+    opt, _ = _build(num_rounds=10, sequence="G" * 12, tracking_interval=10, **config)
+    program = Program(optimizers=[opt], num_results=1, seed=0)
+    if deadline is None:
+        program.run()
+    else:
+        with pytest.raises(TimeoutError):
+            program.run(deadline=time.time() + deadline)
+
+    assert (opt.history[-1]["time_step"], opt.history[-1]["optimizer"]["stop_reason"]) == (last_round, reason)

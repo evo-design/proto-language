@@ -43,7 +43,7 @@ from pydantic import model_validator
 
 from proto_language.core import Constraint, Construct, Generator, Optimizer
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import ConfigField, PlateauStopConfig
 from proto_language.utils.sequence_matrices import one_hot_matrix
 
 logger = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ def _ensemble_predict(
     return stacked.mean(axis=0), stacked.std(axis=0)
 
 
-class SurrogateOptimizerConfig(BaseOptimizerConfig):
+class SurrogateOptimizerConfig(PlateauStopConfig):
     """Configuration object for SurrogateOptimizer.
 
     Attributes:
@@ -83,6 +83,8 @@ class SurrogateOptimizerConfig(BaseOptimizerConfig):
         beta (float): Exploration weight in the lower confidence bound ``mean - beta * std``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
     """
 
     num_rounds: int = ConfigField(
@@ -146,6 +148,8 @@ class SurrogateOptimizer(Optimizer):
         >>> opt = SurrogateOptimizer(constructs=[construct], generators=[gen], constraints=[c], config=config)
         >>> opt.run()
     """
+
+    _supports_early_stop = True
 
     config_class = SurrogateOptimizerConfig
     config: SurrogateOptimizerConfig
@@ -273,7 +277,8 @@ class SurrogateOptimizer(Optimizer):
             result_energies = [pool_energies[i] for i in order]
             self.energy_scores = list(result_energies)
 
-            if round_idx % self.tracking_interval == 0 or round_idx == self.num_rounds:
+            stop = round_idx < self.num_rounds and self._should_stop()  # The last round is a full finish
+            if round_idx % self.tracking_interval == 0 or round_idx == self.num_rounds or stop:
                 self._save_progress_snapshot(time_step=round_idx, optimizer_metadata=self._metadata(round_idx))
                 logger.info(
                     f"Round {round_idx}/{self.num_rounds}: {len(chosen)} scored, "
@@ -281,6 +286,8 @@ class SurrogateOptimizer(Optimizer):
                 )
                 if self.custom_logging:
                     self.custom_logging(round_idx, self.segments)
+            if stop:
+                break
 
     def _proposal_strings(self) -> list[tuple[str, ...]]:
         """Return each proposal's sequence strings, one per segment."""
