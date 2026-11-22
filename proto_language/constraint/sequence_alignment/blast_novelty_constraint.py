@@ -3,9 +3,14 @@
 Each proposal is searched with the proto-tools ``blast-search`` tool, either online against an NCBI
 database (``blast_config.database``, e.g. ``nt``/``nr``; slow and rate-limited) or locally against a
 BLAST+ database stem (``search_mode="local"``, ``local_db``). Hits covering less than
-``min_query_coverage`` of the query are ignored. The score is 0.0 while the top remaining percent
-identity is at or below ``max_identity`` and rises linearly to 1.0 at 100% identity
+``min_query_coverage`` of the query are ignored; coverage is measured per HSP (one local alignment),
+so a subject matched by several short HSPs does not add them up. The score is 0.0 while the top
+remaining percent identity is at or below ``max_identity`` and rises linearly to 1.0 at 100% identity
 (``calculate_percentage_range_deviation``). No qualifying hits scores 0.0.
+
+Use it to check novelty against public NCBI databases (``nr``, ``nt``, Swiss-Prot) without a local
+copy, or for DNA queries. For proteins against your own reference set, ``protein-max-identity``
+(MMseqs2) is faster; ``mmseqs-gene-similarity`` covers local gene databases.
 
 Examples:
     Keep a designed protein below 60% identity to Swiss-Prot:
@@ -39,8 +44,8 @@ class BlastNoveltyConfig(BaseConfig):
     Attributes:
         max_identity (float): Percent identity (0-100) to the closest qualifying hit above
             which the proposal is penalized.
-        min_query_coverage (float): Minimum fraction of the query a hit's alignment must span
-            to count (filters short local matches).
+        min_query_coverage (float): Minimum fraction of the query a single HSP must span
+            to count (filters short local matches; HSPs of one subject are not summed).
         blast_config (BlastSearchConfig): BLAST search settings; ``program`` must match the
             input type (blastn/blastx/tblastx for DNA, blastp/tblastn for protein).
     """
@@ -57,7 +62,7 @@ class BlastNoveltyConfig(BaseConfig):
         ge=0.0,
         le=1.0,
         title="Min Query Coverage",
-        description="Minimum fraction of the query a hit alignment must span to count.",
+        description="Minimum fraction of the query one HSP must span to count (HSPs are not summed).",
     )
     blast_config: BlastSearchConfig = ConfigField(
         default_factory=BlastSearchConfig,
@@ -70,7 +75,7 @@ class BlastNoveltyConfig(BaseConfig):
     key="blast-novelty",
     label="BLAST Sequence Novelty",
     config=BlastNoveltyConfig,
-    description="Penalize percent identity to the closest BLAST hit above a novelty ceiling.",
+    description="Penalize percent identity to the closest BLAST hit (online NCBI or local database) above a novelty ceiling.",
     tools_called=["blast-search"],
     category="sequence_alignment",
     supported_sequence_types=["dna", "protein"],

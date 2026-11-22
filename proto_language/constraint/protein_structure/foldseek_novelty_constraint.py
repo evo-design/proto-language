@@ -7,7 +7,9 @@ searched with the proto-tools ``foldseek-search`` tool, either on the public Fol
 - ``metric="tm_score"`` (local only; the server returns no TM-scores): 0.0 while the top
   query-normalized TM-score is at or below ``max_tm_score``, rising linearly to 1.0 at TM 1.0.
 - ``metric="evalue"``: 1.0 if any hit has an e-value at or below ``max_evalue``, else 0.0.
-  Filtered here because the public server ignores ``foldseek_config.evalue``.
+  Filtered here because the public server ignores ``foldseek_config.evalue``. This 0/1 step gives an
+  optimizer no gradient toward novelty, so it suits a filter (``threshold``) better than a weighted
+  score; use ``tm_score`` with a local database for a graded penalty.
 
 No hits scores 0.0.
 
@@ -37,12 +39,15 @@ class FoldseekNoveltyConfig(StructureBasedConstraintConfig):
 
     Inherits per-tool predictor configs (``esmfold_config``, ``esmfold2_config``,
     ``alphafold3_config``, ``boltz2_config``, ``chai1_config``, ``protenix_config``,
-    ``alphafold2_config``, ``alphafold2_binder_config``) from ``StructureBasedConstraintConfig``.
+    ``alphafold2_config``, ``alphafold2_binder_config``, ``opendde_config``) from
+    ``StructureBasedConstraintConfig``.
 
     Attributes:
         structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2']):
             Structure predictor used to fold each proposal.
-        metric (Literal['evalue', 'tm_score']): Hit statistic to score; ``tm_score`` needs local search.
+        metric (Literal['evalue', 'tm_score']): Hit statistic to score. ``evalue`` (default, works
+            on the public server) is a 0/1 step best used as a filter; ``tm_score`` is graded but
+            needs local search.
         max_tm_score (float): Query-normalized TM-score to the closest hit above which the
             proposal is penalized.
         max_evalue (float): E-value at or below which a hit counts as a known homolog (evalue metric).
@@ -60,7 +65,7 @@ class FoldseekNoveltyConfig(StructureBasedConstraintConfig):
     metric: Literal["evalue", "tm_score"] = ConfigField(
         default="evalue",
         title="Metric",
-        description="Hit statistic to score; tm_score requires local search.",
+        description="evalue: 0/1 step (best as a filter); tm_score: graded, requires local search.",
     )
     max_tm_score: float = ConfigField(
         default=0.5,
@@ -122,9 +127,16 @@ def foldseek_novelty_constraint(
         list[ConstraintOutput]: Score in ``[0, 1]`` (0 = novel fold). The predicted structure is
             attached to the input. ``metadata`` carries ``best_evalue`` (None if no hits),
             ``top_tm_score`` (top query TM-score, None unless local), ``top_hit_id`` and ``num_hits``.
+
+    Raises:
+        RuntimeError: If the structure predictor returns a different number of structures than inputs.
     """
     complexes = [Complex(chains=[{"sequence": seq.sequence, "entity_type": "protein"}]) for (seq,) in input_sequences]
     prediction = predict_structures(complexes, config.structure_tool, config.tool_config)
+    if len(prediction.structures) != len(input_sequences):
+        raise RuntimeError(
+            f"Foldseek novelty: expected {len(input_sequences)} predictions, got {len(prediction.structures)}."
+        )
     results: list[ConstraintOutput] = []
     for structure in prediction.structures:
         hits = run_foldseek_search(FoldseekSearchInput(structure=structure), config.foldseek_config).hits

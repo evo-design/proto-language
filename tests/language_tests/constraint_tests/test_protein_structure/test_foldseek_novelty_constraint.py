@@ -61,3 +61,14 @@ def test_foldseek_novelty_scores_closest_hit(config, hits, expected_score):
     assert mock_search.call_args.args[1] is config.foldseek_config
     assert out.score == pytest.approx(expected_score)
     assert out.structures == (structure,)
+
+
+def test_foldseek_novelty_rejects_prediction_count_mismatch():
+    """A predictor that drops a structure raises instead of misaligning hits with proposals."""
+    prediction = StructurePredictionOutput(structures=[MockStructure()])
+    seqs = [(Sequence("MKTAYIAKQRQISFVK", "protein"),), (Sequence("MKTAYIAKQRQISFVA", "protein"),)]
+    with (
+        patch(f"{_MODULE}.predict_structures", return_value=prediction),
+        pytest.raises(RuntimeError, match="expected 2 predictions, got 1"),
+    ):
+        foldseek_novelty_constraint(seqs, FoldseekNoveltyConfig())
