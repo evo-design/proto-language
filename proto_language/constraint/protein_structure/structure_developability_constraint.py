@@ -297,7 +297,8 @@ class PDockQ2ConstraintConfig(BaseConfig):
 
     Attributes:
         binder_chain (str | None): Binder chain in the attached complex; ``None`` uses the chain
-            whose sequence equals the input sequence (the first such chain not in ``target_chains``).
+            whose sequence equals the input sequence, or the first chain not in ``target_chains``
+            if every matching chain is listed there.
         target_chains (list[str] | None): Target chains; ``None`` uses every chain except the binder.
         distance_cutoff (float): CA-CA distance cutoff (Å) for interface contacts.
     """
@@ -305,7 +306,7 @@ class PDockQ2ConstraintConfig(BaseConfig):
     binder_chain: str | None = ConfigField(
         default=None,
         title="Binder Chain",
-        description="Binder chain in the attached complex; None uses the chain matching the input.",
+        description="Binder chain in the complex; None uses the chain matching the input, else the first non-target.",
     )
     target_chains: list[str] | None = ConfigField(
         default=None,
@@ -384,12 +385,9 @@ def pdockq2_constraint(
         if len(chain_ids) < 2:
             raise ValueError("pdockq2 requires an attached complex with at least two chains.")
         listed_targets = config.target_chains or []
-        binder = config.binder_chain or next((c for c in matching if c not in listed_targets), None)
+        binder = config.binder_chain or next((c for c in [*matching, *chain_ids] if c not in listed_targets), None)
         if binder is None:
-            raise ValueError(
-                f"pdockq2: every chain matching the input is in target_chains {listed_targets}, "
-                "leaving no chain for the binder; set binder_chain."
-            )
+            raise ValueError(f"pdockq2: target_chains {listed_targets} leave no chain for the binder.")
         targets = config.target_chains or [c for c in chain_ids if c != binder]
         output = run_pdockq2(
             PDockQ2Input(

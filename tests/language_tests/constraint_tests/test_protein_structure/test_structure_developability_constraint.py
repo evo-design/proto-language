@@ -89,6 +89,8 @@ def test_sap_scores_one_chain_cut_from_attached_complex(chain, scored, sap, expe
         (PDockQ2ConstraintConfig(), "B", ["A", "C"]),
         (PDockQ2ConstraintConfig(target_chains=["C"]), "B", ["C"]),
         (PDockQ2ConstraintConfig(binder_chain="A"), "A", ["B", "C"]),
+        # A matching chain listed as a target falls back to the first non-target chain.
+        (PDockQ2ConstraintConfig(target_chains=["B"]), "A", ["B"]),
     ],
 )
 def test_pdockq2_resolves_binder_and_target_chains(config, binder, targets):
@@ -109,7 +111,7 @@ def test_pdockq2_resolves_binder_and_target_chains(config, binder, targets):
     "chain_ids,config,match",
     [
         ("A", PDockQ2ConstraintConfig(), "at least two"),
-        ("AB", PDockQ2ConstraintConfig(target_chains=["A"]), "no chain for the binder"),
+        ("AB", PDockQ2ConstraintConfig(target_chains=["A", "B"]), "no chain for the binder"),
     ],
 )
 def test_pdockq2_rejects_complex_without_binder_and_target(chain_ids, config, match):
