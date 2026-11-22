@@ -1070,6 +1070,49 @@ class TestCyclingOptimizerPipelineResolution:
         for result in target_segment.result_sequences:
             assert result.structure == result.sequence
 
+    def test_final_refold_reaches_tied_copies_that_match(self, monkeypatch):
+        """The final refold's structure is copied to tied results with the target's sequence, not stale ones."""
+        import proto_tools
+
+        num_calls = [0]
+
+        class _FakeOutput:
+            def __init__(self, complexes):
+                self.structures = [f"fold{num_calls[0]}:{c.chains[0].sequence}" for c in complexes]
+
+        def _fake_predict_structures(complexes, _toolkit, _tool_config):
+            num_calls[0] += 1
+            return _FakeOutput(complexes)
+
+        monkeypatch.setattr(proto_tools, "predict_structures", _fake_predict_structures)
+
+        target_segment = Segment(sequence="A" * 50, sequence_type="protein")
+        tied_segment = Segment(sequence="A" * 50, sequence_type="protein")
+        generator = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(temperature=0.1))
+        generator.assign([target_segment, tied_segment])
+        optimizer = CyclingOptimizer(
+            target_segment=target_segment,
+            constructs=[Construct([target_segment, tied_segment])],
+            generators=[generator],
+            constraints=[],
+            config=CyclingOptimizerConfig(num_steps=1, num_results=2, pipeline="protein-hunter"),
+        )
+
+        def mock_sample(structure_inputs):
+            # Proposal 0 keeps the shared sequence; proposal 1 changes only the target.
+            for i, (proposal, structure) in enumerate(
+                zip(target_segment.proposal_sequences, structure_inputs, strict=True)
+            ):
+                proposal.sequence = "A" * 50 if i == 0 else "M" + "A" * 49
+                proposal.structure = structure
+
+        generator.sample = mock_sample
+        optimizer.run()
+
+        matching, diverged = tied_segment.result_sequences
+        assert matching.structure == target_segment.result_sequences[0].structure == "fold2:" + "A" * 50
+        assert diverged.structure != target_segment.result_sequences[1].structure
+
     def test_protein_hunter_accepts_ligandmpnn(self):
         """Test that protein-hunter pipeline accepts LigandMPNN generator."""
         target_segment = Segment(sequence="A" * 100, sequence_type="protein")

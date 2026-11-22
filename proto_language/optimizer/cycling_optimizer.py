@@ -436,6 +436,13 @@ class CyclingOptimizer(Optimizer):
             # each final result's ``.structure`` matches its own sequence.
             if step == self.num_steps and self.pipeline is not None:
                 self.conditioning_fn(list(self.target_segment.result_sequences))
+                # Tied copies of the target share its fold; skip any whose result has diverged.
+                for seg in self.generator.segments:
+                    if seg is self.target_segment:
+                        continue
+                    for tied, target in zip(seg.result_sequences, self.target_segment.result_sequences, strict=True):
+                        if tied.sequence == target.sequence:
+                            tied.structure = target.structure
 
             if step % self.tracking_interval == 0 or step == self.num_steps:
                 self._save_progress_snapshot(
