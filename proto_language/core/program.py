@@ -9,7 +9,9 @@ objects by identity, each stage's results flow into the next without manual hand
 A program-level ``seed`` owns run determinism and ``num_results`` flows down to any
 optimizer that does not set its own. After the run, ``constructs`` hold the final
 sequences, ``energy_scores`` reports the final-stage energies (lower is better), and
-``export()`` / ``to_dataframe()`` / ``to_fasta()`` emit results.
+``export()`` / ``to_dataframe()`` / ``to_fasta()`` emit results. ``run(checkpoint_dir=...)``
+writes a JSON checkpoint after each stage so ``run(resume=True)`` continues after the
+last completed stage; ``deadline`` stops stages cooperatively.
 
 Examples:
     Build a single-stage program and inspect its final joined sequence:
@@ -43,8 +45,11 @@ Examples:
     >>> program.export(path="run_out")  # PosixPath('run_out')
 """
 
+import json
 import logging
 import math
+import os
+import re
 import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -63,8 +68,15 @@ from proto_language.utils.io import (
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.serialization import make_json_safe
 
 logger = logging.getLogger(__name__)
+
+_CHECKPOINT_NAME = re.compile(r"stage_(\d+)\.json")
+# Stage config fields left out of the resume fingerprint: where tools run, logging, and a tool's
+# failure limit may differ between runs of the same program without changing its results, and
+# component seeds are written from the program seed (compared on its own) when each stage runs.
+_FINGERPRINT_EXCLUDED_FIELDS = frozenset({"device", "verbose", "prediction_timeout", "seed", "seeds"})
 
 
 class StagePromotionConfig(BaseConfig):
@@ -95,6 +107,47 @@ class StagePromotionConfig(BaseConfig):
         ge=0,
         le=1,
     )
+
+
+def _checkpoint_files(checkpoint_dir: Path) -> dict[int, Path]:
+    """Map stage index to its ``stage_<n>.json`` file in ``checkpoint_dir``, ignoring other names."""
+    files = {}
+    for path in checkpoint_dir.glob("stage_*.json"):
+        match = _CHECKPOINT_NAME.fullmatch(path.name)
+        if match is not None:
+            files[int(match.group(1))] = path
+    return files
+
+
+def _without_excluded_fields(value: Any) -> Any:
+    """Drop ``_FINGERPRINT_EXCLUDED_FIELDS`` keys from nested JSON-safe data."""
+    if isinstance(value, dict):
+        return {k: _without_excluded_fields(v) for k, v in value.items() if k not in _FINGERPRINT_EXCLUDED_FIELDS}
+    if isinstance(value, list):
+        return [_without_excluded_fields(v) for v in value]
+    return value
+
+
+def _fingerprint_differences(saved: Any, current: Any, path: str = "fingerprint") -> list[str]:
+    """List the paths where two JSON fingerprints differ, with both values."""
+    if isinstance(saved, dict) and isinstance(current, dict):
+        keys = [*saved, *(k for k in current if k not in saved)]
+        return [
+            diff
+            for key in keys
+            for diff in _fingerprint_differences(
+                saved.get(key, "<missing>"), current.get(key, "<missing>"), f"{path}.{key}"
+            )
+        ]
+    if isinstance(saved, list) and isinstance(current, list) and len(saved) == len(current):
+        return [
+            diff
+            for i, pair in enumerate(zip(saved, current, strict=True))
+            for diff in _fingerprint_differences(*pair, f"{path}[{i}]")
+        ]
+    if saved == current:
+        return []
+    return [f"{path}: checkpoint={repr(saved)[:80]}, program={repr(current)[:80]}"]
 
 
 def _normalized_hamming(a: str, b: str) -> float:
@@ -196,6 +249,10 @@ class Program:
         >>> # Access history from each optimizer
         >>> rs_history = program.optimizers[0].history
         >>> mcmc_history = program.optimizers[1].history
+
+        Checkpoint each stage and resume after an interruption (same seed):
+        >>> program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)
+        >>> program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages
     """
 
     def __init__(
@@ -543,16 +600,48 @@ class Program:
                 seqs = [seg["sequence"] for seg in construct["segments"]]
                 logger.debug(f"    {construct['label']}: {' | '.join(seqs)}")
 
-    def run(self, *, device: Literal["modal"] | None = None) -> None:
+    def run(
+        self,
+        *,
+        device: Literal["modal"] | None = None,
+        checkpoint_dir: Path | str | None = None,
+        resume: bool = False,
+        deadline: float | None = None,
+    ) -> None:
         """Execute the sequence optimization process for all optimizers sequentially.
 
         Each optimizer starts from the previous one's results, which it reads from the
         construct objects all stages share.
 
+        Checkpoints are stage-boundary only: an interrupted stage reruns from its start
+        on resume, which is deterministic because per-stage seeds derive from the
+        program seed. ``run`` returns only when every stage has finished; otherwise it
+        raises ``TimeoutError`` (see ``notes/error-handling.md``, Time Limits).
+
         Args:
             device (Literal["modal"] | None): Route GPU tool calls to Modal. Missing
                 apps deploy when first called; CPU tools continue to run locally.
+            checkpoint_dir (Path | str | None): Directory for the ``stage_{i}.json``
+                checkpoint, rewritten atomically after each completed stage (only the
+                latest is kept). A fresh (non-resume) run warns that any ``stage_<n>.json``
+                already there will be replaced when its first stage completes. None writes
+                nothing.
+            resume (bool): Continue after the last checkpointed stage in
+                ``checkpoint_dir`` (starts fresh if none exists).
+            deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
+                for the whole run, checked cooperatively. None runs every stage to the end.
+
+        Raises:
+            ValueError: If ``resume`` is set without ``checkpoint_dir``, or the checkpoint was
+                written by a different program (seed, ``num_results``, promotion, segments,
+                or an optimizer, generator, or constraint config); the error names what differs.
+            TimeoutError: If the deadline cuts a stage short (that stage is not
+                checkpointed) or passes with stages left (after the checkpoint). Results
+                so far stay on the program, e.g. ``export(stage=...)``.
         """
+        if resume and checkpoint_dir is None:
+            raise ValueError("resume=True requires checkpoint_dir")
+        ckpt_dir = Path(checkpoint_dir) if checkpoint_dir is not None else None
         dispatch_context = self._dispatch_context(device)
 
         # Reset stage tracking for fresh run
@@ -567,17 +656,155 @@ class Program:
             for opt in self.optimizers[1:]:
                 opt._initial_state = None
 
+        if ckpt_dir is not None and self.seed is None:
+            logger.warning("checkpoint_dir is set but seed is None; a resumed run will not match an uninterrupted one")
+        # Taken before any stage runs: some optimizers adjust their own config while running.
+        fingerprint = self._checkpoint_fingerprint() if ckpt_dir is not None else {}
+        if resume:
+            assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
+            self._load_checkpoint(ckpt_dir, fingerprint)
+        elif ckpt_dir is not None:
+            # A fresh run owns the directory, but _write_checkpoint replaces earlier runs' files only once
+            # its first stage completes, which leaves time to abort a run started without resume=True.
+            existing = sorted(_checkpoint_files(ckpt_dir).values())
+            if existing:
+                names = ", ".join(path.name for path in existing)
+                logger.warning(
+                    f"Fresh run (resume=False): existing checkpoint(s) in {ckpt_dir} ({names}) "
+                    "will be replaced when the first stage completes"
+                )
+
         seed_str = f", seed={self.seed}" if self.seed is not None else ""
         logger.info(f"Running program: {len(self.optimizers)} stage(s), num_results={self.num_results}{seed_str}")
         with dispatch_context, self._enter_compute(), self._log_duration("Program"):
-            for optimizer_stage_idx in range(len(self.optimizers)):
-                self.run_stage(optimizer_stage_idx)
+            for optimizer_stage_idx in range(self.current_stage, len(self.optimizers)):
+                self.run_stage(optimizer_stage_idx, deadline=deadline)
+                stage_label = f"stage {optimizer_stage_idx + 1}/{len(self.optimizers)}"
+                # A cut-short stage is not checkpointed, so resume reruns it from its start.
+                if self.optimizers[optimizer_stage_idx]._stop_reason == "deadline":
+                    raise TimeoutError(f"Deadline cut {stage_label} short; it is not checkpointed and reruns on resume")
+                if ckpt_dir is not None:
+                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint)
+                remaining = len(self.optimizers) - optimizer_stage_idx - 1
+                if remaining and deadline is not None and time.time() >= deadline:
+                    raise TimeoutError(f"Deadline reached after {stage_label}; {remaining} stage(s) not run")
+
+    def _checkpoint_fingerprint(self) -> dict[str, Any]:
+        """Return the program identity a checkpoint must match to be resumed.
+
+        Covers everything that changes results: seed, ``num_results``, promotion,
+        segments, and per stage the optimizer, generator, and constraint configs
+        (minus ``_FINGERPRINT_EXCLUDED_FIELDS``, which running a stage may rewrite, so the
+        same ``Program`` can resume after a ``TimeoutError``). Returned in the JSON form a
+        checkpoint stores, so a saved and a fresh fingerprint compare equal.
+        """
+        stages = [
+            {
+                "optimizer": opt.__class__.__name__,
+                "config": opt.config,
+                "generators": [
+                    {"generator": gen.__class__.__name__, "config": getattr(gen, "config", None)}
+                    for gen in opt.generators
+                ],
+                "constraints": [
+                    {
+                        "label": con.label,
+                        "function": getattr(con.function, "__name__", None),
+                        "weight": con.weight,
+                        "threshold": con.threshold,
+                        "function_config": con.function_config,
+                        "backward_config": con.backward_config,
+                    }
+                    for con in opt.constraints
+                ],
+            }
+            for opt in self.optimizers
+        ]
+        fingerprint = {
+            "seed": self.seed,
+            "num_results": self.num_results,
+            "promotion": self.promotion,
+            "segments": [[seg.label, seg.sequence_length] for c in self.constructs for seg in c.segments],
+            "stages": _without_excluded_fields(make_json_safe(stages)),
+        }
+        safe = make_json_safe(fingerprint)
+        return dict(json.loads(json.dumps(safe, default=str)))
+
+    def _write_checkpoint(self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any]) -> None:
+        """Atomically write the cumulative checkpoint for a completed stage and drop older ones."""
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "stage": stage_index,
+            "fingerprint": fingerprint,
+            "state": self.serialize_state(),
+            "energy_scores": self.optimizers[stage_index].energy_scores,
+            "stage_results": self._stage_results,
+            "histories": [opt.history for opt in self.optimizers[: stage_index + 1]],
+        }
+        path = checkpoint_dir / f"stage_{stage_index}.json"
+        tmp = path.with_suffix(".json.tmp")
+        # Constraint metadata may hold values make_json_safe passes through (e.g. Path); stringify like exports do.
+        tmp.write_text(json.dumps(make_json_safe(payload), default=str))
+        os.replace(tmp, path)
+        # Each file is cumulative and resume reads only the newest, so earlier stages are redundant.
+        for stage, old in _checkpoint_files(checkpoint_dir).items():
+            if stage != stage_index:
+                old.unlink()
+        logger.info(f"Checkpoint written: {path}")
+
+    def _load_checkpoint(self, checkpoint_dir: Path, fingerprint: dict[str, Any]) -> None:
+        """Restore the last completed stage from ``checkpoint_dir``, if any."""
+        files = _checkpoint_files(checkpoint_dir)
+        if not files:
+            logger.info(f"No checkpoint in {checkpoint_dir}; starting fresh")
+            return
+        path = files[max(files)]
+        payload = json.loads(path.read_text())
+        diffs = _fingerprint_differences(payload["fingerprint"], fingerprint)
+        if diffs:
+            more = f" (+{len(diffs) - 5} more)" if len(diffs) > 5 else ""
+            raise ValueError(f"Checkpoint {path} does not match this program: {'; '.join(diffs[:5])}{more}")
+        stage = payload["stage"]
+        self.restore_state(payload["state"], stage_index=stage + 1)
+        self._stage_results = payload["stage_results"]
+        self._restore_result_metadata(self._stage_results[stage])
+        histories = payload["histories"]
+        # Later stages rerun from their start, so drop any history a cut-short attempt left on this object.
+        for idx, opt in enumerate(self.optimizers):
+            opt.history = histories[idx] if idx < len(histories) else []
+        # JSON stores non-finite energies as null; restore them as inf (rejected proposals).
+        self.optimizers[stage].energy_scores = [
+            float("inf") if score is None else score for score in payload["energy_scores"]
+        ]
+        if self.current_stage == len(self.optimizers):
+            logger.info(f"Resumed from {path}: all {len(self.optimizers)} stage(s) already complete")
+        else:
+            logger.info(f"Resumed from {path}: continuing at stage {stage + 2}/{len(self.optimizers)}")
+
+    def _restore_result_metadata(self, stage_result: dict[str, Any]) -> None:
+        """Copy per-sequence metadata from a stage's results back onto the restored pools.
+
+        ``serialize_state`` keeps only handoff fields, so without this a run resumed after
+        its last stage would export no constraint, generator, or sequence metadata.
+
+        Args:
+            stage_result (dict[str, Any]): ``extract_results`` output saved for the stage.
+        """
+        segments = [seg for construct in self.constructs for seg in construct.segments]
+        for result in stage_result["results"]:
+            saved = [seg for construct in result["constructs"] for seg in construct["segments"]]
+            for segment, seg_data in zip(segments, saved, strict=True):
+                seq = segment.result_sequences[result["result_idx"]]
+                seq._constraints_metadata = seg_data["constraints"]
+                seq._generator_metadata = seg_data["generators"]
+                seq._metadata = seg_data["metadata"]
 
     def run_stage(
         self,
         stage_index: int,
         *,
         device: Literal["modal"] | None = None,
+        deadline: float | None = None,
     ) -> None:
         """Execute a specific optimization stage.
 
@@ -591,6 +818,8 @@ class Program:
         Args:
             stage_index (int): Zero-based index of the optimizer stage to run.
             device (Literal["modal"] | None): Route this stage's GPU tool calls to Modal.
+            deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
+                after which the optimizer stops cooperatively, if it supports early stops.
 
         Raises:
             IndexError: If stage_index is out of range.
@@ -630,8 +859,16 @@ class Program:
             self._clear_sequence_metadata()
 
             stage_start = time.perf_counter()
-            optimizer.run()
+            optimizer._arm_stop(deadline if optimizer._supports_early_stop else None)
+            try:
+                optimizer.run()
+            finally:
+                optimizer._stop_deadline = None
             stage_elapsed = time.perf_counter() - stage_start
+            if optimizer._stop_reason == "deadline":
+                logger.warning(f"{stage_label} cut short by the deadline; its results are partial")
+            elif optimizer._stop_reason == "plateau":
+                logger.info(f"{stage_label} stopped early: best energy plateaued")
 
             stage_result = self.extract_results(optimizer.energy_scores)
 

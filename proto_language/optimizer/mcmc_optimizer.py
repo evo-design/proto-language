@@ -44,7 +44,7 @@ from proto_language.core import (
     Sequence,
 )
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import ConfigField, PlateauStopConfig
 from proto_language.utils.scheduling import SCHEDULES, Schedule, Scheduler
 
 logger = logging.getLogger(__name__)
@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 MAX_EXP_ARG = 700.0
 
 
-class MCMCOptimizerConfig(BaseOptimizerConfig):
+class MCMCOptimizerConfig(PlateauStopConfig):
     """Configuration object for MCMCOptimizer.
 
     This class defines configuration parameters for the Metropolis-Hastings MCMC
@@ -94,6 +94,10 @@ class MCMCOptimizerConfig(BaseOptimizerConfig):
         tracking_interval (int): Number of steps between progress snapshots.
 
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
+
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
 
     Note:
         - The field default is ``None`` (inherits the program-level ``num_results``).
@@ -200,6 +204,7 @@ class MCMCOptimizer(Optimizer):
     # Class attribute required by OptimizerRegistry
     config_class = MCMCOptimizerConfig
     config: MCMCOptimizerConfig
+    _supports_early_stop = True
 
     def __init__(
         self,
@@ -326,8 +331,9 @@ class MCMCOptimizer(Optimizer):
             # 5. Metropolis-Hastings acceptance and update energy score, proposal_sequences, and result_sequences state
             self._select_topk_with_mcmc_acceptance(step, old_result_sequences)
 
-            # Save snapshot and log at tracking interval or final step
-            if step % self.tracking_interval == 0 or step == self.num_steps:
+            # Save snapshot and log at tracking interval, final step, or early stop
+            stop = step < self.num_steps and self._should_stop()  # The last step is a full finish
+            if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_progress_snapshot(
                     time_step=step,
                     optimizer_metadata={
@@ -341,6 +347,8 @@ class MCMCOptimizer(Optimizer):
                     },
                 )
                 self._log_mcmc_progress(step)
+            if stop:
+                break
 
     def _save_sequence_state(self) -> list[tuple[dict[int, Sequence], float]]:
         """Save state of result sequences.
