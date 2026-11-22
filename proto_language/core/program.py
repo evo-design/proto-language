@@ -73,9 +73,10 @@ from proto_language.utils.serialization import make_json_safe
 logger = logging.getLogger(__name__)
 
 _CHECKPOINT_NAME = re.compile(r"stage_(\d+)\.json")
-# Config fields left out of the resume fingerprint: where tools run, logging, and a tool's failure
-# limit may differ between runs of the same program without changing its results.
-_FINGERPRINT_EXCLUDED_FIELDS = frozenset({"device", "verbose", "prediction_timeout"})
+# Stage config fields left out of the resume fingerprint: where tools run, logging, and a tool's
+# failure limit may differ between runs of the same program without changing its results, and
+# component seeds are written from the program seed (compared on its own) when each stage runs.
+_FINGERPRINT_EXCLUDED_FIELDS = frozenset({"device", "verbose", "prediction_timeout", "seed", "seeds"})
 
 
 class StagePromotionConfig(BaseConfig):
@@ -693,38 +694,40 @@ class Program:
 
         Covers everything that changes results: seed, ``num_results``, promotion,
         segments, and per stage the optimizer, generator, and constraint configs
-        (minus ``_FINGERPRINT_EXCLUDED_FIELDS``). Returned in the JSON form a
+        (minus ``_FINGERPRINT_EXCLUDED_FIELDS``, which running a stage may rewrite, so the
+        same ``Program`` can resume after a ``TimeoutError``). Returned in the JSON form a
         checkpoint stores, so a saved and a fresh fingerprint compare equal.
         """
+        stages = [
+            {
+                "optimizer": opt.__class__.__name__,
+                "config": opt.config,
+                "generators": [
+                    {"generator": gen.__class__.__name__, "config": getattr(gen, "config", None)}
+                    for gen in opt.generators
+                ],
+                "constraints": [
+                    {
+                        "label": con.label,
+                        "function": getattr(con.function, "__name__", None),
+                        "weight": con.weight,
+                        "threshold": con.threshold,
+                        "function_config": con.function_config,
+                        "backward_config": con.backward_config,
+                    }
+                    for con in opt.constraints
+                ],
+            }
+            for opt in self.optimizers
+        ]
         fingerprint = {
             "seed": self.seed,
             "num_results": self.num_results,
             "promotion": self.promotion,
             "segments": [[seg.label, seg.sequence_length] for c in self.constructs for seg in c.segments],
-            "stages": [
-                {
-                    "optimizer": opt.__class__.__name__,
-                    "config": opt.config,
-                    "generators": [
-                        {"generator": gen.__class__.__name__, "config": getattr(gen, "config", None)}
-                        for gen in opt.generators
-                    ],
-                    "constraints": [
-                        {
-                            "label": con.label,
-                            "function": getattr(con.function, "__name__", None),
-                            "weight": con.weight,
-                            "threshold": con.threshold,
-                            "function_config": con.function_config,
-                            "backward_config": con.backward_config,
-                        }
-                        for con in opt.constraints
-                    ],
-                }
-                for opt in self.optimizers
-            ],
+            "stages": _without_excluded_fields(make_json_safe(stages)),
         }
-        safe = _without_excluded_fields(make_json_safe(fingerprint))
+        safe = make_json_safe(fingerprint)
         return dict(json.loads(json.dumps(safe, default=str)))
 
     def _write_checkpoint(self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any]) -> None:

@@ -10,7 +10,15 @@ import pytest
 from proto_tools.transforms.masking import MaskingStrategy
 
 from proto_language.constraint import gc_content_constraint
-from proto_language.core import Constraint, Construct, Optimizer, Program, Segment, StagePromotionConfig
+from proto_language.core import (
+    Constraint,
+    ConstraintOutput,
+    Construct,
+    Optimizer,
+    Program,
+    Segment,
+    StagePromotionConfig,
+)
 from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
 from proto_language.optimizer import (
     GeneticAlgorithmOptimizer,
@@ -20,7 +28,7 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizer,
     RejectionSamplingOptimizerConfig,
 )
-from proto_language.utils.base import BaseOptimizerConfig
+from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
 _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
@@ -184,6 +192,38 @@ def test_deadline_cut_stage_reruns_on_resume(tmp_path: Path, monkeypatch: pytest
     resumed.run(checkpoint_dir=tmp_path, resume=True)
     assert _final(resumed) == _final(reference)
     assert "stop_reason" not in resumed.optimizers[1].history[-1]["optimizer"]
+
+
+class _SeededConfig(BaseConfig):
+    """Config with a seed field, which running a stage fills from the program seed.
+
+    Attributes:
+        seed (int | None): Runtime seed.
+    """
+
+    seed: int | None = ConfigField(default=None, title="Seed", description="Runtime seed.")
+
+
+def _g_fraction(input_sequences: list[tuple], config: _SeededConfig) -> list[ConstraintOutput]:
+    return [ConstraintOutput(score=1 - seq.sequence.count("G") / len(seq.sequence)) for (seq,) in input_sequences]
+
+
+def test_same_program_resumes_after_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seeds a stage writes into constraint configs do not block resuming the same Program object."""
+    program = _make_program()
+    for opt in program.optimizers:
+        opt.constraints[0] = Constraint(
+            inputs=opt.constraints[0].inputs, function=_g_fraction, function_config=_SeededConfig()
+        )
+    stage_two = program.optimizers[1]
+    monkeypatch.setattr(stage_two, "_arm_stop", lambda _: setattr(stage_two, "_stop_deadline", time.time() - 1))
+    with pytest.raises(TimeoutError):
+        program.run(checkpoint_dir=tmp_path)
+    assert program.optimizers[0].constraints[0].function_config.seed is not None
+    monkeypatch.undo()
+
+    program.run(checkpoint_dir=tmp_path, resume=True)
+    assert program.current_stage == 2
 
 
 def test_deadline_after_final_iteration_is_a_finish(tmp_path: Path) -> None:

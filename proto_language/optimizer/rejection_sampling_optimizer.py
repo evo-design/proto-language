@@ -414,8 +414,7 @@ class RejectionSamplingOptimizer(Optimizer):
         self.num_samples = candidate_count
         self.num_steps = candidate_count
         self.num_proposals = candidate_count
-        self.proposal_batch_size = candidate_count
-        self.config.proposal_batch_size = candidate_count
+        self.proposal_batch_size = candidate_count  # Not written to config: the user's config stays as given
         self.energy_scores = [float("inf")] * candidate_count
 
     def _insert_into_results(self, pos: int, proposal_idx: int, energy: float) -> None:
