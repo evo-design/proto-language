@@ -349,6 +349,12 @@ class CyclingOptimizer(Optimizer):
     2. Pass conditioning output to generator's sample() method (into proposal_sequences)
     3. Accept passing proposals into result_sequences (failed stay unchanged)
     4. Repeat for num_steps
+    5. With a ``pipeline``, refold the final results once more (one extra fold per run) so each
+       ``.structure`` matches its sequence; a custom ``conditioning_fn`` leaves results as generated.
+       The refold folds what the cycles fold (the whole complex with ``fold_construct``), reaches
+       tied segments, and runs before the last snapshot whenever the loop ends: after the last
+       cycle or at an early stop. On a deadline stop that fold runs past the deadline, so the
+       partial results a caller can still export match their structures.
 
     This enables flexible optimization patterns such as:
     - Protein Hunter: Structure prediction -> inverse folding cycles
@@ -526,6 +532,8 @@ class CyclingOptimizer(Optimizer):
                 self._proposal_energy_scores = [0] * self.num_proposals
 
             stop = step < self.num_steps and self._should_stop()  # The last step is a full finish
+            if (step == self.num_steps or stop) and self.pipeline is not None:
+                self._refold_results()
             if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_progress_snapshot(
                     time_step=step,
@@ -542,6 +550,21 @@ class CyclingOptimizer(Optimizer):
                 self._log_step_progress(step)
             if stop:
                 break
+
+    def _refold_results(self) -> None:
+        """Refold the target's results so each ``.structure`` matches its sequence; copy it to tied segments.
+
+        Accepted proposals carry the fold of the previous cycle's sequence. The pipeline's
+        conditioning function folds what each cycle folds (with ``fold_construct``, the whole
+        construct) and sets each target result's ``.structure``; tied results take the target's.
+        """
+        self.conditioning_fn(list(self.target_segment.result_sequences))
+        for seg in self.generator.segments:
+            if seg is not self.target_segment:
+                for tied, target in zip(seg.result_sequences, self.target_segment.result_sequences, strict=True):
+                    # Accepted results mirror the target; a never-accepted one keeps a differing start.
+                    if tied.sequence == target.sequence:
+                        tied.structure = target.structure
 
     def _validate_optimizer(self) -> None:
         """Validate target segment membership, callable conditioning_fn, and filter-only constraints."""

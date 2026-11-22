@@ -24,6 +24,19 @@ from proto_language.constraint.sequence_scoring.esmc_perplexity_constraint impor
     esmc_perplexity_constraint,
     esmc_perplexity_gradient_backward,
 )
+from proto_language.constraint.sequence_scoring.evo_perplexity_constraint import (
+    EvoPerplexityConfig,
+    evo_perplexity_constraint,
+)
+from proto_language.constraint.sequence_scoring.glm2_perplexity_constraint import (
+    GLM2PerplexityConfig,
+    glm2_perplexity_constraint,
+    glm2_perplexity_gradient_backward,
+)
+from proto_language.constraint.sequence_scoring.iglm_perplexity_constraint import (
+    IgLMPerplexityConfig,
+    iglm_perplexity_constraint,
+)
 from proto_language.constraint.sequence_scoring.mpnn_perplexity_constraint import (
     MpnnPerplexityConfig,
     mpnn_perplexity_constraint,
@@ -33,6 +46,10 @@ from proto_language.constraint.sequence_scoring.mpnn_sequence_probability_constr
     MPNNSequenceProbabilityConfig,
     mpnn_sequence_probability_constraint,
 )
+from proto_language.constraint.sequence_scoring.progen_perplexity_constraint import (
+    ProGenPerplexityConfig,
+    progen_perplexity_constraint,
+)
 
 __all__ = [
     "AbLangPerplexityConfig",
@@ -40,6 +57,10 @@ __all__ = [
     "ESM2PerplexityConfig",
     "ESMCPerplexityConfig",
     "MpnnPerplexityConfig",
+    "EvoPerplexityConfig",
+    "GLM2PerplexityConfig",
+    "IgLMPerplexityConfig",
+    "ProGenPerplexityConfig",
     "MPNNSequenceProbabilityConfig",
     "ablang_perplexity_constraint",
     "ablang_perplexity_gradient_backward",
@@ -50,6 +71,11 @@ __all__ = [
     "esmc_perplexity_gradient_backward",
     "mpnn_perplexity_constraint",
     "mpnn_perplexity_gradient_backward",
+    "evo_perplexity_constraint",
+    "glm2_perplexity_constraint",
+    "glm2_perplexity_gradient_backward",
+    "iglm_perplexity_constraint",
+    "progen_perplexity_constraint",
     "mpnn_sequence_probability_constraint",
     "CodonFMPerplexityConfig",
     "codonfm_perplexity_constraint",

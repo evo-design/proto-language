@@ -1067,6 +1067,90 @@ class TestCyclingOptimizerPipelineResolution:
         )
         assert optimizer.pipeline == "protein-hunter"
 
+    @staticmethod
+    def _fold_to_sequence(monkeypatch) -> list[int]:
+        """Mock folding so each structure is its first chain's sequence; return each call's batch size."""
+        import proto_tools
+
+        batches: list[int] = []
+
+        class _FakeOutput:
+            def __init__(self, complexes):
+                self.structures = [c.chains[0].sequence for c in complexes]
+
+        def _fake_predict_structures(complexes, _toolkit, _tool_config):
+            batches.append(len(complexes))
+            return _FakeOutput(complexes)
+
+        monkeypatch.setattr(proto_tools, "predict_structures", _fake_predict_structures)
+        return batches
+
+    @staticmethod
+    def _sample_on_fold(monkeypatch, generator, sequence_fn) -> None:
+        """Mock ``_sample`` to write ``sequence_fn(i)`` per proposal and keep its fold, as inverse folding does."""
+
+        def _fake_sample(structure_inputs):
+            proposals = generator.segments[0].proposal_sequences
+            for i, (proposal, structure) in enumerate(zip(proposals, structure_inputs, strict=True)):
+                proposal.sequence = sequence_fn(i)
+                proposal.structure = structure
+
+        monkeypatch.setattr(generator, "_sample", _fake_sample)
+
+    @pytest.mark.parametrize("deadline", [None, 0.0])
+    def test_final_refold_matches_result_sequences(self, monkeypatch, deadline):
+        """Results end with the fold of their own sequence, also when a passed deadline stops the loop early."""
+        batches = self._fold_to_sequence(monkeypatch)
+        target_segment = Segment(sequence="A" * 20, sequence_type="protein")
+        generator = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig())
+        generator.assign(target_segment)
+        self._sample_on_fold(monkeypatch, generator, lambda i: f"M{len(batches)}{i}".ljust(20, "A"))
+        optimizer = CyclingOptimizer(
+            target_segment=target_segment,
+            constructs=[Construct([target_segment])],
+            generators=[generator],
+            constraints=[],
+            config=CyclingOptimizerConfig(num_steps=3, num_results=2, pipeline="protein-hunter"),
+        )
+        optimizer._arm_stop(deadline)
+        optimizer.run()
+
+        num_cycles = 3 if deadline is None else 1
+        assert batches == [2] * (num_cycles + 1)  # One fold per cycle plus the final refold
+        results = target_segment.result_sequences
+        assert [r.structure for r in results] == [r.sequence for r in results]
+
+    def test_final_refold_reaches_tied_copies_that_match(self, monkeypatch):
+        """Tied results mirroring the target get its refold; a never-accepted one keeps its differing start."""
+        self._fold_to_sequence(monkeypatch)
+        target_segment = Segment(sequence="A" * 20, sequence_type="protein")
+        tied_segment = Segment(sequence="C" * 20, sequence_type="protein")
+        generator = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig())
+        generator.assign([target_segment, tied_segment])
+        self._sample_on_fold(monkeypatch, generator, lambda i: ("W" if i == 0 else "Y") * 20)
+
+        def reject_y(input_sequences, config=None):
+            return [ConstraintOutput(score=float(s.sequence.startswith("Y"))) for (s,) in input_sequences]
+
+        reject_y._constraint_config_class = EmptyConfig
+        reject_y._constraint_supported_sequence_types = ["protein"]
+        constraint = Constraint(
+            inputs=[target_segment], function=reject_y, function_config=EmptyConfig(), threshold=0.5, label="no_y"
+        )
+        optimizer = CyclingOptimizer(
+            target_segment=target_segment,
+            constructs=[Construct([target_segment, tied_segment])],
+            generators=[generator],
+            constraints=[constraint],
+            config=CyclingOptimizerConfig(num_steps=1, num_results=2, pipeline="protein-hunter"),
+        )
+        optimizer.run()
+
+        accepted, never_accepted = tied_segment.result_sequences
+        assert (accepted.sequence, accepted.structure) == ("W" * 20, "W" * 20)
+        assert target_segment.result_sequences[1].structure == "A" * 20
+        assert never_accepted.sequence == "C" * 20 and never_accepted.structure != "A" * 20
+
     def test_protein_hunter_accepts_ligandmpnn(self):
         """Test that protein-hunter pipeline accepts LigandMPNN generator."""
         target_segment = Segment(sequence="A" * 100, sequence_type="protein")
@@ -1214,13 +1298,17 @@ class TestCyclingFoldConstruct:
         pdb = make_mock_structure().structure_pdb
         two_chain = Structure(structure=pdb.replace("END\n", "") + pdb.replace(" A   1", " B   1"))
 
+        self.folds: list[Structure] = []  # Every returned fold, a distinct object, in call order
+
         class _FakeOutput:
             def __init__(self, n: int):
-                self.structures = [two_chain] * n
+                self.structures = [two_chain.model_copy() for _ in range(n)]
 
         def _fake_predict_structures(batch, _toolkit, _tool_config):
             complexes.extend(batch)
-            return _FakeOutput(len(batch))
+            output = _FakeOutput(len(batch))
+            self.folds.extend(output.structures)
+            return output
 
         monkeypatch.setattr(proto_tools, "predict_structures", _fake_predict_structures)
 
@@ -1249,11 +1337,14 @@ class TestCyclingFoldConstruct:
         return complexes, structure_inputs
 
     def test_fixed_partner_folded_and_only_target_redesigned(self, monkeypatch):
+        """The cycle and the final refold fold the partner+binder complex; results carry the refold."""
         binder = Segment(sequence="ACDEF", sequence_type="protein", label="binder")
         partner = Segment(sequence="GHIKLMN", sequence_type="protein", label="partner")
         complexes, structure_inputs = self._run(monkeypatch, [partner, binder], (binder,))
 
-        assert [[(c.id, c.sequence) for c in cx.chains] for cx in complexes] == [[("A", "GHIKLMN"), ("B", "ACDEF")]] * 2
+        chains = [[(c.id, c.sequence) for c in cx.chains] for cx in complexes]
+        assert chains == [[("A", "GHIKLMN"), ("B", "ACDEF")]] * 2 + [[("A", "GHIKLMN"), ("B", "WWWWW")]] * 2
+        assert all(r.structure is fold for r, fold in zip(binder.result_sequences, self.folds[2:], strict=True))
         assert [si.chain_ids_to_redesign for si in structure_inputs] == [["B"], ["B"]]
         assert [s.sequence for s in binder.result_sequences] == ["WWWWW"] * 2
         assert [s.sequence for s in partner.result_sequences] == ["GHIKLMN"] * 2
@@ -1273,7 +1364,7 @@ class TestCyclingFoldConstruct:
         copy_b = Segment(length=5, sequence_type="protein", label="b")
         complexes, _ = self._run(monkeypatch, [copy_a, copy_b], (copy_a, copy_b), fold_construct=False)
 
-        assert [len(cx.chains) for cx in complexes] == [1, 1]
+        assert [len(cx.chains) for cx in complexes] == [1] * 4  # One cycle plus the final refold
         assert [s.sequence for s in copy_b.result_sequences] == ["WWWWW"] * 2
 
     def test_homooligomer_generator_redesigns_every_tied_chain(self, monkeypatch):

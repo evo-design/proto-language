@@ -2,6 +2,8 @@
 
 This script uses a ``RandomProteinGenerator`` under an ``MCMCOptimizer``; for the inverse-folding
 + structure-prediction (cycling) alternative, see ``protein_hunter.py``.
+For de novo symmetric backbones from RFdiffusion3 with tied ProteinMPNN protomers, see
+``homooligomer_design_rfdiffusion_mpnn.py``.
 
 Usage:
     python program_symmetric_proteins.py --monomer-length 50 --n-symmetric-units 3 --n-steps 3000 --output-dir ./outputs

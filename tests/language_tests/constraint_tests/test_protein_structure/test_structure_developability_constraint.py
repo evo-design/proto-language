@@ -1,0 +1,135 @@
+"""Tests for the DSSP, PyRosetta SAP and pDockQ2 structure constraints (scoring tools mocked)."""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from proto_tools import BFactorType, Structure
+
+from proto_language.constraint.protein_structure.structure_developability_constraint import (
+    DSSPSecondaryStructureConstraintConfig,
+    PDockQ2ConstraintConfig,
+    PyRosettaSAPConstraintConfig,
+    dssp_secondary_structure_constraint,
+    pdockq2_constraint,
+    pyrosetta_sap_constraint,
+)
+from proto_language.core import Sequence
+from proto_language.utils import MIN_ENERGY
+
+_MODULE = "proto_language.constraint.protein_structure.structure_developability_constraint"
+
+
+_CHAINS = {"A": "MK", "B": "AY", "C": "GW"}
+_THREE_LETTER = {"M": "MET", "K": "LYS", "A": "ALA", "Y": "TYR", "G": "GLY", "W": "TRP"}
+
+
+def _structure(chain_ids="A"):
+    """Build a CA-only structure (chain sequences from ``_CHAINS``) with pLDDT B-factors and a PAE matrix."""
+    lines = []
+    for chain in chain_ids:
+        for r, aa in enumerate(_CHAINS[chain]):
+            atom = len(lines) + 1
+            lines.append(
+                f"ATOM  {atom:5d}  CA  {_THREE_LETTER[aa]} {chain}{r + 1:4d}    {3.8 * atom:8.3f}   0.000   0.000"
+                "  1.00 90.00           C  "
+            )
+    n = len(lines)
+    return Structure(
+        structure="\n".join([*lines, "END"]),
+        structure_format="pdb",
+        b_factor_type=BFactorType.PLDDT,
+        metrics={"pae": [[0.0] * n for _ in range(n)]},
+    )
+
+
+def _carrier(chain_ids="A", sequence="MK"):
+    """A proposal 1-tuple whose sequence carries an attached structure (by default matching chain A)."""
+    return (Sequence(sequence, "protein", structure=_structure(chain_ids)),)
+
+
+def test_dssp_scores_mean_range_deviation():
+    config = DSSPSecondaryStructureConstraintConfig(min_helix_pct=60.0, max_loop_pct=40.0)
+    metrics = [
+        SimpleNamespace(helix_pct=70.0, sheet_pct=0.0, loop_pct=30.0, chain_id="A"),
+        SimpleNamespace(helix_pct=30.0, sheet_pct=0.0, loop_pct=70.0, chain_id="A"),
+    ]
+    with patch(f"{_MODULE}.run_dssp_secondary_structure", return_value=SimpleNamespace(results=metrics)) as mock:
+        inside, outside = dssp_secondary_structure_constraint([_carrier("AB", "AY"), _carrier()], config)
+
+    # The default chain is the one matching each input, not the structure's first chain.
+    assert [i.chain.chain for i in mock.call_args[0][0].inputs] == ["B", "A"]
+    assert inside.score == MIN_ENERGY
+    # helix (60-30)/60 = 0.5, loop (70-40)/60 = 0.5 -> mean over 3 terms.
+    assert outside.score == pytest.approx(1.0 / 3.0)
+    assert outside.metadata["helix_pct"] == 30.0
+    with pytest.raises(ValueError, match="min_sheet_pct must be <= max_sheet_pct"):
+        DSSPSecondaryStructureConstraintConfig(min_sheet_pct=50.0, max_sheet_pct=10.0)
+
+
+@pytest.mark.parametrize("chain,scored,sap,expected", [(None, "B", 10.0, 0.25), ("A", "A", 80.0, 1.0)])
+def test_sap_scores_one_chain_cut_from_attached_complex(chain, scored, sap, expected):
+    config = PyRosettaSAPConstraintConfig(chain=chain, max_sap_score=40.0)
+    with patch(
+        f"{_MODULE}.run_pyrosetta_sap", return_value=SimpleNamespace(results=[SimpleNamespace(sap_score=sap)])
+    ) as mock:
+        [result] = pyrosetta_sap_constraint([_carrier("AB", "AY")], config)
+
+    # PyRosetta sees only the scored chain, so the partner adds no burial context.
+    sap_input = mock.call_args[0][0].inputs[0]
+    assert sap_input.structure.get_chain_ids() == [scored]
+    assert sap_input.chains_to_score is None
+    assert result.score == pytest.approx(expected)
+    assert result.metadata == {"sap_score": sap, "sap_chain": scored}
+
+
+@pytest.mark.parametrize(
+    "config,binder,targets",
+    [
+        (PDockQ2ConstraintConfig(), "B", ["A", "C"]),
+        (PDockQ2ConstraintConfig(target_chains=["C"]), "B", ["C"]),
+        (PDockQ2ConstraintConfig(binder_chain="A"), "A", ["B", "C"]),
+        # A matching chain listed as a target falls back to the first non-target chain.
+        (PDockQ2ConstraintConfig(target_chains=["B"]), "A", ["B"]),
+    ],
+)
+def test_pdockq2_resolves_binder_and_target_chains(config, binder, targets):
+    with patch(
+        f"{_MODULE}.run_pdockq2", return_value=SimpleNamespace(metrics=SimpleNamespace(pdockq2=0.7))
+    ) as mock_score:
+        [result] = pdockq2_constraint([_carrier("ABC", "AY")], config)
+
+    pdockq2_input = mock_score.call_args[0][0]
+    assert pdockq2_input.binder_chain.chain == binder
+    assert list(pdockq2_input.target_chains.chains) == targets
+    assert result.score == pytest.approx(0.3)
+    assert result.metadata == {"pdockq2": 0.7, "binder_chain": binder, "target_chains": targets}
+    assert not result.structures
+
+
+@pytest.mark.parametrize(
+    "chain_ids,config,match",
+    [
+        ("A", PDockQ2ConstraintConfig(), "at least two"),
+        ("AB", PDockQ2ConstraintConfig(target_chains=["A", "B"]), "no chain for the binder"),
+    ],
+)
+def test_pdockq2_rejects_complex_without_binder_and_target(chain_ids, config, match):
+    with pytest.raises(ValueError, match=match):
+        pdockq2_constraint([_carrier(chain_ids)], config)
+
+
+@pytest.mark.parametrize(
+    "function,config",
+    [
+        (dssp_secondary_structure_constraint, DSSPSecondaryStructureConstraintConfig()),
+        (pyrosetta_sap_constraint, PyRosettaSAPConstraintConfig()),
+        (pdockq2_constraint, PDockQ2ConstraintConfig()),
+    ],
+)
+def test_missing_or_stale_structure_raises(function, config):
+    with pytest.raises(ValueError, match="attached Structure"):
+        function([(Sequence("MK", "protein"),)], config)
+    # A mutated proposal still carrying its parent's fold matches no chain.
+    with pytest.raises(ValueError, match="stale or unrelated"):
+        function([_carrier("AB", "MW")], config)
