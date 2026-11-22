@@ -2,11 +2,15 @@
 
 Provides the ``surrogate`` optimization strategy for expensive scorers. Each round the
 generators propose ``candidates_per_round`` candidates from the current results, a cheap
-surrogate (a bootstrapped ensemble of ridge regressions on per-segment one-hot features) predicts each candidate's energy with uncertainty, and only the
-``evaluations_per_round`` not-yet-scored candidates with the lowest lower confidence bound
-(``mean - beta * std``) are scored with the real constraints. The surrogate is refit on
-all scored data, including the starting results, and the top ``num_results`` by real
-energy are kept. Without scorable starting results, the first round scores a random subset.
+surrogate (a bootstrapped ensemble of ridge regressions on per-segment one-hot features)
+predicts each candidate's energy with uncertainty, and only the ``evaluations_per_round``
+not-yet-scored candidates with the lowest lower confidence bound (``mean - beta * std``,
+exact ties broken at random) are scored with the real constraints. The surrogate is refit on
+all scored data, including the starting results. Filter-rejected candidates train it with a
+target ``INFEASIBLE_MARGIN`` above the worst finite energy, so it learns to avoid infeasible
+regions. Without any finite energy yet, a round scores a random subset. The top ``num_results``
+by real energy are kept; while fewer finite candidates exist, results include rejected
+(``inf``-energy) ones, per the worst-score contract.
 
 Examples:
     >>> from proto_language.constraint import gc_content_constraint
@@ -38,7 +42,7 @@ from pydantic import model_validator
 from proto_language.core import Constraint, Construct, Generator, Optimizer
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
-from proto_language.utils.sequence_matrices import one_hot_protein_matrix
+from proto_language.utils.sequence_matrices import one_hot_matrix
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +50,8 @@ ENSEMBLE_SIZE = 5
 """Number of bootstrapped ridge models used to estimate surrogate uncertainty."""
 RIDGE_ALPHA = 1.0
 """L2 regularization strength of each ridge model in the surrogate."""
+INFEASIBLE_MARGIN = 1.0
+"""Training target offset for filter-rejected candidates, above the worst finite energy."""
 
 
 def _ensemble_predict(
@@ -179,6 +185,8 @@ class SurrogateOptimizer(Optimizer):
         )
         self.num_rounds: int = config.num_rounds
         self.evaluations_per_round: int = config.evaluations_per_round
+        # Per-segment one-hot cache keyed by sequence string, so each design is encoded once per run.
+        self._one_hot_cache: list[dict[str, np.ndarray]] = []
 
     def run(self) -> None:
         """Run surrogate-assisted rounds, updating ``result_sequences`` with the best scored candidates."""
@@ -186,6 +194,7 @@ class SurrogateOptimizer(Optimizer):
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         assert self.num_proposals is not None  # noqa: S101 -- mypy type narrowing
         np_rng = np.random.default_rng(self.seed)
+        self._one_hot_cache = [{} for _ in self.segments]
         scored_seqs: list[tuple[str, ...]] = []
         scored_energies: list[float] = []
         result_energies = [float("inf")] * self.num_results
@@ -220,23 +229,25 @@ class SurrogateOptimizer(Optimizer):
                 if c not in seen:
                     seen.add(c)
                     novel.append(i)
-            finite = [i for i, e in enumerate(scored_energies) if math.isfinite(e)]
+            finite = [e for e in scored_energies if math.isfinite(e)]
             chosen: list[int] = []
             if not novel:
                 pass
             elif finite:
-                train = [scored_seqs[i] for i in finite]
-                features = self._features(train + [candidates[i] for i in novel])
+                infeasible = max(finite) + INFEASIBLE_MARGIN
+                targets = np.array([e if math.isfinite(e) else infeasible for e in scored_energies])
+                features = self._features(scored_seqs + [candidates[i] for i in novel])
                 mean, std = _ensemble_predict(
-                    features[: len(train)],
-                    np.array([scored_energies[i] for i in finite]),
-                    features[len(train) :],
+                    features[: len(scored_seqs)],
+                    targets,
+                    features[len(scored_seqs) :],
                     ENSEMBLE_SIZE,
                     RIDGE_ALPHA,
                     np_rng,
                 )
-                ranked = np.argsort(mean - self.config.beta * std, kind="stable")[: self.evaluations_per_round]
-                chosen = [novel[j] for j in ranked]
+                # Primary key LCB; a random secondary key breaks exact ties (e.g. a collapsed ensemble).
+                ranked = np.lexsort((np_rng.random(len(novel)), mean - self.config.beta * std))
+                chosen = [novel[j] for j in ranked[: self.evaluations_per_round]]
             else:
                 chosen = list(np_rng.choice(novel, min(self.evaluations_per_round, len(novel)), replace=False))
 
@@ -273,13 +284,20 @@ class SurrogateOptimizer(Optimizer):
 
     def _features(self, designs: list[tuple[str, ...]]) -> np.ndarray:
         """One-hot encode each segment over its vocab, padded to a shared per-segment width, and concatenate."""
+        if len(self._one_hot_cache) != len(self.segments):
+            self._one_hot_cache = [{} for _ in self.segments]
         blocks = []
         for seg_idx, segment in enumerate(self.segments):
             vocab = segment.ordered_vocab()
+            cache = self._one_hot_cache[seg_idx]
             width = max([segment.sequence_length, *(len(d[seg_idx]) for d in designs)])
-            blocks.append(
-                np.array([one_hot_protein_matrix(d[seg_idx], vocab, width) for d in designs]).reshape(len(designs), -1)
-            )
+            block = np.zeros((len(designs), width, len(vocab)))
+            for row, design in enumerate(designs):
+                seq = design[seg_idx]
+                if seq not in cache:
+                    cache[seq] = one_hot_matrix(seq, vocab)
+                block[row, : len(seq)] = cache[seq]
+            blocks.append(block.reshape(len(designs), -1))
         return np.concatenate(blocks, axis=1)
 
     def _metadata(self, round_idx: int) -> dict[str, Any]:

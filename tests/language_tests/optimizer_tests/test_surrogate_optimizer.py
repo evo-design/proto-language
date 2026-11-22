@@ -1,5 +1,6 @@
 """Minimal tests verifying core behavior of the SurrogateOptimizer."""
 
+import numpy as np
 import pytest
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import BaseModel, ValidationError
@@ -76,3 +77,73 @@ def test_features_align_segments_of_varying_length() -> None:
     dna_width = 3 * len(seg_a.ordered_vocab())
     assert features.shape == (2, dna_width + 2 * len(seg_b.ordered_vocab()))
     assert (features[0, dna_width:] == features[1, dna_width:]).all()
+
+
+def _t_fraction_constraint(input_sequences: list[tuple[Sequence, ...]], config: _EmptyConfig) -> list[ConstraintOutput]:
+    """Toy filter score: fraction of T bases."""
+    return [ConstraintOutput(score=seq.sequence.count("T") / len(seq.sequence)) for (seq,) in input_sequences]
+
+
+_t_fraction_constraint._constraint_supported_sequence_types = ["dna"]  # type: ignore[attr-defined]
+_t_fraction_constraint._constraint_num_input_sequences_per_tuple = 1  # type: ignore[attr-defined]
+
+
+def _build(seed: int = 0, num_rounds: int = 2) -> tuple[SurrogateOptimizer, Segment]:
+    segment = Segment(sequence="A" * 12, sequence_type="dna")
+    gen = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=2)))
+    gen.assign(segment)
+    constraints = [
+        Constraint(inputs=[segment], function=_non_g_constraint, function_config=_EmptyConfig()),
+        Constraint(inputs=[segment], function=_t_fraction_constraint, function_config=_EmptyConfig(), threshold=0.0),
+    ]
+    config = SurrogateOptimizerConfig(
+        num_rounds=num_rounds, candidates_per_round=60, evaluations_per_round=5, num_results=1, seed=seed
+    )
+    return SurrogateOptimizer(
+        constructs=[Construct([segment])], generators=[gen], constraints=constraints, config=config
+    ), segment
+
+
+def test_rejected_candidates_train_with_infeasible_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Filter-rejected candidates stay in training with a target INFEASIBLE_MARGIN above the worst finite energy."""
+    from proto_language.optimizer import surrogate_optimizer
+
+    targets: list[list[float]] = []
+    real_predict = surrogate_optimizer._ensemble_predict
+
+    def _record(x_train, y_train, *args):  # type: ignore[no-untyped-def]
+        targets.append(list(y_train))
+        return real_predict(x_train, y_train, *args)
+
+    monkeypatch.setattr(surrogate_optimizer, "_ensemble_predict", _record)
+    opt, _ = _build(num_rounds=4)
+    opt.run()
+
+    last = targets[-1]
+    finite = [t for t in last if t <= 1.0]
+    assert any(t == max(finite) + surrogate_optimizer.INFEASIBLE_MARGIN for t in last)
+
+
+def test_lcb_ties_are_broken_at_random(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a collapsed ensemble every candidate ties, so the scored subset is not just the first novel ones."""
+    from proto_language.optimizer import surrogate_optimizer
+
+    monkeypatch.setattr(
+        surrogate_optimizer, "_ensemble_predict", lambda x_train, y_train, x_query, *a: (np.zeros(len(x_query)),) * 2
+    )
+    CALLS.clear()
+    opt, _ = _build(num_rounds=1)
+    rounds: list[list[tuple[str, ...]]] = []
+    proposal_strings = opt._proposal_strings
+
+    def _record() -> list[tuple[str, ...]]:
+        rounds.append(proposal_strings())
+        return rounds[-1]
+
+    opt._proposal_strings = _record  # type: ignore[method-assign]
+    opt.run()
+
+    starts, candidates = rounds
+    first_novel = [c[0] for c in dict.fromkeys(c for c in candidates if c not in set(starts))][:5]
+    scored = [s for batch in CALLS[1:] for s in batch]
+    assert sorted(scored) != sorted(first_novel)

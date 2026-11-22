@@ -15,39 +15,51 @@ if TYPE_CHECKING:
     from proto_language.core.sequence import Sequence
 
 
-def one_hot_protein_matrix(
-    sequence: str, vocab: list[str] | None = None, length: int | None = None
-) -> list[list[float]]:
-    """Return an exact (1.0, 0.0) one-hot matrix, by default in ``PROTEIN_AMINO_ACIDS`` order.
+def one_hot_matrix(sequence: str, vocab: list[str], length: int | None = None) -> np.ndarray:
+    """Return a ``(length, len(vocab))`` float one-hot matrix of ``sequence`` in ``vocab`` order.
 
-    Each row has ``1.0`` at the target symbol and ``0.0`` everywhere else.
-    Use this when encoding a discrete sequence for a tool that expects a
-    probability matrix or one-hot input.
+    Rows past ``len(sequence)`` are all zero, so sequences of different lengths share a width.
 
     Args:
         sequence (str): Sequence; each character must be in ``vocab``.
-        vocab (list[str] | None): Symbol order; defaults to ``PROTEIN_AMINO_ACIDS``.
-        length (int | None): Pad with all-zero rows to this many rows; defaults to ``len(sequence)``.
+        vocab (list[str]): Symbol order of the columns.
+        length (int | None): Number of rows; defaults to ``len(sequence)``.
 
     Returns:
-        list[list[float]]: One-hot matrix with shape ``(length, len(vocab))``.
+        np.ndarray: One-hot matrix with shape ``(length, len(vocab))``.
 
     Raises:
         ValueError: If ``sequence`` is longer than ``length``.
+        KeyError: If a character of ``sequence`` is not in ``vocab``.
+
+    Examples:
+        >>> one_hot_matrix("CA", ["A", "C"], length=3).tolist()  # [[0, 1], [1, 0], [0, 0]]
+    """
+    rows = len(sequence) if length is None else length
+    if len(sequence) > rows:
+        raise ValueError(f"Sequence length {len(sequence)} exceeds padded length {rows}")
+    index = {symbol: i for i, symbol in enumerate(vocab)}
+    matrix = np.zeros((rows, len(vocab)))
+    matrix[np.arange(len(sequence)), [index[symbol] for symbol in sequence]] = 1.0
+    return matrix
+
+
+def one_hot_protein_matrix(sequence: str) -> list[list[float]]:
+    """Return an exact (1.0, 0.0) one-hot matrix in ``PROTEIN_AMINO_ACIDS`` order.
+
+    Each row has ``1.0`` at the target amino acid and ``0.0`` everywhere else.
+    Use this when encoding a discrete protein sequence for a tool that expects a
+    probability matrix or one-hot input.
+
+    Args:
+        sequence (str): Protein sequence; each character must be in ``PROTEIN_AMINO_ACIDS``.
+
+    Returns:
+        list[list[float]]: One-hot matrix with shape ``(len(sequence), 20)``.
     """
     from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
 
-    symbols = list(PROTEIN_AMINO_ACIDS) if vocab is None else vocab
-    index = {symbol: i for i, symbol in enumerate(symbols)}
-    n = len(symbols)
-    if length is not None and len(sequence) > length:
-        raise ValueError(f"Sequence length {len(sequence)} exceeds padded length {length}")
-    rows: list[list[float]] = []
-    for symbol in sequence:
-        row = [0.0] * n
-        row[index[symbol]] = 1.0
-        rows.append(row)
-    rows.extend([0.0] * n for _ in range(len(rows), length or 0))
+    rows: list[list[float]] = one_hot_matrix(sequence, list(PROTEIN_AMINO_ACIDS)).tolist()
     return rows
 
 

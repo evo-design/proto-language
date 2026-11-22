@@ -61,6 +61,7 @@ from proto_language.utils.scoring import (
 )
 from proto_language.utils.sequence_matrices import (
     mean_peak_probability,
+    one_hot_matrix,
     one_hot_protein_matrix,
 )
 from proto_language.utils.serialization import (
@@ -94,6 +95,7 @@ __all__ = [
     "make_json_safe",
     "is_plain_int",
     # Sequence matrices
+    "one_hot_matrix",
     "one_hot_protein_matrix",
     "mean_peak_probability",
     # I/O
