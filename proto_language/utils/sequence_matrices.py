@@ -15,31 +15,24 @@ if TYPE_CHECKING:
     from proto_language.core.sequence import Sequence
 
 
-def one_hot_matrix(sequence: str, vocab: list[str], length: int | None = None) -> np.ndarray:
-    """Return a ``(length, len(vocab))`` float one-hot matrix of ``sequence`` in ``vocab`` order.
-
-    Rows past ``len(sequence)`` are all zero, so sequences of different lengths share a width.
+def one_hot_matrix(sequence: str, vocab: list[str]) -> np.ndarray:
+    """Return a ``(len(sequence), len(vocab))`` float one-hot matrix of ``sequence`` in ``vocab`` order.
 
     Args:
         sequence (str): Sequence; each character must be in ``vocab``.
         vocab (list[str]): Symbol order of the columns.
-        length (int | None): Number of rows; defaults to ``len(sequence)``.
 
     Returns:
-        np.ndarray: One-hot matrix with shape ``(length, len(vocab))``.
+        np.ndarray: One-hot matrix with shape ``(len(sequence), len(vocab))``.
 
     Raises:
-        ValueError: If ``sequence`` is longer than ``length``.
         KeyError: If a character of ``sequence`` is not in ``vocab``.
 
     Examples:
-        >>> one_hot_matrix("CA", ["A", "C"], length=3).tolist()  # [[0, 1], [1, 0], [0, 0]]
+        >>> one_hot_matrix("CA", ["A", "C"]).tolist()  # [[0.0, 1.0], [1.0, 0.0]]
     """
-    rows = len(sequence) if length is None else length
-    if len(sequence) > rows:
-        raise ValueError(f"Sequence length {len(sequence)} exceeds padded length {rows}")
     index = {symbol: i for i, symbol in enumerate(vocab)}
-    matrix = np.zeros((rows, len(vocab)))
+    matrix = np.zeros((len(sequence), len(vocab)))
     matrix[np.arange(len(sequence)), [index[symbol] for symbol in sequence]] = 1.0
     return matrix
 
