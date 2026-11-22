@@ -76,7 +76,10 @@ def main() -> None:
         constructs=[Construct(protomers)],
         generators=[generator],
         constraints=[ptm_constraint],
-        config=RejectionSamplingOptimizerConfig(num_samples=args.num_samples, num_results=args.num_results),
+        # One batch for all samples, so the generator diffuses its backbones together.
+        config=RejectionSamplingOptimizerConfig(
+            num_samples=args.num_samples, num_results=args.num_results, proposal_batch_size=args.num_samples
+        ),
     )
     Program(optimizers=[optimizer], num_results=args.num_results, seed=args.seed).run()
 
