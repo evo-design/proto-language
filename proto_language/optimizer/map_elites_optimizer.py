@@ -15,8 +15,7 @@ archive, result and snapshot energies are fitness, which excludes them.
 
 Examples:
     >>> config = MAPElitesOptimizerConfig(num_iterations=10, descriptor_constraints=["gc"])
-    >>> config.bins_per_descriptor
-    10
+    >>> config.bins_per_descriptor  # 10
 """
 
 import copy
