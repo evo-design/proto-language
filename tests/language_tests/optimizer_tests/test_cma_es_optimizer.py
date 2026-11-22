@@ -1,11 +1,14 @@
 """Tests for the CMAESOptimizer."""
 
+import logging
+import math
 from typing import Any
 
+import numpy as np
 import pytest
 from pydantic import BaseModel
 
-from proto_language.core import Constraint, ConstraintOutput, Construct, Segment
+from proto_language.core import Constraint, ConstraintOutput, Construct, Segment, Sequence
 from proto_language.generator import (
     PositionWeightGenerator,
     PositionWeightGeneratorConfig,
@@ -26,6 +29,17 @@ def _count_w(input_sequences: list[tuple[Any, ...]], config: BaseModel | None = 
 
 _count_w._constraint_config_class = _Cfg  # type: ignore[attr-defined]
 _count_w._constraint_supported_sequence_types = ["protein"]  # type: ignore[attr-defined]
+
+
+def _w_filter(input_sequences: list[tuple[Any, ...]], config: BaseModel | None = None) -> list[ConstraintOutput]:
+    """Reject (score 1) when the tail has no W or the target has more than 3 W."""
+    return [
+        ConstraintOutput(score=float("W" not in t.sequence or s.sequence.count("W") > 3)) for s, t in input_sequences
+    ]
+
+
+_w_filter._constraint_config_class = _Cfg  # type: ignore[attr-defined]
+_w_filter._constraint_supported_sequence_types = ["protein"]  # type: ignore[attr-defined]
 
 
 def _build(generator: object, sequence: str = "A" * 10, **config: object) -> tuple[CMAESOptimizer, Segment]:
@@ -103,3 +117,47 @@ def test_duplicate_samples_scored_once() -> None:
     opt.score_energy = _record  # type: ignore[method-assign]
     opt.run()
     assert pool_sizes == [2, 2, 2, 2]
+
+
+def test_filters_and_non_target_segment_per_trajectory(caplog: pytest.LogCaptureFixture) -> None:
+    """Each trajectory scores with its own tail; one whose samples all fail the filter keeps its distribution.
+
+    Trajectory 0 (tail ``WW``) is capped at 3 W by the filter, so filtered samples must never become
+    its result; every sample of trajectory 1 (tail ``AA``) is filtered, so its update is skipped.
+    """
+    seg = Segment(sequence="WW" + "A" * 8, sequence_type="protein")
+    tail = Segment(sequence="WW", sequence_type="protein")
+    gen = PositionWeightGenerator(PositionWeightGeneratorConfig(sampling_mode="argmax"))
+    gen.assign(seg)
+    constraints = [
+        Constraint(inputs=[seg], function=_count_w, function_config=_Cfg(), label="count_w"),
+        Constraint(inputs=[seg, tail], function=_w_filter, function_config=_Cfg(), label="w_filter", threshold=0.5),
+    ]
+    lam, num_steps = 8, 20
+    opt = CMAESOptimizer(
+        target_segment=seg,
+        constructs=[Construct([seg, tail])],
+        generators=[gen],
+        constraints=constraints,
+        config=CMAESOptimizerConfig(num_results=2, num_steps=num_steps, population_size=lam, seed=0),
+    )
+    tail.result_sequences = [Sequence("WW", "protein"), Sequence("AA", "protein")]
+    initial_mean = opt._initial_mean(seg.result_sequences[1], 10 * len(seg.ordered_vocab()))
+    with caplog.at_level(logging.WARNING, logger="proto_language.optimizer.cma_es_optimizer"):
+        opt.run()
+
+    # Non-target proposals are copied per trajectory, not cycled round-robin across results.
+    assert [s.sequence for s in tail.proposal_sequences] == ["WW"] * lam + ["AA"] * lam
+    # Trajectory 1: every generation is skipped, so its step size and mean never move.
+    assert sum("trajectory 1 had no passing samples" in m for m in caplog.messages) == num_steps
+    assert not any("trajectory 0" in m for m in caplog.messages)
+    assert all(snapshot["optimizer"]["sigma"][1] == 1.0 for snapshot in opt.history)
+    np.testing.assert_array_equal(np.ravel(seg.result_sequences[1].logits), initial_mean)
+    assert opt.energy_scores[1] == float("inf")
+    # Trajectory 0: the filter rejects some samples, yet no rejected sample ever becomes its result.
+    assert any(snapshot["optimizer"]["accepted_proposal_count"] < lam for snapshot in opt.history)
+    for snapshot in opt.history:
+        result = snapshot["results"][0]
+        assert result["constructs"][0]["segments"][0]["sequence"].count("W") <= 3
+        assert math.isfinite(result["energy_score"])
+    assert opt.energy_scores[0] == pytest.approx(0.7)
