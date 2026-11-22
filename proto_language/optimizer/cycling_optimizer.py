@@ -80,9 +80,10 @@ class ProteinHunterPipelineConfig(BaseConfig):
             molecules. A generator's ``output_chain_id``, if set, must name the target's chain label
             (``"A"`` for the first construct segment, ``"B"`` next, ...); ``proteinmpnn-homooligomer``
             requires it, naming any tied chain. The target must belong to exactly one construct.
-            Each proposal's attached ``structure``, and so each result's, is then the whole complex,
-            so constraints that read attached structures score the complex unless they select
-            chains (e.g. ``binder_chain``/``target_chains``).
+            Each proposal's attached ``structure``, and so each result's, is then the whole complex:
+            the predicted fold, or with ``fampnn`` its full-atom redesign of it. Constraints that read
+            attached structures therefore score the complex unless they select chains (e.g.
+            ``binder_chain``/``target_chains``).
     """
 
     structure_tool: CyclingStructureTool = ConfigField(
