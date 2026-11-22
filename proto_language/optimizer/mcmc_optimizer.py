@@ -317,12 +317,6 @@ class MCMCOptimizer(Optimizer):
         self._prepare_run()
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         assert self.num_proposals is not None  # noqa: S101 -- mypy type narrowing
-        # Re-checked here: num_results may be inherited from the Program after config validation.
-        if self._replica_temperatures is not None and len(self._replica_temperatures) != self.num_results:
-            raise ValueError(
-                f"replica_temperatures length ({len(self._replica_temperatures)}) "
-                f"must equal num_results ({self.num_results})"
-            )
         self._swap_count = 0
         self._accepted_swap_count = 0
 
