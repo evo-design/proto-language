@@ -24,7 +24,7 @@ def test_repetitive_windows_are_penalized_and_diverse_ones_are_not() -> None:
         [(Sequence(NATURAL, "protein"),), (Sequence("S" * 40, "protein"),), (Sequence(patchy, "protein"),)], config
     )
     natural, poly, patch = (s.score for s in scores)
-    assert natural < 0.01, "a natural sequence should clear the floor"
+    assert natural == 0.0, "every window of this natural sequence clears SEG's locut"
     assert poly == pytest.approx(config.min_entropy), "one residue carries no entropy, so the hinge is full"
     assert patch > natural, "a local run is caught even with diverse flanks"
     assert scores[1].metadata["min_window_entropy"] == pytest.approx(0.0, abs=1e-9)
@@ -57,3 +57,14 @@ def test_min_entropy_must_be_reachable_by_the_window() -> None:
     with pytest.raises(ValueError, match="highest entropy"):
         ProteinLowComplexityConfig(window=12, min_entropy=0.9)
     assert ProteinLowComplexityConfig(window=20, min_entropy=0.9).min_entropy == 0.9
+
+
+def test_short_proteins_report_no_window_entropy_and_unknown_residues_raise() -> None:
+    """Below one window there is no entropy to report; an ``X`` would silently thin its windows."""
+    (short,) = protein_low_complexity_constraint([(Sequence("ACDEF", "protein"),)], ProteinLowComplexityConfig())
+    assert short.score == 0.0
+    assert short.metadata["min_window_entropy"] is None
+    with pytest.raises(ValueError, match="outside the vocabulary"):
+        protein_low_complexity_constraint(
+            [(Sequence(NATURAL[:20] + "X" + NATURAL[20:], "protein"),)], ProteinLowComplexityConfig()
+        )

@@ -11,9 +11,18 @@ can use fifteen amino acids overall and still run eight serines in a row.
 Use ``protein-complexity`` (NCBI ``segmasker``) to filter or score finished designs; use this
 constraint when the search is gradient-driven, since it has a ``backward`` and SEG does not.
 
-The defaults follow SEG's own window of 12 residues, with an entropy floor that a natural
-protein clears comfortably and a repetitive run does not. Both are regime-specific: check them
-against the filter a given task applies before relying on them.
+The defaults follow SEG's own: a 12-residue window, and a floor of 0.51, SEG's default trigger
+cutoff (``locut`` 2.2) converted to this scale. SEG scores a window by the Shannon entropy of its
+composition in bits; this constraint divides the same entropy by ``log2(20)``, so 2.2 bits is
+2.2 / 4.32 = 0.509. SEG only triggers at or below ``locut`` and then extends a masked region while
+windows stay at or below ``hicut`` (2.5 bits, 0.578 here), so the hinge matches its trigger, not its full masking.
+Natural proteins are not uniformly above even this floor: a few windows of some fall below it.
+
+The score is the mean hinge over all windows, so a fixed-length low-complexity run counts for
+less as the protein grows: twelve serines placed in a 340-residue protein score about a quarter
+of what they score in an 80-residue fragment. Weight the constraint with the design length in
+mind, and filter finished designs with ``protein-complexity`` when a single local run must be
+ruled out regardless of length.
 
 Examples:
     >>> from proto_language.core import Sequence
@@ -44,7 +53,8 @@ class ProteinLowComplexityConfig(BaseConfig):
     Attributes:
         window (int): Residues per window. 12 matches SEG's default window.
         min_entropy (float): Normalized composition entropy a window must reach, in ``[0, 1]``.
-            Windows above it are unpenalized; the penalty grows linearly below. Must not exceed
+            Windows above it are unpenalized; the penalty grows linearly below. The default 0.51
+            is SEG's ``locut`` of 2.2 bits divided by ``log2(20)``. Must not exceed
             ``log(min(window, 20)) / log(20)``, the most a window can reach (about 0.83 at 12).
     """
 
@@ -55,11 +65,11 @@ class ProteinLowComplexityConfig(BaseConfig):
         description="Residues per sliding window; 12 matches SEG's default.",
     )
     min_entropy: float = ConfigField(
-        default=0.6,
+        default=0.51,
         ge=0.0,
         le=1.0,
         title="Minimum Window Entropy",
-        description="Normalized composition entropy each window must reach; below it the penalty grows linearly.",
+        description="Normalized window entropy floor; 0.51 is SEG's locut of 2.2 bits / log2(20).",
     )
 
     @model_validator(mode="after")
@@ -180,7 +190,11 @@ def protein_low_complexity_constraint(
     Returns:
         list[ConstraintOutput]: One per proposal. ``score`` is the mean hinge over windows, 0.0
             when every window clears the floor; ``metadata`` carries ``low_complexity_penalty``
-            and ``min_window_entropy``.
+            and ``min_window_entropy`` (``None`` for a protein shorter than one window).
+
+    Raises:
+        ValueError: If a protein contains a residue outside its vocabulary (e.g. ``X``), which
+            would otherwise leave that position out of its windows' composition.
 
     Examples:
         >>> from proto_language.core import Sequence
@@ -191,15 +205,16 @@ def protein_low_complexity_constraint(
     for (seq,) in input_sequences:
         vocabulary = seq.ordered_vocab()
         index = {symbol: i for i, symbol in enumerate(vocabulary)}
+        unknown = sorted(set(seq.sequence) - index.keys())
+        if unknown:
+            raise ValueError(f"protein-low-complexity: residues {unknown} are outside the vocabulary {vocabulary}")
         if len(seq.sequence) < config.window:
             results.append(
-                ConstraintOutput(score=0.0, metadata={"low_complexity_penalty": 0.0, "min_window_entropy": 1.0})
+                ConstraintOutput(score=0.0, metadata={"low_complexity_penalty": 0.0, "min_window_entropy": None})
             )
             continue
         one_hot = np.zeros((len(seq.sequence), len(vocabulary)))
-        for position, symbol in enumerate(seq.sequence):
-            if symbol in index:
-                one_hot[position, index[symbol]] = 1.0
+        one_hot[np.arange(len(seq.sequence)), [index[symbol] for symbol in seq.sequence]] = 1.0
         penalty, _, entropies = _penalty(_window_means(one_hot, config.window), config.min_entropy)
         results.append(
             ConstraintOutput(
