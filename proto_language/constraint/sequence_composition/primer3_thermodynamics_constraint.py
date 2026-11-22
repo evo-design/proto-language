@@ -34,8 +34,10 @@ class Primer3ThermodynamicsConstraintConfig(BaseConfig):
         tm_min (float): Minimum acceptable melting temperature (°C).
         tm_max (float): Maximum acceptable melting temperature (°C).
         tm_tolerance (float): °C outside ``[tm_min, tm_max]`` at which the Tm penalty reaches 1.0.
-        hairpin_dg_min (float): Hairpin ΔG (kcal/mol) below which the oligo is penalized.
+        hairpin_dg_min (float): Hairpin ΔG (kcal/mol) below which the oligo is penalized. The
+            default -2.0 is a heuristic with no cited source; tune it for the assay.
         homodimer_dg_min (float): Homodimer ΔG (kcal/mol) below which the oligo is penalized.
+            The default -6.0 is a heuristic with no cited source; tune it for the assay.
         dg_tolerance (float): kcal/mol below a ΔG threshold at which that penalty reaches 1.0.
         primer3_config (Primer3ThermodynamicsConfig): Ionic and oligo conditions for Primer3.
     """
@@ -51,12 +53,12 @@ class Primer3ThermodynamicsConstraintConfig(BaseConfig):
     hairpin_dg_min: float = ConfigField(
         default=-2.0,
         title="Min Hairpin ΔG (kcal/mol)",
-        description="Hairpin ΔG (kcal/mol) below which the oligo is penalized.",
+        description="Hairpin ΔG (kcal/mol) below which the oligo is penalized; heuristic default.",
     )
     homodimer_dg_min: float = ConfigField(
         default=-6.0,
         title="Min Homodimer ΔG (kcal/mol)",
-        description="Homodimer ΔG (kcal/mol) below which the oligo is penalized.",
+        description="Homodimer ΔG (kcal/mol) below which the oligo is penalized; heuristic default.",
     )
     dg_tolerance: float = ConfigField(
         default=5.0,
