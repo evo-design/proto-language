@@ -59,7 +59,7 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
             end of an intron (exon-intron boundary), typically at a "GT" dinucleotide.
             SpliceTransformer scores the donor probability at the "GT" position.
             Can be a single integer (automatically converted to list) or list of
-            integers for multiple donors. Negative positions count from the end of
+            integers for multiple donors; at least one is required. Negative positions count from the end of
             the target (``-1`` is its last base) and are only accepted when the
             target is exactly 1000 bp (no windowing); positions outside it raise.
 
@@ -69,7 +69,7 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
             marks the 3' end of an intron (intron-exon boundary), typically at an
             "AG" dinucleotide. SpliceTransformer scores the acceptor probability at
             the "AG" position. Can be a single integer (automatically converted to
-            list) or list of integers for multiple acceptors. Indexed like ``donor_pos``.
+            list) or list of integers for multiple acceptors; at least one is required. Indexed like ``donor_pos``.
 
         reduction (Literal['mean', 'min']): Combine donor/acceptor probabilities by
             'mean' (average) or 'min' (the weaker site must be strong).
@@ -106,10 +106,12 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
     )
     donor_pos: list[int] = ConfigField(
         title="Donor Position(s)",
+        min_length=1,
         description="0-indexed position(s) into the concatenated target sequence of expected donor",
     )
     acceptor_pos: list[int] = ConfigField(
         title="Acceptor Position(s)",
+        min_length=1,
         description="0-indexed position(s) into the concatenated target sequence of expected acceptor",
     )
 
