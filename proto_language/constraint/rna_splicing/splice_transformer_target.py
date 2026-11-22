@@ -35,6 +35,7 @@ from proto_tools.utils import ClippedLinearGoal, NucleotideSequenceLogits, compo
 
 from proto_language.core import Sequence
 from proto_language.core.constraint import GradientConstraintOutput
+from proto_language.utils.gradients import fixed_dna_logits
 
 logger = logging.getLogger(__name__)
 
@@ -129,31 +130,29 @@ def remap_positions(positions: list[int], start: int) -> list[int]:
     return [pos - start for pos in positions]
 
 
-#: Logit placed on each fixed base so the tool's softmax treats a segment without logits as one-hot.
-_FIXED_BASE_LOGIT = 100.0
-
-
-def _segment_logits(seq: Sequence) -> tuple[np.ndarray, bool]:
+def _segment_logits(seq: Sequence, *, soft: float, hard: float) -> tuple[np.ndarray, bool]:
     """Return a segment's ``(L, 4)`` A,C,G,T logits and whether they came from its fixed sequence.
 
     Args:
         seq (Sequence): One DNA segment of a proposal.
+        soft (float): The tool's soft-sequence mixing coefficient.
+        hard (float): The tool's straight-through hard-forward coefficient.
 
     Returns:
-        tuple[np.ndarray, bool]: The segment's own logits (``False``) or a saturated one-hot
-            encoding of ``seq.sequence`` when it carries no logits (``True``).
+        tuple[np.ndarray, bool]: The segment's own logits (``False``) or
+            :func:`~proto_language.utils.gradients.fixed_dna_logits` of ``seq.sequence`` when it
+            carries no logits (``True``).
 
     Raises:
-        ValueError: On non-canonical logits, or a fixed sequence with bases other than A, C, G, T.
+        ValueError: On non-canonical logits, a fixed sequence with bases other than A, C, G, T,
+            or a fixed sequence under ``soft < 1`` and ``hard < 1``.
     """
     if seq.logits is None:
-        index = {base: i for i, base in enumerate("ACGT")}
-        invalid = sorted(set(seq.sequence) - set(index))
+        # The forward one-hot encodes N as an all-zero row, which no logits relax to.
+        invalid = sorted(set(seq.sequence) - set("ACGT"))
         if invalid:
             raise ValueError(f"SpliceTransformer cannot one-hot encode fixed segment bases {invalid}.")
-        fixed = np.zeros((len(seq.sequence), 4))
-        fixed[np.arange(len(seq.sequence)), [index[base] for base in seq.sequence]] = _FIXED_BASE_LOGIT
-        return fixed, True
+        return fixed_dna_logits(seq.sequence, soft=soft, hard=hard), True
     logits = np.asarray(seq.logits, dtype=float)
     if seq.ordered_vocab() != ["A", "C", "G", "T"] or logits.shape != (len(seq.sequence), 4):
         raise ValueError(
@@ -190,8 +189,8 @@ def splice_transformer_window_backward(
     rows, and sent (batched per concatenated length) to ``splice-transformer-gradient`` with one single-position term per
     requested quantity. The loss is ``1 - sum(w * p)`` for ``"max"`` and ``sum(w * p)`` for
     ``"min"``, composed with :func:`compose_terms`, so it equals the forward score on one-hot
-    input. Rows outside the window, and segments without logits (fixed, sent as a saturated
-    one-hot), receive zero gradient.
+    input. Rows outside the window, and segments without logits (fixed, encoded with
+    :func:`~proto_language.utils.gradients.fixed_dna_logits`), receive zero gradient.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One ``(left_flank, intron_core,
@@ -210,7 +209,8 @@ def splice_transformer_window_backward(
         list[GradientConstraintOutput]: One result per proposal with per-segment gradients.
 
     Raises:
-        ValueError: On wrong context lengths, non-canonical logits, or non-finite tool output.
+        ValueError: On wrong context lengths, non-canonical logits, a fixed segment under
+            ``soft < 1`` and ``hard < 1``, or non-finite tool output.
     """
     if not input_sequences:
         return []
@@ -228,7 +228,7 @@ def splice_transformer_window_backward(
     targets: list[list[np.ndarray]] = []
     fixed: list[list[bool]] = []
     for segments in input_sequences:
-        encoded = [_segment_logits(seq) for seq in segments]
+        encoded = [_segment_logits(seq, soft=soft, hard=hard) for seq in segments]
         targets.append([logits for logits, _ in encoded])
         fixed.append([is_fixed for _, is_fixed in encoded])
 

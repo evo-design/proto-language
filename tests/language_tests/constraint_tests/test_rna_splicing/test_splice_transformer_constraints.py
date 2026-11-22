@@ -32,6 +32,7 @@ from proto_language.constraint.rna_splicing.splice_transformer_specificity impor
     splice_transformer_specificity_gradient_backward,
 )
 from proto_language.core import Segment, Sequence
+from proto_language.utils.gradients import FIXED_BASE_LOGIT
 
 # --- Registration ---
 
@@ -531,3 +532,27 @@ def test_backward_treats_flanks_without_logits_as_fixed():
     assert not fixed_result.gradient[0].any() and not fixed_result.gradient[2].any()
     np.testing.assert_allclose(fixed_result.gradient[1], designed_result.gradient[1])
     assert designed_result.gradient[0].any()
+    assert sent[0].max() == FIXED_BASE_LOGIT
+
+
+@pytest.mark.parametrize(
+    ("flank", "soft", "hard", "match"),
+    [("A" * 300, 0.5, 0.0, "soft=1 or hard=1"), ("N" * 300, 1.0, 0.0, "cannot one-hot encode")],
+    ids=["raw-logits", "n-base"],
+)
+def test_backward_rejects_fixed_segments_it_cannot_reproduce(flank, soft, hard, match):
+    """Raw logits (soft < 1, hard < 1) or N (all-zero in forward) cannot stand in for a fixed segment."""
+    config = SpliceTransformerSpecificityConfig(
+        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+        splice_pos=[400],
+        tissue="BRAIN",
+    )
+    _, core, right = _one_hot_segments((300, 700, 200))
+    with (
+        patch(f"{_TARGET_MODULE}.run_splice_transformer_gradient", side_effect=_fake_gradient_tool),
+        pytest.raises(ValueError, match=match),
+    ):
+        splice_transformer_specificity_gradient_backward(
+            [(Sequence(flank, sequence_type="dna"), core, right)], config=config, soft=soft, hard=hard
+        )

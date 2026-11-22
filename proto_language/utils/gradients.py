@@ -1,7 +1,11 @@
-"""Gradient math utilities: mergers, norm alignment, gradient normalization.
+"""Gradient math utilities: mergers, norm alignment, gradient normalization, fixed-DNA logits.
 
 Mergers expect pre-weighted gradients — the optimizer multiplies by ``Constraint.weight``
-before calling ``merge()``.
+before calling ``merge()``. :func:`fixed_dna_logits` encodes fixed DNA (context or segments
+without logits) for gradient tools that relax their whole input.
+
+Examples:
+    >>> fixed_dna_logits("AN", soft=1.0, hard=0.0).tolist()  # [[10000.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
 """
 
 from abc import ABC, abstractmethod
@@ -197,3 +201,54 @@ def normalize_gradient(
         return np.asarray(gradient * np.sqrt(eff_l) / (gn + 1e-7), dtype=float)
 
     raise ValueError(f"Unknown normalize_mode: {mode}")
+
+
+# =============================================================================
+# Fixed DNA encoding for relaxed gradient inputs
+# =============================================================================
+
+#: Logit placed on each fixed base. ``softmax(FIXED_BASE_LOGIT / T)`` is one-hot to float64
+#: precision (other bases below ``exp(-40)``) for any temperature ``T <= 250``.
+FIXED_BASE_LOGIT = 1.0e4
+
+
+def fixed_dna_logits(sequence: str, *, soft: float, hard: float) -> np.ndarray:
+    """Encode fixed DNA as ``(L, 4)`` A,C,G,T logits that the tool's relaxation reproduces.
+
+    Gradient tools that relax their whole input (proto-tools ``relaxed_sequence``) feed the
+    model ``(1 - hard) * ((1 - soft) * logits + soft * softmax(logits / T)) + hard * one_hot(argmax)``.
+    A fixed base gets :data:`FIXED_BASE_LOGIT`, so its softmax and argmax are both its one-hot,
+    but its raw logits are not: ``soft < 1`` with ``hard < 1`` is rejected. ``N`` gets an
+    all-zero row, whose softmax is uniform (0.25 per base), but whose argmax is ``A`` and whose
+    raw logits are zero, so ``N`` requires ``soft=1`` and ``hard=0``.
+    A tool whose forward encodes ``N`` differently (e.g. as an all-zero input) must reject
+    ``N`` before calling this.
+
+    Args:
+        sequence (str): Uppercase fixed DNA over ``A``, ``C``, ``G``, ``T`` and ``N``.
+        soft (float): The relaxation's soft-sequence mixing coefficient.
+        hard (float): The relaxation's straight-through hard-forward coefficient.
+
+    Returns:
+        np.ndarray: ``(len(sequence), 4)`` float64 logits in ``A,C,G,T`` order.
+
+    Raises:
+        ValueError: On bases outside ``ACGTN``, or a ``soft``/``hard`` setting under which the
+            relaxed rows would differ from the fixed sequence's forward encoding.
+    """
+    invalid = sorted(set(sequence) - set("ACGTN"))
+    if invalid:
+        raise ValueError(f"fixed DNA has bases outside ACGTN: {invalid}.")
+    if sequence and soft < 1.0 and hard < 1.0:
+        raise ValueError(
+            f"fixed DNA needs soft=1 or hard=1, else its raw logits reach the model; got {soft=}, {hard=}."
+        )
+    if "N" in sequence and (soft < 1.0 or hard > 0.0):
+        raise ValueError(
+            f"fixed DNA with N needs soft=1 and hard=0, else N relaxes to A (hard>0) or a scaled row "
+            f"(soft<1) instead of uniform; got {soft=}, {hard=}. Use A/C/G/T context or keep soft=1, hard=0."
+        )
+    logits = np.zeros((len(sequence), 4), dtype=np.float64)
+    rows = [row for row, base in enumerate(sequence) if base != "N"]
+    logits[rows, ["ACGT".index(sequence[row]) for row in rows]] = FIXED_BASE_LOGIT
+    return logits
