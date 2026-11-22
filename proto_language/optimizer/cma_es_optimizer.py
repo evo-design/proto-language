@@ -215,7 +215,7 @@ class CMAESOptimizer(Optimizer):
         for i, seq in enumerate(target.proposal_sequences):
             seq.logits = mean[i // lam].reshape(shape).copy()
         self.generator.sample()
-        self._score_distinct_per_trajectory(lam)
+        self._score_distinct_proposals(group_size=lam)
         # Logits are shared within a trajectory, but sampling may decode them differently; keep the best.
         energies0 = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
         best_idx = [k * lam + int(np.argmin(energies0[k])) for k in range(K)]
@@ -231,7 +231,7 @@ class CMAESOptimizer(Optimizer):
                 seq.logits = x[i // lam, i % lam].reshape(shape)
             self.generator.sample()
             # Argmax decoding often maps nearby samples to the same sequence; score each once.
-            self._score_distinct_per_trajectory(lam)
+            self._score_distinct_proposals(group_size=lam)
             energies = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
 
             for k in range(K):
@@ -274,26 +274,6 @@ class CMAESOptimizer(Optimizer):
         )
         assert bias is not None  # noqa: S101 -- non-empty reference always yields a bias
         return bias.ravel()
-
-    def _score_distinct_per_trajectory(self, lam: int) -> None:
-        """Score each distinct proposal once per trajectory, copying energies to its duplicates."""
-        pools = [seg.proposal_sequences for seg in self.segments]
-        keys = [(i // lam, *(pool[i].sequence for pool in pools)) for i in range(len(pools[0]))]
-        first: dict[tuple[Any, ...], int] = {}
-        unique: list[int] = []
-        for i, key in enumerate(keys):
-            if key not in first:
-                first[key] = len(unique)
-                unique.append(i)
-        for seg, pool in zip(self.segments, pools, strict=True):
-            seg.proposal_sequences = [pool[i] for i in unique]
-        self.score_energy()
-        for seg, pool in zip(self.segments, pools, strict=True):
-            seg.proposal_sequences = pool
-        idx = [first[key] for key in keys]
-        self.energy_scores = [self.energy_scores[j] for j in idx]
-        self._proposal_energy_scores = list(self.energy_scores)
-        self._proposal_outcomes = [self._proposal_outcomes[j] for j in idx]
 
     def _snapshot(
         self, step: int, best: list[Sequence], best_energies: list[float], mean: np.ndarray, sigma: np.ndarray

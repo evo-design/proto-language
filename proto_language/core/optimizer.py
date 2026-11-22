@@ -371,6 +371,45 @@ class Optimizer(ABC):
 
         self._clear_tool_cache()
 
+    def _score_distinct_proposals(self, group_size: int | None = None) -> None:
+        """Score each distinct proposal once, then copy its results to the duplicates.
+
+        Proposals are keyed by their sequences across all segments. With ``group_size``,
+        the pool is split into consecutive groups of that size (e.g. one per trajectory)
+        and duplicates are only shared within a group; ``None`` treats the whole pool as
+        one group. ``score_energy`` runs on the distinct proposals only, the full pool is
+        restored afterwards, and ``energy_scores``, ``_proposal_energy_scores`` and
+        ``_proposal_outcomes`` are expanded back to the full pool's order.
+
+        Args:
+            group_size (int | None): Size of the consecutive groups within which duplicates
+                are shared, or ``None`` for the whole pool.
+
+        Examples:
+            >>> optimizer._score_distinct_proposals(group_size=population_size)
+        """
+        pools = [segment.proposal_sequences for segment in self.segments]
+        keys = [
+            (i // group_size if group_size else 0, *(pool[i].sequence for pool in pools)) for i in range(len(pools[0]))
+        ]
+        first: dict[tuple[Any, ...], int] = {}
+        unique: list[int] = []
+        for i, key in enumerate(keys):
+            if key not in first:
+                first[key] = len(unique)
+                unique.append(i)
+        for segment, pool in zip(self.segments, pools, strict=True):
+            segment.proposal_sequences = [pool[i] for i in unique]
+        try:
+            self.score_energy()
+        finally:
+            for segment, pool in zip(self.segments, pools, strict=True):
+                segment.proposal_sequences = pool
+        idx = [first[key] for key in keys]
+        self.energy_scores = [self.energy_scores[j] for j in idx]
+        self._proposal_energy_scores = list(self.energy_scores)
+        self._proposal_outcomes = [self._proposal_outcomes[j] for j in idx]
+
     def _format_filter_summary(self) -> str | None:
         """Format filter pass/fail summary from the last score_energy call."""
         if not self._last_filter_pass_counts:
