@@ -19,10 +19,11 @@ from proto_tools import (
     SpliceTransformerTissue,
     run_splice_transformer,
 )
+from proto_tools import TARGET_LENGTH as SPLICE_TRANSFORMER_TARGET_LENGTH
 from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
-from proto_language.constraint.rna_splicing.splice_positions import as_position_list
+from proto_language.constraint.rna_splicing.splice_positions import as_position_list, peak_windows
 from proto_language.constraint.rna_splicing.splice_transformer_target import (
     apply_target_window,
     remap_positions,
@@ -64,7 +65,9 @@ class SpliceTransformerSpecificityConfig(BaseConfig):
             typically correspond to splice sites (donor or acceptor) where you
             want to assess or control tissue-specific usage. Can be a single
             integer (automatically converted to list) or list of integers for
-            multiple positions.
+            multiple positions. Negative positions count from the end of the
+            target (``-1`` is its last base) and are only accepted when the
+            target is exactly 1000 bp (no windowing); positions outside it raise.
 
         tissue (SpliceTransformerTissue): Target tissue for specificity evaluation.
             Options include "AVERAGE" (average across all tissues, default) or
@@ -252,6 +255,8 @@ def splice_transformer_specificity(
     window_start = splice_target_window_start(target_lengths.pop(), config.splice_pos)
     target_seqs = apply_target_window(target_seqs, window_start)
     splice_pos = remap_positions(config.splice_pos, window_start)
+    # Resolve negative positions and reject out-of-range ones before the model call.
+    splice_rows = [window[0] for window in peak_windows(splice_pos, 0, SPLICE_TRANSFORMER_TARGET_LENGTH)]
 
     splice_transformer_input = SpliceTransformerInput(
         target_seqs=target_seqs,
@@ -279,9 +284,9 @@ def splice_transformer_specificity(
             )
 
         if tissue_channel_index is None:
-            raw_score = float(output[batch_idx, splice_pos, 3:].mean())
+            raw_score = float(output[batch_idx, splice_rows, 3:].mean())
         else:
-            raw_score = float(output[batch_idx, splice_pos, tissue_channel_index].mean())
+            raw_score = float(output[batch_idx, splice_rows, tissue_channel_index].mean())
 
         if config.direction == "max":
             score = 1.0 - raw_score

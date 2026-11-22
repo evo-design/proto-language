@@ -287,6 +287,33 @@ def test_specificity_enforces_4000bp_context():
         splice_transformer_specificity([(left_flank, intron_core, right_flank)], config)
 
 
+@pytest.mark.parametrize("splice_pos", [1000, -1001])
+def test_specificity_rejects_positions_outside_target(splice_pos):
+    """Forward and backward both raise ValueError (not numpy's IndexError) before any model call."""
+    segments = tuple(Sequence(seq, sequence_type="dna") for seq in ("A" * 200, "A" * 600, "A" * 200))
+    config = SpliceTransformerSpecificityConfig(
+        left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+        right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+        splice_pos=splice_pos,
+        tissue="BRAIN",
+    )
+    predictions = np.zeros((1, SPLICE_TRANSFORMER_TARGET_LENGTH, 18)).tolist()
+    module = "proto_language.constraint.rna_splicing"
+    with (
+        patch(
+            f"{module}.splice_transformer_specificity.run_splice_transformer",
+            return_value=SimpleNamespace(prediction=predictions),
+        ) as forward_run,
+        patch(f"{module}.splice_transformer_target.run_splice_transformer_gradient") as backward_run,
+    ):
+        with pytest.raises(ValueError, match="outside the target"):
+            splice_transformer_specificity([segments], config)
+        with pytest.raises(ValueError, match="outside the target"):
+            splice_transformer_specificity_gradient_backward([segments], config=config)
+    forward_run.assert_not_called()
+    backward_run.assert_not_called()
+
+
 def test_splice_transformer_intron_boundary_batches():
     left_a = Sequence("A" * 200, sequence_type="dna")
     intron_a = Sequence("A" * 600, sequence_type="dna")
