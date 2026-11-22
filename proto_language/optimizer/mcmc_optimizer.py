@@ -214,7 +214,7 @@ class MCMCOptimizer(Optimizer):
     replica near ``min_temperature``); use ``temperature_schedule="constant"`` for a fixed
     ladder. A step's swaps run before its early-stop check. Results are ordered coldest-first
     (index 0 is the coldest chain) and each snapshot records ``replica_temperatures`` in result
-    order with ``swap_count`` and ``accepted_swap_count``.
+    order with ``attempted_swap_count`` and ``accepted_swap_count``.
 
     Attributes:
         num_results: Number of result sequences to optimize in parallel.
@@ -296,7 +296,7 @@ class MCMCOptimizer(Optimizer):
             None if config.replica_temperatures is None else sorted(config.replica_temperatures)
         )
         self._swap_interval = config.swap_interval
-        self._swap_count = 0
+        self._attempted_swap_count = 0
         self._accepted_swap_count = 0
 
     def run(self) -> None:
@@ -317,7 +317,7 @@ class MCMCOptimizer(Optimizer):
         self._prepare_run()
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         assert self.num_proposals is not None  # noqa: S101 -- mypy type narrowing
-        self._swap_count = 0
+        self._attempted_swap_count = 0
         self._accepted_swap_count = 0
 
         n_filter = sum(1 for c in self.constraints if c.threshold is not None)
@@ -507,7 +507,7 @@ class MCMCOptimizer(Optimizer):
         }
         if self._replica_temperatures is not None:
             metadata["replica_temperatures"] = list(self._replica_temperatures)
-            metadata["swap_count"] = self._swap_count
+            metadata["attempted_swap_count"] = self._attempted_swap_count
             metadata["accepted_swap_count"] = self._accepted_swap_count
         return metadata
 
@@ -527,7 +527,7 @@ class MCMCOptimizer(Optimizer):
         for i, j in itertools.pairwise(range(len(temps))):
             delta = self.energy_scores[i] - self.energy_scores[j]
             log_ratio = min(delta * (1.0 / (base * temps[i]) - 1.0 / (base * temps[j])), MAX_EXP_ARG)
-            self._swap_count += 1
+            self._attempted_swap_count += 1
             # NaN (inf - inf) compares False and is rejected.
             if self._rng.random() < np.exp(log_ratio):
                 self._accepted_swap_count += 1

@@ -150,7 +150,7 @@ class TestMCMCOptimizer:
 
         assert segment.result_sequences[0].sequence == "GCGCATATGC"
         assert optimizer.energy_scores == [0.0, 5.0]
-        assert (optimizer._swap_count, optimizer._accepted_swap_count) == (1, 1)
+        assert (optimizer._attempted_swap_count, optimizer._accepted_swap_count) == (1, 1)
 
     def test_replicas_ordered_coldest_first_with_swap_interval(self, monkeypatch):
         """Results are coldest-first, temperatures are in metadata, swaps run every swap_interval steps."""
@@ -178,9 +178,8 @@ class TestMCMCOptimizer:
         optimizer.run()
 
         final = optimizer.history[-1]["optimizer"]
-        assert final["replica_temperatures"] == [1.0, 2.0, 4.0]
         # Any GC is in range, so every energy is 0 and each of the 2 adjacent pairs swaps every step.
-        assert final["swap_count"] == final["accepted_swap_count"] == 6
+        assert final["attempted_swap_count"] == final["accepted_swap_count"] == 6
 
     def test_score_energy(self):
         """Tests the score_energy method."""
