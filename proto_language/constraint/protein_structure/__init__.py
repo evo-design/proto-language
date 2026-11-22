@@ -8,6 +8,10 @@ from proto_language.constraint.protein_structure.af3_offtarget_iptm_specificity_
     AF3OffTargetIPTMSpecificityConfig,
     af3_offtarget_iptm_specificity_constraint,
 )
+from proto_language.constraint.protein_structure.boltz2_affinity_constraint import (
+    Boltz2AffinityConstraintConfig,
+    boltz2_affinity_constraint,
+)
 from proto_language.constraint.protein_structure.boltz_binding_strength_constraint import (
     boltz_binding_strength_constraint,
 )
@@ -73,6 +77,14 @@ from proto_language.constraint.protein_structure.structure_constraint_config imp
     AlphaFold2BinderStructureConfig,
     StructureBasedConstraintConfig,
 )
+from proto_language.constraint.protein_structure.structure_developability_constraint import (
+    DSSPSecondaryStructureConstraintConfig,
+    PDockQ2ConstraintConfig,
+    PyRosettaSAPConstraintConfig,
+    dssp_secondary_structure_constraint,
+    pdockq2_constraint,
+    pyrosetta_sap_constraint,
+)
 from proto_language.constraint.protein_structure.structure_ensemble_similarity_constraint import (
     structure_ensemble_rmsd_constraint,
 )
@@ -121,6 +133,8 @@ __all__ = [
     "protein_symmetry_ring_constraint",
     "protein_globularity_constraint",
     "boltz_binding_strength_constraint",
+    "Boltz2AffinityConstraintConfig",
+    "boltz2_affinity_constraint",
     "PyRosettaInterfaceConfig",
     "pyrosetta_interface_constraint",
     "AF3ChainPairProtDNAIPTMConfig",
@@ -145,6 +159,12 @@ __all__ = [
     "protein_dna_ipsae_constraint",
     "Metal3DProbabilityConfig",
     "metal3d_probability_constraint",
+    "DSSPSecondaryStructureConstraintConfig",
+    "dssp_secondary_structure_constraint",
+    "PyRosettaSAPConstraintConfig",
+    "pyrosetta_sap_constraint",
+    "PDockQ2ConstraintConfig",
+    "pdockq2_constraint",
     "StructurePreparationConfig",
     "prepare_structures_for_proposals",
     "thread_sequences_onto_structure",

@@ -12,6 +12,10 @@ from proto_language.constraint.sequence_composition.kmer_frequency_constraint im
 from proto_language.constraint.sequence_composition.max_homopolymer_constraint import (
     max_homopolymer_constraint,
 )
+from proto_language.constraint.sequence_composition.primer3_thermodynamics_constraint import (
+    Primer3ThermodynamicsConstraintConfig,
+    primer3_thermodynamics_constraint,
+)
 from proto_language.constraint.sequence_composition.sequence_length_constraint import (
     sequence_length_constraint,
 )
@@ -34,4 +38,6 @@ __all__ = [
     "kmer_frequency_constraint",
     "specific_kmer_constraint",
     "dinucleotide_composition_constraint",
+    "Primer3ThermodynamicsConstraintConfig",
+    "primer3_thermodynamics_constraint",
 ]
