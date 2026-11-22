@@ -2,6 +2,7 @@
 
 import importlib
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -28,6 +29,18 @@ def a_fraction(input_sequences: list[tuple[Sequence, ...]], config: EmptyConfig)
     return [ConstraintOutput(score=s.sequence.count("A") / len(s.sequence)) for (s,) in input_sequences]
 
 
+def t_fraction(input_sequences: list[tuple[Sequence, ...]], config: EmptyConfig) -> list[ConstraintOutput]:
+    """Score proposals by T fraction (second descriptor)."""
+    del config
+    return [ConstraintOutput(score=s.sequence.count("T") / len(s.sequence)) for (s,) in input_sequences]
+
+
+def c_fraction(input_sequences: list[tuple[Sequence, ...]], config: EmptyConfig) -> list[ConstraintOutput]:
+    """Score proposals by C fraction (filter)."""
+    del config
+    return [ConstraintOutput(score=s.sequence.count("C") / len(s.sequence)) for (s,) in input_sequences]
+
+
 def raw_score(input_sequences: list[tuple[Sequence, ...]], config: EmptyConfig) -> list[ConstraintOutput]:
     """Return an out-of-range raw score."""
     del config
@@ -37,15 +50,27 @@ def raw_score(input_sequences: list[tuple[Sequence, ...]], config: EmptyConfig) 
 raw_score._constraint_allow_raw_scores = True  # type: ignore[attr-defined]
 
 
+ScoringFunction = Callable[[list[tuple[Sequence, ...]], EmptyConfig], list[ConstraintOutput]]
+
+
 def _build(
-    descriptors: list[str], num_iterations: int = 20, gc_weight: float = 1.0, **config: Any
+    descriptors: list[str],
+    num_iterations: int = 20,
+    gc_weight: float = 1.0,
+    extra: tuple[tuple[ScoringFunction, float | None], ...] = (),
+    **config: Any,
 ) -> MAPElitesOptimizer:
+    """Build a 12-nt DNA MAP-Elites run; ``extra`` adds (function, threshold) constraints labeled by name."""
     segment = Segment(sequence="ACGTACGTACGT", sequence_type="dna", label="dna")
     generator = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig())
     generator.assign(segment)
     constraints = [
         Constraint(inputs=[segment], function=gc_fraction, function_config=EmptyConfig(), label="gc", weight=gc_weight),
         Constraint(inputs=[segment], function=a_fraction, function_config=EmptyConfig(), label="a"),
+    ]
+    constraints += [
+        Constraint(inputs=[segment], function=fn, function_config=EmptyConfig(), label=fn.__name__, threshold=threshold)
+        for fn, threshold in extra
     ]
     optimizer_config = MAPElitesOptimizerConfig(
         num_iterations=num_iterations,
@@ -96,13 +121,23 @@ def test_duplicate_children_are_scored_once() -> None:
     assert len(opt.archive) == 1
 
 
-def test_selection_spreads_across_descriptor_space() -> None:
+@pytest.mark.parametrize(
+    ("cells", "expected"),
+    [
+        # Lowest-energy-K would pick cells 0-2; farthest-point adds the far corner instead.
+        ([(0,), (1,), (2,), (3,)], [(0,), (3,)]),
+        # In 2-D the diagonal corner is farther than the lower-energy edge corners.
+        ([(0, 0), (3, 0), (0, 3), (3, 3)], [(0, 0), (3, 3)]),
+    ],
+)
+def test_selection_spreads_across_descriptor_space(
+    cells: list[tuple[int, ...]], expected: list[tuple[int, ...]]
+) -> None:
     opt = _build(["gc"], num_iterations=1)
     seq = [Sequence("AAAA", sequence_type="dna")]
-    for cell, energy in [((0,), 0.1), ((1,), 0.2), ((2,), 0.3), ((3,), 0.9)]:
+    for cell, energy in zip(cells, [0.1, 0.2, 0.3, 0.9], strict=True):
         opt._insert(cell, seq, energy, [0.0])
-    # Lowest-energy-K would pick cells 0-2; farthest-point adds the far corner instead.
-    assert opt._select_cells(2) == [(0,), (3,)]
+    assert opt._select_cells(2) == expected
 
 
 def test_small_archive_returns_distinct_elites(caplog: pytest.LogCaptureFixture) -> None:
@@ -134,9 +169,26 @@ def test_descriptor_out_of_range_raises() -> None:
         opt.run()
 
 
-def test_unknown_descriptor_raises() -> None:
-    with pytest.raises(ValueError, match="Unknown descriptor"):
-        _build(["missing"])
+@pytest.mark.parametrize(("descriptor", "match"), [("missing", "Unknown descriptor"), ("c_fraction", "is a filter")])
+def test_invalid_descriptor_raises(descriptor: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _build([descriptor], extra=((c_fraction, 0.2),))
+
+
+def test_two_descriptor_grid_with_filter() -> None:
+    # The start (C fraction 0.25) fails the filter, so the archive is seeded by passing children.
+    opt = _build(["gc", "t_fraction"], extra=((t_fraction, None), (c_fraction, 0.2)))
+    opt.run()
+
+    def cell_of(seq: Sequence) -> tuple[int, ...]:
+        return tuple(min(int(fn([(seq,)], EmptyConfig())[0].score * 4), 3) for fn in (gc_fraction, t_fraction))
+
+    assert len(opt.archive) >= 3
+    for cell, ((seq,), _, _) in opt.archive.items():
+        assert c_fraction([(seq,)], EmptyConfig())[0].score <= 0.2
+        assert cell == cell_of(seq)
+    picked = {cell_of(seq) for seq in opt.segments[0].result_sequences}
+    assert len(picked) == 3 and min(opt.archive, key=lambda c: (opt.archive[c][1], c)) in picked
 
 
 def test_all_scorers_as_descriptors_warns(caplog: pytest.LogCaptureFixture) -> None:
