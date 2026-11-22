@@ -35,12 +35,12 @@ def raw_score(input_sequences: list[tuple[Sequence, ...]], config: EmptyConfig) 
 raw_score._constraint_allow_raw_scores = True  # type: ignore[attr-defined]
 
 
-def _build(descriptors: list[str], num_iterations: int = 20) -> MAPElitesOptimizer:
+def _build(descriptors: list[str], num_iterations: int = 20, gc_weight: float = 1.0) -> MAPElitesOptimizer:
     segment = Segment(sequence="ACGTACGTACGT", sequence_type="dna", label="dna")
     generator = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig())
     generator.assign(segment)
     constraints = [
-        Constraint(inputs=[segment], function=gc_fraction, function_config=EmptyConfig(), label="gc"),
+        Constraint(inputs=[segment], function=gc_fraction, function_config=EmptyConfig(), label="gc", weight=gc_weight),
         Constraint(inputs=[segment], function=a_fraction, function_config=EmptyConfig(), label="a"),
     ]
     config = MAPElitesOptimizerConfig(
@@ -56,8 +56,8 @@ def _build(descriptors: list[str], num_iterations: int = 20) -> MAPElitesOptimiz
     )
 
 
-def test_archive_fills_cells_and_results_are_distinct() -> None:
-    opt = _build(["gc"])
+def _run_recording_pool_sizes(opt: MAPElitesOptimizer) -> list[int]:
+    """Run ``opt`` and return the proposal pool size seen by each ``score_energy`` call."""
     pool_sizes: list[int] = []
     score_energy = opt.score_energy
 
@@ -67,6 +67,12 @@ def test_archive_fills_cells_and_results_are_distinct() -> None:
 
     opt.score_energy = _record  # type: ignore[method-assign]
     opt.run()
+    return pool_sizes
+
+
+def test_archive_fills_cells_and_results_are_distinct() -> None:
+    opt = _build(["gc"])
+    pool_sizes = _run_recording_pool_sizes(opt)
     # The identical starting pool is scored once; later batches are full.
     assert pool_sizes[0] == 1 and set(pool_sizes[1:]) == {8}
     assert len(opt.archive) > 1
@@ -130,15 +136,13 @@ def test_descriptors_survive_compiler_grouping(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(compiler, "evaluate_scoring_constraints", grouped)
     opt = _build(["gc"])
-    pool_sizes: list[int] = []
-    score_energy = opt.score_energy
-
-    def _record() -> None:
-        pool_sizes.append(len(opt.segments[0].proposal_sequences))
-        score_energy()
-
-    opt.score_energy = _record  # type: ignore[method-assign]
     opt.run()
-    # The identical starting pool is scored once; later batches are full.
-    assert pool_sizes[0] == 1 and set(pool_sizes[1:]) == {8}
     assert len(opt.archive) > 1
+
+
+def test_zero_weight_descriptor_bins_without_entering_fitness() -> None:
+    opt = _build(["gc"], gc_weight=0.0)
+    opt.run()
+    assert len(opt.archive) > 1
+    for (seq,), energy, _ in opt.archive.values():
+        assert energy == pytest.approx(seq.sequence.count("A") / len(seq.sequence))

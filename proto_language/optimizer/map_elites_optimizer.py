@@ -3,11 +3,15 @@
 Provides the ``map-elites`` optimization strategy. One or two scoring constraints are
 named as descriptors; their normalized scores are binned into a grid of cells and do
 not count toward fitness. Fitness is the summed energy of the remaining scoring
-constraints, and filters still reject. Each iteration mutates randomly chosen elites
-with the stage's generators and keeps, per cell, the lowest-energy candidate. The run
-returns up to ``num_results`` distinct elites chosen by farthest-point sampling over
-cell coordinates (starting from the best elite), so the panel spans descriptor space;
-the final snapshot's ``optimizer_metadata["archive"]`` holds the full archive.
+constraints, and filters still reject; a descriptor may carry weight 0. Each iteration
+mutates randomly chosen elites with the stage's generators and keeps, per cell, the
+lowest-energy candidate. The run returns up to ``num_results`` distinct elites chosen by
+farthest-point sampling over cell coordinates (starting from the best elite), so the
+panel spans descriptor space; the final snapshot's ``optimizer_metadata["archive"]`` holds the full archive.
+
+Two energies coexist: per-proposal energies (``energy_scores`` during scoring and the
+history's proposal records) are the full weighted sum including descriptor terms, while
+archive, result and snapshot energies are fitness, which excludes them.
 
 Examples:
     >>> config = MAPElitesOptimizerConfig(num_iterations=10, descriptor_constraints=["gc"])
@@ -127,7 +131,7 @@ class MAPElitesOptimizer(Optimizer):
             clear_tool_cache (int | bool | list[str]): Tool cache size limit, clear flag, or tool names.
 
         Raises:
-            ValueError: If a descriptor label is unknown, names a filter, or has zero weight.
+            ValueError: If a descriptor label is unknown or names a filter.
         """
         self.config = config
         super().__init__(
@@ -153,8 +157,6 @@ class MAPElitesOptimizer(Optimizer):
                 raise ValueError(
                     f"Descriptor constraint {label!r} is a filter; descriptors must be scoring constraints"
                 )
-            if by_label[label].weight == 0:
-                raise ValueError(f"Descriptor constraint {label!r} must have a nonzero weight")
             self._descriptors.append(by_label[label])
         self.archive: dict[Cell, Elite] = {}
 
@@ -208,9 +210,9 @@ class MAPElitesOptimizer(Optimizer):
             fitness = self.energy_scores[i]
             for constraint in self._descriptors:
                 score = constraint.inputs[0].proposal_sequences[i]._constraints_metadata[constraint.label]["score"]
-                fitness -= score * constraint.weight
                 if score is None or not 0.0 <= score <= 1.0:
                     raise ValueError(f"Descriptor {constraint.label!r} score {score} is outside [0, 1]")
+                fitness -= score * constraint.weight
                 scores.append(score)
                 cell.append(min(int(score * bins), bins - 1))
             sequences = [copy.deepcopy(s.proposal_sequences[i]) for s in self.segments]
