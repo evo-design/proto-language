@@ -3,10 +3,12 @@
 Accepts three segments (left_flank, intron_core, right_flank), concatenates
 them, windows the result to the fixed SpliceTransformer target length centred
 on the requested splice positions, and scores tissue-specific splice site usage.
+The backward mode differentiates the same windowed objective through
+``splice-transformer-gradient``.
 """
 
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from proto_tools import CONTEXT_LENGTH as SPLICE_TRANSFORMER_CONTEXT_LENGTH
@@ -17,16 +19,19 @@ from proto_tools import (
     SpliceTransformerTissue,
     run_splice_transformer,
 )
+from proto_tools import TARGET_LENGTH as SPLICE_TRANSFORMER_TARGET_LENGTH
 from pydantic import field_validator
 
-from proto_language.constraint.constraint_registry import constraint
-from proto_language.constraint.rna_splicing.splice_positions import as_position_list
+from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.rna_splicing.splice_positions import as_position_list, peak_windows
 from proto_language.constraint.rna_splicing.splice_transformer_target import (
     apply_target_window,
     remap_positions,
     splice_target_window_start,
+    splice_transformer_window_backward,
 )
 from proto_language.core import ConstraintOutput, Sequence
+from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils.base import BaseConfig, ConfigField
 
 logger = logging.getLogger(__name__)
@@ -60,7 +65,9 @@ class SpliceTransformerSpecificityConfig(BaseConfig):
             typically correspond to splice sites (donor or acceptor) where you
             want to assess or control tissue-specific usage. Can be a single
             integer (automatically converted to list) or list of integers for
-            multiple positions.
+            multiple positions. Negative positions count from the end of the
+            target (``-1`` is its last base) and are only accepted when the
+            target is exactly 1000 bp (no windowing); positions outside it raise.
 
         tissue (SpliceTransformerTissue): Target tissue for specificity evaluation.
             Options include "AVERAGE" (average across all tissues, default) or
@@ -76,6 +83,9 @@ class SpliceTransformerSpecificityConfig(BaseConfig):
             For example, use "max" to create tissue-specific splice sites that are
             active in the target tissue, or "min" to create sites that are silenced
             in the target tissue. Default: "max".
+
+        temperature (float): Fallback softmax temperature for direct backward calls;
+            optimizer-scheduled temperatures take precedence. Ignored by the forward mode.
 
         splice_transformer_config (SpliceTransformerConfig): Advanced SpliceTransformer
             configuration including context length, device settings, and model
@@ -105,6 +115,13 @@ class SpliceTransformerSpecificityConfig(BaseConfig):
         default="max",
         description="Whether to maximize or minimize the value. Defaults to 'max'",
     )
+    temperature: float = ConfigField(
+        title="Gradient Temperature",
+        default=1.0,
+        gt=0.0,
+        allow_inf_nan=False,
+        description="Fallback softmax temperature for direct backward calls; optimizer schedules win.",
+    )
     # Optional parameter
     splice_transformer_config: SpliceTransformerConfig = ConfigField(
         title="SpliceTransformer Config",
@@ -115,16 +132,83 @@ class SpliceTransformerSpecificityConfig(BaseConfig):
     convert_splice_pos_to_list = field_validator("splice_pos", mode="before")(as_position_list)
 
 
+_TISSUE_CHANNELS = [name for name, index in SPLICE_TISSUE_CHANNEL_INDEX.items() if index is not None]
+
+
+def splice_transformer_specificity_gradient_backward(
+    input_sequences: list[tuple[Sequence, ...]],
+    *,
+    config: SpliceTransformerSpecificityConfig,
+    temperature: float | None = None,
+    soft: float = 1.0,
+    hard: float = 0.0,
+    **kwargs: Any,  # noqa: ARG001
+) -> list[GradientConstraintOutput]:
+    """Gradient of the tissue-specificity score w.r.t. the three segments' logits.
+
+    The loss is the forward score: the mean tissue probability over ``splice_pos`` (mean over
+    all 15 tissues for ``"AVERAGE"``), or one minus it for ``direction="max"``. ``metrics``
+    mirror the forward ``metadata`` keys.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One ``(left_flank, intron_core,
+            right_flank)`` tuple per proposal. The intron core carries ``(L, 4)`` logits; a flank
+            without logits is treated as fixed (needs ``soft=1`` or ``hard=1``) and gets a zero gradient.
+        config (SpliceTransformerSpecificityConfig): Validated constraint configuration.
+        temperature (float | None): Optimizer-scheduled temperature; defaults to ``config.temperature``.
+        soft (float): Optimizer-scheduled soft-sequence mixing coefficient.
+        hard (float): Optimizer-scheduled straight-through hard-forward coefficient.
+        kwargs (Any): Ignored; absorbs extra backward keyword arguments.
+
+    Returns:
+        list[GradientConstraintOutput]: One result per proposal; ``gradient`` is a three-tuple
+            aligned with the segments and ``loss`` equals the forward score.
+    """
+    # "AVERAGE" is the mean over all 15 tissues of the same positions, i.e. one group per tissue.
+    channels = _TISSUE_CHANNELS if config.tissue == "AVERAGE" else [config.tissue]
+    outputs = splice_transformer_window_backward(
+        input_sequences,
+        left_context=config.left_context,
+        right_context=config.right_context,
+        site_groups=[(channel, config.splice_pos) for channel in channels],
+        peak_search_radius=0,
+        reduction="mean",
+        direction=config.direction,
+        temperature=config.temperature if temperature is None else temperature,
+        soft=soft,
+        hard=hard,
+        device=config.splice_transformer_config.device,
+    )
+    return [
+        GradientConstraintOutput(
+            gradient=output.gradient,
+            loss=output.loss,
+            metrics={
+                f"specificity_direction_{config.tissue}": config.direction,
+                f"specificity_score_{config.tissue}": output.loss,
+                "windowed_splice_pos": remap_positions(config.splice_pos, output.window_start),
+                "target_window_start": output.window_start,
+            },
+        )
+        for output in outputs
+    ]
+
+
 @constraint(
     key="splice-transformer-specificity",
     label="SpliceTransformer tissue specificity score",
     config=SpliceTransformerSpecificityConfig,
     description="Score tissue-specific splicing with SpliceTransformer on three segments concatenated into one 1-kb target.",
     uses_gpu=True,
-    tools_called=["splice-transformer-prediction"],
+    tools_called=["splice-transformer-prediction", "splice-transformer-gradient"],
     category="rna_splicing",
     supported_sequence_types=["dna"],
-    input_labels=["Left Flank", "Intron Core", "Right Flank"],
+    input_labels=[
+        "Left Flank",
+        InputSlot(label="Intron Core", requires_logits=True),
+        "Right Flank",
+    ],
+    backward=splice_transformer_specificity_gradient_backward,
 )
 def splice_transformer_specificity(
     input_sequences: list[tuple[Sequence, ...]],
@@ -171,6 +255,8 @@ def splice_transformer_specificity(
     window_start = splice_target_window_start(target_lengths.pop(), config.splice_pos)
     target_seqs = apply_target_window(target_seqs, window_start)
     splice_pos = remap_positions(config.splice_pos, window_start)
+    # Resolve negative positions and reject out-of-range ones before the model call.
+    splice_rows = [window[0] for window in peak_windows(splice_pos, 0, SPLICE_TRANSFORMER_TARGET_LENGTH)]
 
     splice_transformer_input = SpliceTransformerInput(
         target_seqs=target_seqs,
@@ -198,9 +284,9 @@ def splice_transformer_specificity(
             )
 
         if tissue_channel_index is None:
-            raw_score = float(output[batch_idx, splice_pos, 3:].mean())
+            raw_score = float(output[batch_idx, splice_rows, 3:].mean())
         else:
-            raw_score = float(output[batch_idx, splice_pos, tissue_channel_index].mean())
+            raw_score = float(output[batch_idx, splice_rows, tissue_channel_index].mean())
 
         if config.direction == "max":
             score = 1.0 - raw_score
