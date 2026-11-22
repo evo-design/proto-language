@@ -147,7 +147,7 @@ class GradientOptimizerConfig(PlateauStopConfig):
         min_lr_scale (float): Floor for effective LR scale.
         tracking_interval (int): Steps between progress snapshots.
         track_proposals (bool): Record per-proposal results in history.
-        plateau_patience (int | None): Completed iterations without improvement before stopping; None disables it.
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
         save_best (bool): Return the lowest-loss result instead of the last iteration; costs one extra
             gradient evaluation per stage (the final update is scored through the gradient providers).

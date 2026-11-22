@@ -1,5 +1,6 @@
 """Tests for the GradientOptimizer, multi-stage pipelines, and GPU integration."""
 
+import time
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -1505,6 +1506,26 @@ class TestSaveBest:
         opt = _make_optimizer(seg, bwd, num_steps=1, lr=0.1, save_best=True, normalize_gradients=False)
         opt.run()
         assert opt.energy_scores[0] == pytest.approx(3.0)
+
+    def test_save_best_scores_a_deadline_stop_at_its_own_step(self) -> None:
+        """A stop at step 1 scores the last update with step 1's weight (6), not the final step's (0)."""
+
+        def unit_loss_bwd(input_sequences: list[tuple], *, config: BaseModel, **kwargs: object):
+            return [
+                GradientConstraintOutput(gradient=(np.zeros_like(seq.logits),), loss=1.0, metrics={})
+                for (seq,) in input_sequences
+            ]
+
+        seg = Segment(sequence="AA", sequence_type="protein")
+        schedule = ConstraintWeightSchedule(constraint_label="t", start_weight=8.0, end_weight=0.0)  # 8 - 2 * step
+        opt = _make_optimizer(
+            seg, unit_loss_bwd, num_steps=4, lr=0.1, save_best=True, constraint_weight_schedules=[schedule]
+        )
+        Program(optimizers=[opt], num_results=1).run(deadline=time.time() - 1)
+
+        assert opt.history[-1]["time_step"] == 1
+        assert opt.history[-1]["optimizer"]["stop_reason"] == "deadline"
+        assert opt.energy_scores[0] == pytest.approx(6.0)
 
 
 class TestExport:

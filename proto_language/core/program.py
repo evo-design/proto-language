@@ -792,9 +792,10 @@ class Program:
             finally:
                 optimizer._stop_deadline = None
             stage_elapsed = time.perf_counter() - stage_start
-            if optimizer._stop_reason is not None and optimizer.history:
-                optimizer.history[-1]["optimizer"]["stop_reason"] = optimizer._stop_reason
-                logger.info(f"{stage_label} stopped early: {optimizer._stop_reason}")
+            if optimizer._stop_reason == "deadline":
+                logger.warning(f"{stage_label} cut short by the deadline; its results are partial")
+            elif optimizer._stop_reason == "plateau":
+                logger.info(f"{stage_label} stopped early: best energy plateaued")
 
             stage_result = self.extract_results(optimizer.energy_scores)
 

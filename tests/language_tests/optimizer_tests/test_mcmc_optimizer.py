@@ -1183,4 +1183,4 @@ def test_plateau_patience_stops_flat_energy():
     optimizer.run()
 
     assert optimizer.history[-1]["time_step"] == 3
-    assert optimizer._stop_reason == "plateau"
+    assert optimizer.history[-1]["optimizer"]["stop_reason"] == "plateau"

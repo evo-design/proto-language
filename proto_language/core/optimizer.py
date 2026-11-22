@@ -186,7 +186,7 @@ class Optimizer(ABC):
         self._initial_state: dict[str, Any] | None = None  # Captured on first run() for restart
         self._labels_deduplicated: bool = False
         self._stop_deadline: float | None = None  # time.time() seconds, armed by Program
-        self._stop_reason: str | None = None
+        self._stop_reason: Literal["deadline", "plateau"] | None = None  # Set by _should_stop
         self._plateau_best = math.inf  # Best (lowest) min energy this stage
         self._plateau_wait = 0  # Completed iterations since the last improvement
 
@@ -800,6 +800,7 @@ class Optimizer(ABC):
             )
         self._reset_seed_state()
         self._plateau_best, self._plateau_wait = math.inf, 0  # Plateau tracking is per run
+        self._stop_reason = None
         if self._initial_state is None:
             self._capture_initial_state()
         else:
@@ -847,12 +848,15 @@ class Optimizer(ABC):
             deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds).
         """
         self._stop_deadline = deadline
-        self._stop_reason = None
 
     def _should_stop(self) -> bool:
         """Return True once the armed deadline passes or the energy plateaus.
 
-        Loops call this after each completed iteration; the reason goes to ``_stop_reason``.
+        Loops call this after each completed iteration and, when it returns True, save
+        a final snapshot and break; ``_save_progress_snapshot`` then records the reason
+        as ``stop_reason`` in that snapshot's ``optimizer`` metadata. The first call
+        sets the plateau baseline, so ``plateau_patience=n`` stops after ``n + 1`` calls
+        when the energy never improves.
 
         Returns:
             bool: Whether the current stage should stop early.
@@ -887,7 +891,8 @@ class Optimizer(ABC):
 
         Args:
             time_step (int): Current optimization time step index.
-            optimizer_metadata (dict[str, Any]): Timepoint-level optimizer data.
+            optimizer_metadata (dict[str, Any]): Timepoint-level optimizer data; ``stop_reason``
+                is added once ``_should_stop`` has returned True.
         """
         expected_len = len(self.segments[0].result_sequences)
         for segment in self.segments:
@@ -903,6 +908,8 @@ class Optimizer(ABC):
         result = build_results(self.constructs, self.energy_scores)
         result["time_step"] = time_step
         result["optimizer"] = optimizer_metadata
+        if self._stop_reason is not None:
+            result["optimizer"] = {**optimizer_metadata, "stop_reason": self._stop_reason}
 
         if self.track_proposals and self._proposal_outcomes:
             result["proposal_results"] = build_proposal_results(

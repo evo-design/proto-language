@@ -3,6 +3,7 @@
 import json
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -11,11 +12,36 @@ from proto_tools.transforms.masking import MaskingStrategy
 from proto_language.constraint import gc_content_constraint
 from proto_language.core import Constraint, Construct, Optimizer, Program, Segment, StagePromotionConfig
 from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
-from proto_language.optimizer import MCMCOptimizer, MCMCOptimizerConfig
+from proto_language.optimizer import (
+    GeneticAlgorithmOptimizer,
+    GeneticAlgorithmOptimizerConfig,
+    MCMCOptimizer,
+    MCMCOptimizerConfig,
+    RejectionSamplingOptimizer,
+    RejectionSamplingOptimizerConfig,
+)
+from proto_language.utils.base import BaseOptimizerConfig
+
+# Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
+_STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
+    "mcmc": lambda steps: (MCMCOptimizer, MCMCOptimizerConfig(num_results=2, proposals_per_result=4, num_steps=steps)),
+    "ga": lambda steps: (
+        GeneticAlgorithmOptimizer,
+        GeneticAlgorithmOptimizerConfig(num_results=2, population_size=4, num_generations=steps),
+    ),
+    "rejection-sampling": lambda steps: (
+        RejectionSamplingOptimizer,
+        RejectionSamplingOptimizerConfig(num_results=2, proposal_batch_size=4, num_samples=steps),
+    ),
+}
 
 
 def _make_program(
-    num_stages: int = 2, num_steps: int = 5, seed: int = 7, promotion: StagePromotionConfig | None = None
+    num_stages: int = 2,
+    num_steps: int = 5,
+    seed: int = 7,
+    promotion: StagePromotionConfig | None = None,
+    kind: str = "mcmc",
 ) -> Program:
     segment = Segment(sequence="A" * 30, sequence_type="dna", label="seg")
     construct = Construct([segment])
@@ -26,8 +52,8 @@ def _make_program(
         )
         gen.assign(segment)
         gc = Constraint(inputs=[segment], function=gc_content_constraint, function_config={"min_gc": 60, "max_gc": 80})
-        config = MCMCOptimizerConfig(num_results=2, proposals_per_result=4, num_steps=num_steps)
-        optimizers.append(MCMCOptimizer(constructs=[construct], generators=[gen], constraints=[gc], config=config))
+        optimizer_class, config = _STAGES[kind](num_steps)
+        optimizers.append(optimizer_class(constructs=[construct], generators=[gen], constraints=[gc], config=config))
     return Program(optimizers=optimizers, num_results=2, seed=seed, promotion=promotion)
 
 
@@ -107,11 +133,13 @@ def test_resume_fingerprint_mismatch_raises(tmp_path: Path) -> None:
         _make_program(seed=8).run(checkpoint_dir=tmp_path, resume=True)
 
 
-def test_deadline_stops_mcmc_early() -> None:
-    program = _make_program(num_stages=1, num_steps=1000)
+@pytest.mark.parametrize(("kind", "last_time_step"), [("mcmc", 1), ("ga", 1), ("rejection-sampling", 4)])
+def test_deadline_stops_after_first_iteration(kind: str, last_time_step: int) -> None:
+    """A passed deadline stops after one iteration (for rejection sampling, one batch of 4 proposals)."""
+    program = _make_program(num_stages=1, num_steps=1000, kind=kind)
     program.run(deadline=time.time() - 1)
     history = program.optimizers[0].history
-    assert history[-1]["time_step"] == 1
+    assert history[-1]["time_step"] == last_time_step
     assert history[-1]["optimizer"]["stop_reason"] == "deadline"
 
 

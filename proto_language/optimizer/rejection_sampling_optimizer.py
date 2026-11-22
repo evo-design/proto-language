@@ -126,7 +126,8 @@ class RejectionSamplingOptimizerConfig(PlateauStopConfig):
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
 
-        plateau_patience (int | None): Completed iterations without improvement before stopping; None disables it.
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
+            Here an iteration is one proposal batch (``proposal_batch_size`` proposals).
 
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
 
@@ -626,6 +627,9 @@ class RejectionSamplingOptimizer(Optimizer):
 
         if not threshold_met and self._last_saved_proposal_number != proposals_generated:
             self._save_proposal_snapshot(proposals_generated, last_batch_num, batch_size - 1)
+        if self._stop_reason is not None:
+            # Proposal snapshots bypass _save_progress_snapshot, so record the early stop on the last one.
+            self.history[-1]["optimizer"]["stop_reason"] = self._stop_reason
 
         if not threshold_met and len(self._result_energies) < self.num_results:
             logger.warning(

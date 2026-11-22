@@ -1,6 +1,7 @@
 """Tests for CyclingOptimizer."""
 
 import copy
+import time
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +9,7 @@ import pytest
 from proto_tools import InverseFoldingStructureInput, Structure
 from pydantic import BaseModel, ValidationError
 
-from proto_language.core import Constraint, ConstraintOutput, Construct, Segment, Sequence
+from proto_language.core import Constraint, ConstraintOutput, Construct, Program, Segment, Sequence
 from proto_language.generator import (
     LigandMPNNGenerator,
     LigandMPNNGeneratorConfig,
@@ -292,6 +293,28 @@ class TestCyclingOptimizerRun:
         assert len(optimizer.history) == num_steps + 1
         for entry in optimizer.history:
             assert "time_step" in entry and "results" in entry
+
+    def test_deadline_stops_after_first_cycle(self):
+        """A passed deadline stops after one cycle and records the reason in the last snapshot."""
+        components = _setup_cycling_components(num_steps=5)
+
+        def mock_sample(structure_inputs=None):
+            for c in components["target_segment"].proposal_sequences:
+                c.sequence = "MKTAYIAKQRQISFVKSHFS"
+
+        components["generator"].sample = mock_sample
+        optimizer = CyclingOptimizer(
+            target_segment=components["target_segment"],
+            constructs=[components["construct"]],
+            generators=[components["generator"]],
+            constraints=[],
+            config=components["config"],
+            conditioning_fn=components["conditioning_fn"],
+        )
+        Program(optimizers=[optimizer], num_results=2).run(deadline=time.time() - 1)
+
+        assert [entry["time_step"] for entry in optimizer.history] == [0, 1]
+        assert optimizer.history[-1]["optimizer"]["stop_reason"] == "deadline"
 
     def test_filter_constraint_rejection_preserves_result(self):
         """Test that result_sequences stay unchanged when all proposals fail."""

@@ -70,7 +70,7 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
         preserve_parent_structure_after_crossover (bool): Keep parent structures on crossed-over children.
         tracking_interval (int): Number of generations between saved progress snapshots.
         track_proposals (bool): Whether to store proposal sequences alongside accepted results.
-        plateau_patience (int | None): Completed iterations without improvement before stopping; None disables it.
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
     """
 
