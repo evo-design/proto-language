@@ -11,16 +11,23 @@ from proto_language.constraint.sequence_annotation.borzoi_track_activity_constra
     BorzoiTrackActivityConfig,
     BorzoiTrackInterval,
     borzoi_track_activity_constraint,
+    borzoi_track_activity_gradient_backward,
 )
 from proto_language.constraint.sequence_annotation.cherimoya_activity_constraint import (
     CherimoyaActivityConfig,
     cherimoya_activity_constraint,
     cherimoya_activity_gradient_backward,
 )
+from proto_language.constraint.sequence_annotation.chromatin_accessibility_morse_utils import TrackInterval
 from proto_language.constraint.sequence_annotation.crispr_array_constraint import crispr_array_constraint
 from proto_language.constraint.sequence_annotation.enformer_chromatin_accessibility_morse_constraint import (
     EnformerChromatinAccessibilityMorseConfig,
     enformer_chromatin_accessibility_morse_constraint,
+)
+from proto_language.constraint.sequence_annotation.enformer_track_activity_constraint import (
+    EnformerTrackActivityConfig,
+    enformer_track_activity_constraint,
+    enformer_track_activity_gradient_backward,
 )
 from proto_language.constraint.sequence_annotation.malinois_activity_constraint import (
     MalinoisActivityCellType,
@@ -63,12 +70,17 @@ __all__ = [
     "borzoi_chromatin_accessibility_morse_constraint",
     "BorzoiTrackActivityConfig",
     "BorzoiTrackInterval",
+    "TrackInterval",
     "borzoi_track_activity_constraint",
+    "borzoi_track_activity_gradient_backward",
     "CherimoyaActivityConfig",
     "cherimoya_activity_constraint",
     "cherimoya_activity_gradient_backward",
     "EnformerChromatinAccessibilityMorseConfig",
     "enformer_chromatin_accessibility_morse_constraint",
+    "EnformerTrackActivityConfig",
+    "enformer_track_activity_constraint",
+    "enformer_track_activity_gradient_backward",
     "crispr_array_constraint",
     "crispr_tracr_rna_constraint",
     "longest_orf_length_constraint",
