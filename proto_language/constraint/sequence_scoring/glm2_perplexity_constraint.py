@@ -5,8 +5,10 @@ under gLM2 or Minerva-MLM (initialized from gLM2, same mixed protein/DNA
 representation); ``model_checkpoint`` selects the backend. The segment is encoded
 as a single ``+``-strand element (uppercase protein or lowercase DNA), and its
 ``(L, 20)`` or ``(L, 4)`` logits are embedded into the model's ``(L + 1, 24)``
-mixed vocabulary with a zero strand-marker row. The score is mean NLL (lower is
-more natural); ``score_mode="ppl"`` returns perplexity instead.
+mixed vocabulary with a zero strand-marker row. Only that single element is
+encoded: multi-element genomic context (neighbouring genes, intergenic DNA,
+minus-strand elements) is not passed to the model. The score is mean NLL (lower
+is more natural); ``score_mode="ppl"`` returns perplexity instead.
 
 Examples:
     >>> from proto_language.core import Constraint, Segment

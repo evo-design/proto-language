@@ -13,6 +13,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 import numpy as np
+from proto_tools.utils.tool_io import Metrics
 
 from proto_language.core import ConstraintOutput
 from proto_language.utils.base import BaseConfig, ConfigField
@@ -119,7 +120,7 @@ def scale_lm_gradient(grad: np.ndarray, nll: float, score_mode: ScoreMode, model
 
 
 def causal_lm_outputs(
-    scores: Iterable[Mapping[str, Any]],
+    scores: Iterable[Metrics],
     *,
     prefix: str,
     score_mode: ScoreMode,
@@ -128,7 +129,7 @@ def causal_lm_outputs(
     """Convert causal-LM scoring metrics (``avg_log_likelihood`` per sequence) into outputs.
 
     Args:
-        scores (Iterable[Mapping[str, Any]]): Per-sequence scoring metrics.
+        scores (Iterable[Metrics]): Per-sequence scoring metrics from a proto-tools scorer.
         prefix (str): Metadata key prefix.
         score_mode (ScoreMode): ``"nll"`` or ``"ppl"``.
         model_checkpoint (str): Checkpoint recorded in metadata.
