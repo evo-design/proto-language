@@ -382,10 +382,9 @@ class Optimizer(ABC):
         ``_proposal_outcomes`` are expanded back to the full pool's order, and each duplicate
         receives a deep copy of its representative's constraint metadata and shares its
         structure. Duplicates keep their own logits, which may differ from the
-        representative's (e.g. CMA-ES samples). ``_last_filter_pass_counts`` and
-        ``_last_constraint_scores`` are not expanded and count distinct proposals only, so
-        ``_format_filter_summary`` (which divides by ``num_proposals``) and
-        ``_format_scoring_lines`` do not describe the full pool after this call.
+        representative's (e.g. CMA-ES samples). ``_last_constraint_scores`` and
+        ``_last_filter_pass_counts`` are recounted over the full pool too, so the filter and
+        scoring summaries describe every proposal.
 
         Args:
             group_size (int | None): Size of the consecutive groups within which duplicates
@@ -422,6 +421,15 @@ class Optimizer(ABC):
         self.energy_scores = [self.energy_scores[j] for j in idx]
         self._proposal_energy_scores = list(self.energy_scores)
         self._proposal_outcomes = [self._proposal_outcomes[j] for j in idx]
+        self._last_constraint_scores = {
+            label: [scores[j] for j in idx] for label, scores in self._last_constraint_scores.items()
+        }
+        # Filters run in order and an outcome names the first filter that rejected it.
+        remaining = len(idx)
+        for label in self._last_filter_pass_counts:
+            rejected = self._proposal_outcomes.count(label)
+            self._last_filter_pass_counts[label] = (remaining - rejected, remaining)
+            remaining -= rejected
 
     def _format_filter_summary(self) -> str | None:
         """Format filter pass/fail summary from the last score_energy call."""
