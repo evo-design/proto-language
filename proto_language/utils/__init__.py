@@ -9,6 +9,7 @@ from proto_language.utils.gradients import (
     WeightedSumMerger,
     align_norms,
     normalize_gradient,
+    relax_logits,
 )
 from proto_language.utils.io import (
     build_results,
@@ -119,6 +120,7 @@ __all__ = [
     "MERGERS",
     "align_norms",
     "normalize_gradient",
+    "relax_logits",
     # ML optimizers
     "MLOptimizer",
     "MLOptimizerType",
