@@ -47,7 +47,7 @@ def _build(descriptors: list[str], num_iterations: int = 20, gc_weight: float = 
         num_iterations=num_iterations,
         descriptor_constraints=descriptors,
         bins_per_descriptor=4,
-        batch_size=8,
+        offspring_per_iteration=8,
         num_results=3,
         seed=0,
     )

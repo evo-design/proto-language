@@ -40,7 +40,7 @@ class MAPElitesOptimizerConfig(BaseOptimizerConfig):
         num_iterations (int): Number of mutate-score-insert iterations.
         descriptor_constraints (list[str]): One or two scoring constraint labels defining the grid.
         bins_per_descriptor (int): Number of bins per descriptor over the [0, 1] score range.
-        batch_size (int): Number of children mutated from random elites per iteration.
+        offspring_per_iteration (int): Number of children mutated from random elites per iteration.
         num_results (int | None): Number of elites to return (fewer if the archive is smaller);
             overrides program count.
         tracking_interval (int): Number of steps between progress snapshots.
@@ -64,10 +64,10 @@ class MAPElitesOptimizerConfig(BaseOptimizerConfig):
         title="Bins Per Descriptor",
         description="Number of bins per descriptor over the [0, 1] score range.",
     )
-    batch_size: int = ConfigField(
+    offspring_per_iteration: int = ConfigField(
         default=16,
         ge=1,
-        title="Batch Size",
+        title="Offspring Per Iteration",
         description="Children mutated from randomly chosen elites per iteration.",
     )
     num_results: int | None = ConfigField(
@@ -140,7 +140,7 @@ class MAPElitesOptimizer(Optimizer):
             generators=generators,
             constraints=constraints,
             num_results=config.num_results,
-            num_proposals=config.batch_size,
+            num_proposals=config.offspring_per_iteration,
             clear_tool_cache=clear_tool_cache,
             custom_logging=custom_logging,
             verbose=config.verbose,
@@ -180,7 +180,7 @@ class MAPElitesOptimizer(Optimizer):
         for step in range(1, self.num_steps + 1):
             if self.archive:
                 elites = list(self.archive.values())
-                parents = [self._rng.choice(elites) for _ in range(self.config.batch_size)]
+                parents = [self._rng.choice(elites) for _ in range(self.config.offspring_per_iteration)]
                 for seg_idx, segment in enumerate(self.segments):
                     segment.proposal_sequences = [copy.deepcopy(seqs[seg_idx]) for seqs, _, _ in parents]
             self._rng.choice(self.generators).sample()
