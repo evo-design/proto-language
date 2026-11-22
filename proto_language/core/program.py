@@ -671,13 +671,35 @@ class Program:
         stage = payload["stage"]
         self.restore_state(payload["state"], stage_index=stage + 1)
         self._stage_results = payload["stage_results"]
+        self._restore_result_metadata(self._stage_results[stage])
         for opt, history in zip(self.optimizers, payload["histories"], strict=False):
             opt.history = history
         # JSON stores non-finite energies as null; restore them as inf (rejected proposals).
         self.optimizers[stage].energy_scores = [
             float("inf") if score is None else score for score in payload["energy_scores"]
         ]
-        logger.info(f"Resumed from {path}: continuing at stage {stage + 2}/{len(self.optimizers)}")
+        if self.current_stage == len(self.optimizers):
+            logger.info(f"Resumed from {path}: all {len(self.optimizers)} stage(s) already complete")
+        else:
+            logger.info(f"Resumed from {path}: continuing at stage {stage + 2}/{len(self.optimizers)}")
+
+    def _restore_result_metadata(self, stage_result: dict[str, Any]) -> None:
+        """Copy per-sequence metadata from a stage's results back onto the restored pools.
+
+        ``serialize_state`` keeps only handoff fields, so without this a run resumed after
+        its last stage would export no constraint, generator, or sequence metadata.
+
+        Args:
+            stage_result (dict[str, Any]): ``extract_results`` output saved for the stage.
+        """
+        segments = [seg for construct in self.constructs for seg in construct.segments]
+        for result in stage_result["results"]:
+            saved = [seg for construct in result["constructs"] for seg in construct["segments"]]
+            for segment, seg_data in zip(segments, saved, strict=True):
+                seq = segment.result_sequences[result["result_idx"]]
+                seq._constraints_metadata = seg_data["constraints"]
+                seq._generator_metadata = seg_data["generators"]
+                seq._metadata = seg_data["metadata"]
 
     def run_stage(
         self,

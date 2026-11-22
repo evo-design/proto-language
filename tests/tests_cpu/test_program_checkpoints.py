@@ -52,6 +52,20 @@ def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> 
     assert (tmp_path / "stage_1.json").exists()
 
 
+def test_resume_after_last_stage_exports_same_results(tmp_path: Path) -> None:
+    """A requeued job killed after the final checkpoint must export what the finished run did."""
+    finished = _make_program()
+    finished.run(checkpoint_dir=tmp_path / "ckpt")
+    resumed = _make_program()
+    resumed.run(checkpoint_dir=tmp_path / "ckpt", resume=True)
+
+    expected, actual = finished.export(tmp_path / "finished"), resumed.export(tmp_path / "resumed")
+    files = sorted(p.relative_to(expected) for p in expected.rglob("*") if p.is_file())
+    assert files == sorted(p.relative_to(actual) for p in actual.rglob("*") if p.is_file())
+    for rel in files:
+        assert (actual / rel).read_bytes() == (expected / rel).read_bytes(), rel
+
+
 def test_resume_restores_infinite_energies_for_promotion(tmp_path: Path) -> None:
     """A rejected (inf) energy is saved as null and must come back as inf so promotion can rank it."""
     promotion = StagePromotionConfig(max_candidates=1)
