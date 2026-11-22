@@ -23,6 +23,7 @@ from proto_tools import TARGET_LENGTH as SPLICE_TRANSFORMER_TARGET_LENGTH
 from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.rna_splicing.splice_positions import as_position_list
 from proto_language.constraint.rna_splicing.splice_transformer_target import (
     ChannelPosition,
     TermWeigher,
@@ -128,13 +129,7 @@ class SpliceTransformerSpecificityConfig(BaseConfig):
         description="Advanced parameter configuration for SpliceTransformer.",
     )
 
-    @field_validator("splice_pos", mode="before")
-    @classmethod
-    def convert_splice_pos_to_list(cls, v: int | list[int]) -> list[int]:
-        """Convert single int to list of ints."""
-        if isinstance(v, int):
-            return [v]
-        return v
+    convert_splice_pos_to_list = field_validator("splice_pos", mode="before")(as_position_list)
 
 
 _TISSUE_CHANNELS = [name for name, index in SPLICE_TISSUE_CHANNEL_INDEX.items() if index is not None]

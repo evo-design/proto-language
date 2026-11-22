@@ -21,6 +21,7 @@ from proto_tools import (
 from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.rna_splicing.splice_positions import as_position_list, peak_windows
 from proto_language.constraint.rna_splicing.splice_transformer_target import (
     ChannelPosition,
     TermWeigher,
@@ -63,7 +64,9 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
             end of an intron (exon-intron boundary), typically at a "GT" dinucleotide.
             SpliceTransformer scores the donor probability at the "GT" position.
             Can be a single integer (automatically converted to list) or list of
-            integers for multiple donors.
+            integers for multiple donors; at least one is required. Negative positions count from the end of
+            the target (``-1`` is its last base) and are only accepted when the
+            target is exactly 1000 bp (no windowing); positions outside it raise.
 
         acceptor_pos (list[int]): Zero-indexed position(s) of expected
             acceptor splice site(s) within the concatenated target sequence
@@ -71,7 +74,7 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
             marks the 3' end of an intron (intron-exon boundary), typically at an
             "AG" dinucleotide. SpliceTransformer scores the acceptor probability at
             the "AG" position. Can be a single integer (automatically converted to
-            list) or list of integers for multiple acceptors.
+            list) or list of integers for multiple acceptors; at least one is required. Indexed like ``donor_pos``.
 
         reduction (Literal['mean', 'min']): Combine donor/acceptor probabilities by
             'mean' (average) or 'min' (the weaker site must be strong).
@@ -111,20 +114,16 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
     )
     donor_pos: list[int] = ConfigField(
         title="Donor Position(s)",
+        min_length=1,
         description="0-indexed position(s) into the concatenated target sequence of expected donor",
     )
     acceptor_pos: list[int] = ConfigField(
         title="Acceptor Position(s)",
+        min_length=1,
         description="0-indexed position(s) into the concatenated target sequence of expected acceptor",
     )
 
-    @field_validator("donor_pos", "acceptor_pos", mode="before")
-    @classmethod
-    def convert_pos_to_list(cls, v: int | list[int]) -> list[int]:
-        """Convert single int to list of ints."""
-        if isinstance(v, int):
-            return [v]
-        return v
+    convert_pos_to_list = field_validator("donor_pos", "acceptor_pos", mode="before")(as_position_list)
 
     reduction: Literal["mean", "min"] = ConfigField(
         title="Donor/Acceptor Reduction",
@@ -152,18 +151,6 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
         default_factory=SpliceTransformerConfig,
         description="Advanced parameter configuration for SpliceTransformer.",
     )
-
-
-def _site_windows(positions: list[int], radius: int) -> list[list[int]]:
-    """Return each site's peak-search rows (always non-empty; negative positions index from the end)."""
-    seq_len = SPLICE_TRANSFORMER_TARGET_LENGTH
-    windows = []
-    for pos in positions:
-        abs_pos = pos if pos >= 0 else seq_len + pos
-        lo = max(0, abs_pos - radius)
-        hi = max(lo + 1, min(seq_len, abs_pos + radius + 1))
-        windows.append(list(range(lo, hi)))
-    return windows
 
 
 def splice_transformer_intron_boundary_gradient_backward(
@@ -198,8 +185,14 @@ def splice_transformer_intron_boundary_gradient_backward(
 
     def plan(target_length: int) -> tuple[int, list[ChannelPosition], TermWeigher, dict[str, Any]]:
         window_start = splice_target_window_start(target_length, config.donor_pos, config.acceptor_pos)
-        donor_windows = _site_windows(remap_positions(config.donor_pos, window_start), config.peak_search_radius)
-        acceptor_windows = _site_windows(remap_positions(config.acceptor_pos, window_start), config.peak_search_radius)
+        donor_windows = peak_windows(
+            remap_positions(config.donor_pos, window_start), config.peak_search_radius, SPLICE_TRANSFORMER_TARGET_LENGTH
+        )
+        acceptor_windows = peak_windows(
+            remap_positions(config.acceptor_pos, window_start),
+            config.peak_search_radius,
+            SPLICE_TRANSFORMER_TARGET_LENGTH,
+        )
         groups = [("DONOR", donor_windows), ("ACCEPTOR", acceptor_windows)]
         keys = list(dict.fromkeys((channel, row) for channel, windows in groups for w in windows for row in w))
 
@@ -299,6 +292,10 @@ def splice_transformer_intron_boundary(
     target_seqs = apply_target_window(target_seqs, window_start)
     donor_pos = remap_positions(config.donor_pos, window_start)
     acceptor_pos = remap_positions(config.acceptor_pos, window_start)
+    donor_windows = peak_windows(donor_pos, config.peak_search_radius, SPLICE_TRANSFORMER_TARGET_LENGTH)
+    acceptor_windows = peak_windows(acceptor_pos, config.peak_search_radius, SPLICE_TRANSFORMER_TARGET_LENGTH)
+    donor_channel = SpliceTransformerType.DONOR.value
+    acceptor_channel = SpliceTransformerType.ACCEPTOR.value
 
     splice_transformer_input = SpliceTransformerInput(
         target_seqs=target_seqs,
@@ -317,11 +314,6 @@ def splice_transformer_intron_boundary(
         raise ValueError(
             f"SpliceTransformer batch size mismatch: {output.shape[0]} outputs for {len(target_seqs)} inputs."
         )
-
-    donor_windows = _site_windows(donor_pos, config.peak_search_radius)
-    acceptor_windows = _site_windows(acceptor_pos, config.peak_search_radius)
-    donor_channel = SpliceTransformerType.DONOR.value
-    acceptor_channel = SpliceTransformerType.ACCEPTOR.value
 
     results: list[ConstraintOutput] = []
     for batch_idx in range(len(input_sequences)):

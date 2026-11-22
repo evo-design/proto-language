@@ -323,6 +323,18 @@ def test_splice_transformer_intron_boundary_batches():
     assert len(call_input.target_seqs) == 2
 
 
+@pytest.mark.parametrize("field", ["donor_pos", "acceptor_pos"])
+def test_boundary_requires_a_site_of_each_kind(field):
+    """An empty site list is rejected up front instead of averaging to a NaN score."""
+    positions = {"donor_pos": [50], "acceptor_pos": [60], field: []}
+    with pytest.raises(ValueError, match=field):
+        SpliceTransformerIntronBoundaryConfig(
+            left_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+            right_context="A" * SPLICE_TRANSFORMER_CONTEXT_LENGTH,
+            **positions,
+        )
+
+
 # --- Backward (gradient) mode ---
 
 _TARGET_MODULE = "proto_language.constraint.rna_splicing.splice_transformer_target"
