@@ -56,17 +56,24 @@ def _fake_tool(inputs: Any, config: Any) -> ESMFold2BinderGradientOutput:
     return ESMFold2BinderGradientOutput(results=results, vocab=list(PROTEIN_AMINO_ACIDS))
 
 
-def _binder(sequence: str = "ACDEFGHIK") -> Sequence:
+def _protein(sequence: str = "ACDEFGHIK") -> Sequence:
     seq = Sequence(sequence, "protein")
     seq.logits = np.asarray(one_hot_protein_matrix(sequence))
     return seq
 
 
-def test_backward_composes_requested_terms_with_weights() -> None:
-    config = ESMFold2InversionBinderConfig(target_sequence=_TARGET, term_weights={"inter_contact": 2.0, "plm_nll": 0.5})
+def test_backward_forwards_the_schedule_and_composes_weighted_terms() -> None:
+    config = ESMFold2InversionBinderConfig(
+        target_sequence=_TARGET, target_hotspot_ids=["T3"], term_weights={"inter_contact": 2.0, "plm_nll": 0.5}
+    )
     with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool) as mock_run:
-        outputs = esmfold2_inversion_binder_gradient_backward([(_binder(),), (_binder("WYV"),)], config=config)
-    _, tool_config = mock_run.call_args[0]
+        outputs = esmfold2_inversion_binder_gradient_backward(
+            [(_protein(),), (_protein("WYV"),)], config=config, temperature=0.3, soft=0.7, hard=0.2
+        )
+    tool_input, tool_config = mock_run.call_args[0]
+    assert (tool_input.temperature, tool_config.soft, tool_config.hard) == (0.3, 0.7, 0.2)
+    assert tool_config.compute_gradient is True
+    assert [candidate.target_hotspot_ids for candidate in tool_input.inputs] == [["T3"], ["T3"]]
     assert [term.id for term in tool_config.gradient_terms] == ["inter_contact", "plm_nll"]
     expected = 2.0 * 2.0 + 0.5 * 7.0
     assert [out.loss for out in outputs] == pytest.approx([expected, expected])
@@ -74,21 +81,27 @@ def test_backward_composes_requested_terms_with_weights() -> None:
     np.testing.assert_allclose(outputs[0].gradient[0], expected)
 
 
-def test_forward_equals_backward_loss_on_one_hot() -> None:
-    config = ESMFold2InversionBinderConfig(target_sequence=_TARGET)
-    with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool):
-        (forward,) = esmfold2_inversion_binder_constraint([(_binder(),)], config)
-        (backward,) = esmfold2_inversion_binder_gradient_backward([(_binder(),)], config=config)
-    assert forward.score == pytest.approx(backward.loss) == pytest.approx(10.0)
+def test_forward_scores_the_one_hot_sequence_without_gradients() -> None:
+    config = ESMFold2InversionBinderConfig(target_sequence=_TARGET, target_hotspot_ids=["T3"])
+    with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool) as mock_run:
+        (forward,) = esmfold2_inversion_binder_constraint([(_protein(),)], config)
+    tool_input, tool_config = mock_run.call_args[0]
+    assert (tool_config.soft, tool_config.hard, tool_config.compute_gradient) == (1.0, 1.0, False)
+    assert tool_input.inputs[0].target_hotspot_ids == ["T3"]
+    assert forward.score == pytest.approx(10.0)  # the tool's default terms at weight 1: 2 + 3 + 5
     assert forward.metadata["globularity"] == 5.0
 
 
 @pytest.mark.parametrize(
-    "kwargs",
-    [{"term_weights": {"critic": 1.0}}, {"term_weights": {"epitope": 1.0}}, {"term_weights": {}}],
+    ("kwargs", "match"),
+    [
+        ({"term_weights": {"critic": 1.0}}, "unknown ESMFold2 terms"),
+        ({"term_weights": {"epitope": 1.0}}, "requires target_hotspot_ids"),
+        ({"term_weights": {}}, "at least 1 item"),
+    ],
 )
-def test_invalid_term_selection_raises(kwargs: dict[str, Any]) -> None:
-    with pytest.raises(ValueError):
+def test_invalid_binder_config_raises(kwargs: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
         ESMFold2InversionBinderConfig(target_sequence=_TARGET, **kwargs)
 
 
@@ -103,7 +116,7 @@ def _fake_tool_with_proxy(inputs: Any, config: Any) -> ESMFold2BinderGradientOut
 def test_forward_metadata_carries_the_distogram_iptm_proxy() -> None:
     config = ESMFold2InversionBinderConfig(target_sequence=_TARGET)
     with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool_with_proxy):
-        (forward,) = esmfold2_inversion_binder_constraint([(_binder(),)], config)
+        (forward,) = esmfold2_inversion_binder_constraint([(_protein(),)], config)
     assert forward.metadata["distogram_iptm_proxy"] == pytest.approx(0.3)
 
 
@@ -143,17 +156,15 @@ def _fake_chain_tool(inputs: Any, config: Any) -> ESMFold2InversionGradientOutpu
     return ESMFold2InversionGradientOutput(results=results, vocab=list(PROTEIN_AMINO_ACIDS))
 
 
-def _chain(sequence: str = "ACDEFGHIK") -> Sequence:
-    seq = Sequence(sequence, "protein")
-    seq.logits = np.asarray(one_hot_protein_matrix(sequence))
-    return seq
-
-
-def test_single_chain_backward_composes_requested_terms_with_weights() -> None:
+def test_single_chain_backward_forwards_the_schedule_and_composes_weighted_terms() -> None:
     config = ESMFold2InversionConfig(term_weights={"globularity": 2.0, "plm_nll": 0.5})
     with patch(f"{_MODULE}.run_esmfold2_inversion_gradient", side_effect=_fake_chain_tool) as mock_run:
-        outputs = esmfold2_inversion_gradient_backward([(_chain(),), (_chain("WYV"),)], config=config)
-    _, tool_config = mock_run.call_args[0]
+        outputs = esmfold2_inversion_gradient_backward(
+            [(_protein(),), (_protein("WYV"),)], config=config, temperature=0.3, soft=0.7, hard=0.2
+        )
+    tool_input, tool_config = mock_run.call_args[0]
+    assert (tool_input.temperature, tool_config.soft, tool_config.hard) == (0.3, 0.7, 0.2)
+    assert tool_config.compute_gradient is True
     assert [term.id for term in tool_config.gradient_terms] == ["globularity", "plm_nll"]
     expected = 2.0 * 5.0 + 0.5 * 7.0
     assert [out.loss for out in outputs] == pytest.approx([expected, expected])
@@ -161,15 +172,14 @@ def test_single_chain_backward_composes_requested_terms_with_weights() -> None:
     np.testing.assert_allclose(outputs[0].gradient[0], expected)
 
 
-def test_single_chain_forward_equals_backward_loss_on_one_hot() -> None:
+def test_single_chain_forward_scores_the_one_hot_sequence_through_constraint() -> None:
     config = ESMFold2InversionConfig()
-    segment = Segment(sequence=_chain().sequence, sequence_type="protein")
-    segment.proposal_sequences = [_chain()]
+    segment = Segment(sequence=_protein().sequence, sequence_type="protein")
+    segment.proposal_sequences = [_protein()]
     constraint = Constraint(inputs=[segment], function=esmfold2_inversion_constraint, function_config=config)
-    with patch(f"{_MODULE}.run_esmfold2_inversion_gradient", side_effect=_fake_chain_tool):
-        (forward,) = esmfold2_inversion_constraint([(_chain(),)], config)
-        (backward,) = esmfold2_inversion_gradient_backward([(_chain(),)], config=config)
+    with patch(f"{_MODULE}.run_esmfold2_inversion_gradient", side_effect=_fake_chain_tool) as mock_run:
         # Through Constraint.evaluate, which rejects raw scores unless the constraint allows them.
-        assert constraint.evaluate() == [pytest.approx(8.0)]
-    assert forward.score == pytest.approx(backward.loss) == pytest.approx(8.0)
-    assert forward.metadata["globularity"] == 5.0
+        assert constraint.evaluate() == [pytest.approx(8.0)]  # the tool's default terms at weight 1: 3 + 5
+    tool_input, tool_config = mock_run.call_args[0]
+    assert (tool_config.soft, tool_config.hard, tool_config.compute_gradient) == (1.0, 1.0, False)
+    assert [chain.chain_id for chain in tool_input.inputs[0].chains] == ["A"]
