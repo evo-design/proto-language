@@ -3,6 +3,7 @@
 from proto_tools.transforms.masking import MaskingStrategy
 
 from proto_language.core.generator import GeneratorInputType
+from proto_language.generator.codonfm_generator import CodonFMGenerator, CodonFMGeneratorConfig
 from proto_language.generator.esm2_generator import ESM2Generator, ESM2GeneratorConfig
 from proto_language.generator.esm3_generator import ESM3Generator, ESM3GeneratorConfig
 from proto_language.generator.evo1_generator import Evo1Generator, Evo1GeneratorConfig
@@ -10,6 +11,10 @@ from proto_language.generator.evo2_generator import Evo2Generator, Evo2Generator
 from proto_language.generator.fampnn_generator import FAMPNNGenerator, FAMPNNGeneratorConfig
 from proto_language.generator.freebindcraft_generator import FreeBindCraftGenerator, FreeBindCraftGeneratorConfig
 from proto_language.generator.generator_registry import GeneratorRegistry, GeneratorSpec, generator
+from proto_language.generator.gradient_guided_mutation_generator import (
+    GradientGuidedMutationGenerator,
+    GradientGuidedMutationGeneratorConfig,
+)
 from proto_language.generator.ligandmpnn_generator import LigandMPNNGenerator, LigandMPNNGeneratorConfig
 from proto_language.generator.mpnn_mutation_generator import MPNNMutationGenerator, MPNNMutationGeneratorConfig
 from proto_language.generator.msa_generator import MSAGenerator, MSAGeneratorConfig
@@ -52,10 +57,14 @@ __all__ = [
     # Generator input contract enum
     "GeneratorInputType",
     # Mutation generators
+    "CodonFMGenerator",
+    "CodonFMGeneratorConfig",
     "ESM2Generator",
     "ESM2GeneratorConfig",
     "ESM3Generator",
     "ESM3GeneratorConfig",
+    "GradientGuidedMutationGenerator",
+    "GradientGuidedMutationGeneratorConfig",
     "MPNNMutationGenerator",
     "MPNNMutationGeneratorConfig",
     "MSAGenerator",

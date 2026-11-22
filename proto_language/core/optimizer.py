@@ -203,6 +203,8 @@ class Optimizer(ABC):
         _program_tool_cache.set(self.tool_cache)
 
         self._validate_optimizer()
+        for generator in self.generators:
+            generator._bind_constraints(self.constraints)
 
         if self.num_results is not None:
             self._resolve_num_results(self.num_results)
@@ -665,6 +667,17 @@ class Optimizer(ABC):
                     f"Constraint {i} ('{con.label}') does not include the target segment "
                     f"'{target_segment.label or 'unlabeled'}' in its inputs"
                 )
+
+    def _seeded_logits_segments(self) -> list[Segment]:
+        """Segments whose proposals this optimizer populates with logits during its run.
+
+        Used by ``Program`` to validate the logits handoff: logits-reading generators in this
+        and later stages may target these segments. Override in optimizers that write logits.
+
+        Returns:
+            list[Segment]: Segments seeded with logits (empty by default).
+        """
+        return []
 
     def _sync_proposal_pools(self, target_segment: Segment) -> None:
         """Sync non-target segment proposal pools to match target_segment's pool size.

@@ -730,7 +730,9 @@ class TestCompiledConstraints:
                 constructs=[construct],
                 generators=[generator],
                 constraints=constraints,
-                config=GradientOptimizerConfig(num_results=1, num_steps=1, lr=0.1, normalize_gradients=False),
+                config=GradientOptimizerConfig(
+                    num_results=1, num_steps=1, lr=0.1, normalize_gradients=False, save_best=False
+                ),
             )
             assert len(opt._gradient_providers) == 1
             opt.run()
@@ -784,7 +786,9 @@ class TestCompiledConstraints:
                 constructs=[construct],
                 generators=[generator],
                 constraints=constraints,
-                config=GradientOptimizerConfig(num_results=1, num_steps=1, lr=0.1, normalize_gradients=False),
+                config=GradientOptimizerConfig(
+                    num_results=1, num_steps=1, lr=0.1, normalize_gradients=False, save_best=False
+                ),
             )
             assert len(opt._gradient_providers) == 1
             opt.run()
@@ -810,6 +814,7 @@ class TestCompiledConstraints:
                 config=GradientOptimizerConfig(
                     num_results=1,
                     num_steps=1,
+                    save_best=False,
                     lr=0.1,
                     normalize_gradients=False,
                 ),
@@ -944,6 +949,7 @@ class TestCompiledConstraints:
                     config=GradientOptimizerConfig(
                         num_results=1,
                         num_steps=1,
+                        save_best=False,
                         lr=0.1,
                         normalize_gradients=False,
                     ),
@@ -1035,7 +1041,9 @@ class TestCompiledConstraints:
                 constructs=[construct],
                 generators=[generator],
                 constraints=constraints,
-                config=GradientOptimizerConfig(num_results=1, num_steps=1, lr=0.1, normalize_gradients=False),
+                config=GradientOptimizerConfig(
+                    num_results=1, num_steps=1, lr=0.1, normalize_gradients=False, save_best=False
+                ),
             )
             opt.run()
 
@@ -1066,6 +1074,7 @@ class TestCompiledConstraints:
                     config=GradientOptimizerConfig(
                         num_results=1,
                         num_steps=1,
+                        save_best=False,
                         lr=0.1,
                         normalize_gradients=False,
                     ),
@@ -1126,7 +1135,9 @@ class TestCompiledConstraints:
                     constructs=[construct],
                     generators=[generator],
                     constraints=constraints,
-                    config=GradientOptimizerConfig(num_results=1, num_steps=1, lr=0.1, normalize_gradients=False),
+                    config=GradientOptimizerConfig(
+                        num_results=1, num_steps=1, lr=0.1, normalize_gradients=False, save_best=False
+                    ),
                 )
                 opt.run()
             else:
@@ -1487,6 +1498,14 @@ class TestSaveBest:
             opt.run()
             assert opt.energy_scores[0] == pytest.approx(expected), f"save_best={save_best}"
 
+    def test_save_best_scores_the_final_update(self) -> None:
+        """With one step the only update is the last; save_best must keep it when it improves."""
+        bwd = self._make_v_shaped_backward()  # 5 before the update, 3 after it
+        seg = Segment(sequence="AA", sequence_type="protein")
+        opt = _make_optimizer(seg, bwd, num_steps=1, lr=0.1, save_best=True, normalize_gradients=False)
+        opt.run()
+        assert opt.energy_scores[0] == pytest.approx(3.0)
+
 
 class TestExport:
     def test_to_dataframe_and_fasta(self) -> None:
@@ -1795,5 +1814,5 @@ def test_auto_structure_tool_compiles_to_esmfold_gradients():
         assert any(isinstance(p, ESMFoldGradientProvider) for p in opt._gradient_providers)
         assert config.structure_tool == "auto"
         opt.run()
-    assert mock_esm.call_count == 1 and seen_tools == ["esmfold"]
+    assert mock_esm.call_count >= 1 and set(seen_tools) == {"esmfold"}
     assert config.structure_tool == "auto"

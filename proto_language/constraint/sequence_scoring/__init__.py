@@ -5,6 +5,15 @@ from proto_language.constraint.sequence_scoring.ablang_perplexity_constraint imp
     ablang_perplexity_constraint,
     ablang_perplexity_gradient_backward,
 )
+from proto_language.constraint.sequence_scoring.codonfm_fitness_constraint import (
+    CodonFMFitnessConstraintConfig,
+    codonfm_fitness_constraint,
+)
+from proto_language.constraint.sequence_scoring.codonfm_perplexity_constraint import (
+    CodonFMPerplexityConfig,
+    codonfm_perplexity_constraint,
+    codonfm_perplexity_gradient_backward,
+)
 from proto_language.constraint.sequence_scoring.esm2_perplexity_constraint import (
     ESM2PerplexityConfig,
     esm2_perplexity_constraint,
@@ -44,26 +53,31 @@ from proto_language.constraint.sequence_scoring.progen_perplexity_constraint imp
 
 __all__ = [
     "AbLangPerplexityConfig",
+    "CodonFMFitnessConstraintConfig",
     "ESM2PerplexityConfig",
+    "ESMCPerplexityConfig",
+    "MpnnPerplexityConfig",
     "EvoPerplexityConfig",
     "GLM2PerplexityConfig",
     "IgLMPerplexityConfig",
-    "MpnnPerplexityConfig",
-    "MPNNSequenceProbabilityConfig",
     "ProGenPerplexityConfig",
+    "MPNNSequenceProbabilityConfig",
     "ablang_perplexity_constraint",
     "ablang_perplexity_gradient_backward",
+    "codonfm_fitness_constraint",
     "esm2_perplexity_constraint",
     "esm2_perplexity_gradient_backward",
+    "esmc_perplexity_constraint",
+    "esmc_perplexity_gradient_backward",
+    "mpnn_perplexity_constraint",
+    "mpnn_perplexity_gradient_backward",
     "evo_perplexity_constraint",
     "glm2_perplexity_constraint",
     "glm2_perplexity_gradient_backward",
     "iglm_perplexity_constraint",
-    "mpnn_perplexity_constraint",
-    "mpnn_perplexity_gradient_backward",
-    "mpnn_sequence_probability_constraint",
     "progen_perplexity_constraint",
-    "ESMCPerplexityConfig",
-    "esmc_perplexity_constraint",
-    "esmc_perplexity_gradient_backward",
+    "mpnn_sequence_probability_constraint",
+    "CodonFMPerplexityConfig",
+    "codonfm_perplexity_constraint",
+    "codonfm_perplexity_gradient_backward",
 ]
