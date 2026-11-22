@@ -10,6 +10,7 @@ from typing import Literal
 
 import numpy as np
 from proto_tools import CONTEXT_LENGTH as SPLICE_TRANSFORMER_CONTEXT_LENGTH
+from proto_tools import TARGET_LENGTH as SPLICE_TRANSFORMER_TARGET_LENGTH
 from proto_tools import (
     SpliceTransformerConfig,
     SpliceTransformerInput,
@@ -19,6 +20,7 @@ from proto_tools import (
 from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import constraint
+from proto_language.constraint.rna_splicing.splice_positions import as_position_list, peak_windows
 from proto_language.constraint.rna_splicing.splice_transformer_target import (
     apply_target_window,
     remap_positions,
@@ -57,7 +59,9 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
             end of an intron (exon-intron boundary), typically at a "GT" dinucleotide.
             SpliceTransformer scores the donor probability at the "GT" position.
             Can be a single integer (automatically converted to list) or list of
-            integers for multiple donors.
+            integers for multiple donors. Negative positions count from the end of
+            the target (``-1`` is its last base) and are only accepted when the
+            target is exactly 1000 bp (no windowing); positions outside it raise.
 
         acceptor_pos (list[int]): Zero-indexed position(s) of expected
             acceptor splice site(s) within the concatenated target sequence
@@ -65,7 +69,7 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
             marks the 3' end of an intron (intron-exon boundary), typically at an
             "AG" dinucleotide. SpliceTransformer scores the acceptor probability at
             the "AG" position. Can be a single integer (automatically converted to
-            list) or list of integers for multiple acceptors.
+            list) or list of integers for multiple acceptors. Indexed like ``donor_pos``.
 
         reduction (Literal['mean', 'min']): Combine donor/acceptor probabilities by
             'mean' (average) or 'min' (the weaker site must be strong).
@@ -109,13 +113,7 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
         description="0-indexed position(s) into the concatenated target sequence of expected acceptor",
     )
 
-    @field_validator("donor_pos", "acceptor_pos", mode="before")
-    @classmethod
-    def convert_pos_to_list(cls, v: int | list[int]) -> list[int]:
-        """Convert single int to list of ints."""
-        if isinstance(v, int):
-            return [v]
-        return v
+    convert_pos_to_list = field_validator("donor_pos", "acceptor_pos", mode="before")(as_position_list)
 
     reduction: Literal["mean", "min"] = ConfigField(
         title="Donor/Acceptor Reduction",
@@ -194,6 +192,10 @@ def splice_transformer_intron_boundary(
     target_seqs = apply_target_window(target_seqs, window_start)
     donor_pos = remap_positions(config.donor_pos, window_start)
     acceptor_pos = remap_positions(config.acceptor_pos, window_start)
+    donor_windows = peak_windows(donor_pos, config.peak_search_radius, SPLICE_TRANSFORMER_TARGET_LENGTH)
+    acceptor_windows = peak_windows(acceptor_pos, config.peak_search_radius, SPLICE_TRANSFORMER_TARGET_LENGTH)
+    donor_channel = SpliceTransformerType.DONOR.value
+    acceptor_channel = SpliceTransformerType.ACCEPTOR.value
 
     splice_transformer_input = SpliceTransformerInput(
         target_seqs=target_seqs,
@@ -220,27 +222,10 @@ def splice_transformer_intron_boundary(
                 f"SpliceTransformer output length mismatch: {output.shape[1]} != {len(target_seqs[batch_idx])}."
             )
 
-        radius = config.peak_search_radius
-        seq_len = output.shape[1]
-
-        def _peak_prob(
-            positions: list[int], channel: int, radius: int = radius, seq_len: int = seq_len, batch_idx: int = batch_idx
-        ) -> float:
-            # Score each requested site as the max probability within +/- radius
-            # (robust to the SpliceAI donor off-by-one), then average across sites.
-            # radius/seq_len/batch_idx are bound as defaults so the closure captures
-            # this iteration's values (avoids late-binding of the loop variables).
-            site_probs = []
-            for pos in positions:
-                # Support Python-style negative indexing (e.g. -1 = last position).
-                abs_pos = pos if pos >= 0 else seq_len + pos
-                lo = max(0, abs_pos - radius)
-                hi = max(lo + 1, min(seq_len, abs_pos + radius + 1))  # always a non-empty window
-                site_probs.append(float(output[batch_idx, lo:hi, channel].max()))
-            return sum(site_probs) / len(site_probs)
-
-        donor_prob = _peak_prob(donor_pos, SpliceTransformerType.DONOR.value)
-        acceptor_prob = _peak_prob(acceptor_pos, SpliceTransformerType.ACCEPTOR.value)
+        # Max probability within +/- peak_search_radius per site (robust to the SpliceAI
+        # donor off-by-one), averaged across sites.
+        donor_prob = float(np.mean([output[batch_idx, w, donor_channel].max() for w in donor_windows]))
+        acceptor_prob = float(np.mean([output[batch_idx, w, acceptor_channel].max() for w in acceptor_windows]))
         if config.reduction == "min":
             # Reward the weaker of the two sites so a strong acceptor cannot mask a dead donor.
             combined_prob = min(donor_prob, acceptor_prob)
