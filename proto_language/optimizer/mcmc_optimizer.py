@@ -28,6 +28,7 @@ Examples:
 """
 
 import copy
+import itertools
 import logging
 import math
 from collections.abc import Callable
@@ -88,6 +89,18 @@ class MCMCOptimizerConfig(PlateauStopConfig):
 
         temperature_schedule (Scheduler): Annealing schedule from max to min temperature.
 
+        replica_temperatures (list[float] | None): Parallel tempering: one positive multiplier
+            on the scheduled temperature per trajectory (length ``num_results``). ``None``
+            disables replica exchange. Each trajectory runs at ``schedule(step) x multiplier``,
+            so the replicas cool together with ``temperature_schedule``: under the default
+            exponential schedule every replica ends near ``min_temperature x multiplier``.
+            For classic parallel tempering on a fixed ladder (``max_temperature x multiplier``),
+            set ``temperature_schedule="constant"``. Results are ordered coldest-first and
+            include the hotter chains, so take index 0 for the coldest chain. Default: ``None``.
+
+        swap_interval (int): Attempt replica swaps every this many steps so chains
+            decorrelate between exchanges. Ignored without ``replica_temperatures``. Default: 1.
+
         verbose (bool): Whether to print detailed progress information at each
             step, including energy statistics and temperature. Default: ``False``.
 
@@ -143,6 +156,17 @@ class MCMCOptimizerConfig(PlateauStopConfig):
         title="Temperature Schedule",
         description="Annealing schedule from max to min temperature.",
     )
+    replica_temperatures: list[float] | None = ConfigField(
+        default=None,
+        title="Replica Temperatures",
+        description="Parallel-tempering multipliers on the scheduled temperature, one per trajectory.",
+    )
+    swap_interval: int = ConfigField(
+        default=1,
+        ge=1,
+        title="Swap Interval",
+        description="Attempt replica swaps every N steps (parallel tempering only).",
+    )
 
     @model_validator(mode="after")
     def validate_cross_field_constraints(self) -> "MCMCOptimizerConfig":
@@ -151,6 +175,14 @@ class MCMCOptimizerConfig(PlateauStopConfig):
             raise ValueError(
                 f"min_temperature ({self.min_temperature}) must be < max_temperature ({self.max_temperature})"
             )
+        if self.replica_temperatures is not None:
+            if any(t <= 0 for t in self.replica_temperatures):
+                raise ValueError("replica_temperatures must all be > 0")
+            if self.num_results is not None and len(self.replica_temperatures) != self.num_results:
+                raise ValueError(
+                    f"replica_temperatures length ({len(self.replica_temperatures)}) "
+                    f"must equal num_results ({self.num_results})"
+                )
         return self
 
 
@@ -174,6 +206,15 @@ class MCMCOptimizer(Optimizer):
     Each trajectory (result index) is independent. For each trajectory, the best proposal
     (lowest energy) is selected, then MH acceptance is applied to decide whether to
     accept or reject that proposal. If rejected, the trajectory keeps its previous state.
+
+    With ``replica_temperatures`` (parallel tempering), each trajectory runs at the scheduled
+    temperature times its multiplier, and adjacent-temperature trajectories exchange states
+    every ``swap_interval`` steps. The multipliers scale the annealed temperature, so all
+    replicas cool with ``temperature_schedule`` (the default exponential schedule ends every
+    replica near ``min_temperature``); use ``temperature_schedule="constant"`` for a fixed
+    ladder. A step's swaps run before its early-stop check. Results are ordered coldest-first
+    (index 0 is the coldest chain) and each snapshot records ``replica_temperatures`` in result
+    order with ``attempted_swap_count`` and ``accepted_swap_count``.
 
     Attributes:
         num_results: Number of result sequences to optimize in parallel.
@@ -250,6 +291,13 @@ class MCMCOptimizer(Optimizer):
         self.max_temperature: float = config.max_temperature
         self.min_temperature: float = config.min_temperature
         self._temperature_schedule = self._build_temperature_schedule(config)
+        # Sorted ascending so result index 0 is the coldest (target-sampling) replica.
+        self._replica_temperatures = (
+            None if config.replica_temperatures is None else sorted(config.replica_temperatures)
+        )
+        self._swap_interval = config.swap_interval
+        self._attempted_swap_count = 0
+        self._accepted_swap_count = 0
 
     def run(self) -> None:
         """Execute Metropolis-Hastings MCMC sampling for sequence optimization.
@@ -261,7 +309,7 @@ class MCMCOptimizer(Optimizer):
         4. For each trajectory, independently select the best proposal by energy, then apply a single Metropolis-Hastings accept/reject
 
         Note:
-            - Each trajectory (result index) is independent with no cross-trajectory mixing.
+            - Trajectories are independent unless ``replica_temperatures`` enables replica exchange.
             - Temperature anneals via ``temperature_schedule`` (default: exponential)
             - Total proposals per step: num_results x proposals_per_result
             - Snapshots of constructs at tracked timesteps are stored in self.history.
@@ -269,6 +317,8 @@ class MCMCOptimizer(Optimizer):
         self._prepare_run()
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         assert self.num_proposals is not None  # noqa: S101 -- mypy type narrowing
+        self._attempted_swap_count = 0
+        self._accepted_swap_count = 0
 
         n_filter = sum(1 for c in self.constraints if c.threshold is not None)
         n_score = len(self.constraints) - n_filter
@@ -302,15 +352,7 @@ class MCMCOptimizer(Optimizer):
         # Track initial state
         self._save_progress_snapshot(
             time_step=0,
-            optimizer_metadata={
-                "type": "mcmc",
-                "num_steps": self.num_steps,
-                "num_results": self.num_results,
-                "proposals_per_result": self._proposals_per_result,
-                "temperature": self._temperature_schedule(0, self.num_steps),
-                "proposal_count": len(self._proposal_outcomes),
-                "accepted_proposal_count": self._proposal_outcomes.count("accepted"),
-            },
+            optimizer_metadata=self._snapshot_metadata(0),
         )
 
         # MCMC loop
@@ -331,20 +373,17 @@ class MCMCOptimizer(Optimizer):
             # 5. Metropolis-Hastings acceptance and update energy score, proposal_sequences, and result_sequences state
             self._select_topk_with_mcmc_acceptance(step, old_result_sequences)
 
+            # 6. Parallel tempering: swap states between adjacent temperatures. Swaps run before the
+            # early-stop check, so a step that stops early still completes its scheduled swap.
+            if self._replica_temperatures is not None and step % self._swap_interval == 0:
+                self._attempt_replica_swaps(step)
+
             # Save snapshot and log at tracking interval, final step, or early stop
             stop = step < self.num_steps and self._should_stop()  # The last step is a full finish
             if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_progress_snapshot(
                     time_step=step,
-                    optimizer_metadata={
-                        "type": "mcmc",
-                        "num_steps": self.num_steps,
-                        "num_results": self.num_results,
-                        "proposals_per_result": self._proposals_per_result,
-                        "temperature": self._temperature_schedule(step, self.num_steps),
-                        "proposal_count": len(self._proposal_outcomes),
-                        "accepted_proposal_count": self._proposal_outcomes.count("accepted"),
-                    },
+                    optimizer_metadata=self._snapshot_metadata(step),
                 )
                 self._log_mcmc_progress(step)
             if stop:
@@ -422,7 +461,7 @@ class MCMCOptimizer(Optimizer):
 
             # 2. Apply MH acceptance criterion
             valid_proposals_exist = best_proposal_idx is not None
-            alpha = self._compute_mcmc_alpha(old_result_energy, best_energy, step)
+            alpha = self._compute_mcmc_alpha(old_result_energy, best_energy, step, self._replica_scale(result_idx))
             accepted = valid_proposals_exist and self._rng.random() < alpha
 
             # 3. Update trajectory state
@@ -451,6 +490,52 @@ class MCMCOptimizer(Optimizer):
         # 5. Truncate to num_results (score_energy() resizes back each step)
         self.energy_scores = self.energy_scores[: self.num_results]
 
+    def _replica_scale(self, result_idx: int) -> float:
+        """Return the temperature multiplier of a trajectory (1.0 without parallel tempering)."""
+        return 1.0 if self._replica_temperatures is None else self._replica_temperatures[result_idx]
+
+    def _snapshot_metadata(self, step: int) -> dict[str, Any]:
+        """Build snapshot metadata, adding swap counts when parallel tempering is enabled."""
+        metadata: dict[str, Any] = {
+            "type": "mcmc",
+            "num_steps": self.num_steps,
+            "num_results": self.num_results,
+            "proposals_per_result": self._proposals_per_result,
+            "temperature": self._temperature_schedule(step, self.num_steps),
+            "proposal_count": len(self._proposal_outcomes),
+            "accepted_proposal_count": self._proposal_outcomes.count("accepted"),
+        }
+        if self._replica_temperatures is not None:
+            metadata["replica_temperatures"] = list(self._replica_temperatures)
+            metadata["attempted_swap_count"] = self._attempted_swap_count
+            metadata["accepted_swap_count"] = self._accepted_swap_count
+        return metadata
+
+    def _attempt_replica_swaps(self, step: int) -> None:
+        """Attempt Metropolis swaps between trajectories at adjacent temperatures.
+
+        Accepts with ``min(1, exp((E_i - E_j) * (1/T_i - 1/T_j)))`` and swaps result
+        sequences across all segments together with their energies.
+
+        Args:
+            step (int): Current MCMC step (used for the scheduled base temperature).
+        """
+        assert self._replica_temperatures is not None  # noqa: S101 -- mypy type narrowing
+        temps = self._replica_temperatures
+        base = self._temperature_schedule(step, self.num_steps)
+        # Temperatures are sorted ascending in __init__, so adjacent indices are adjacent rungs.
+        for i, j in itertools.pairwise(range(len(temps))):
+            delta = self.energy_scores[i] - self.energy_scores[j]
+            log_ratio = min(delta * (1.0 / (base * temps[i]) - 1.0 / (base * temps[j])), MAX_EXP_ARG)
+            self._attempted_swap_count += 1
+            # NaN (inf - inf) compares False and is rejected.
+            if self._rng.random() < np.exp(log_ratio):
+                self._accepted_swap_count += 1
+                for segment in self.segments:
+                    seqs = segment.result_sequences
+                    seqs[i], seqs[j] = seqs[j], seqs[i]
+                self.energy_scores[i], self.energy_scores[j] = self.energy_scores[j], self.energy_scores[i]
+
     @staticmethod
     def _build_temperature_schedule(config: MCMCOptimizerConfig) -> Schedule:
         """Build a temperature schedule mapping MCMC step to temperature.
@@ -466,13 +551,16 @@ class MCMCOptimizer(Optimizer):
             return lambda _s, _t: config.max_temperature
         return lambda step, _total: base(max(step - 1, 0), n - 1)
 
-    def _compute_mcmc_alpha(self, current_energy: float, proposed_energy: float, step: int) -> float:
+    def _compute_mcmc_alpha(
+        self, current_energy: float, proposed_energy: float, step: int, scale: float = 1.0
+    ) -> float:
         """Compute Metropolis-Hastings acceptance probability: alpha = min(1, exp(-(E_new - E_old) / T)).
 
         Args:
             current_energy (float): Energy of the current accepted state.
             proposed_energy (float): Energy of the proposed candidate state.
             step (int): Current MCMC iteration index.
+            scale (float): Temperature multiplier for this trajectory (parallel tempering).
 
         Note:
         - Always accepts improvements (proposed_energy < current_energy)
@@ -490,7 +578,7 @@ class MCMCOptimizer(Optimizer):
         if math.isinf(current_energy):
             return 1.0  # Any finite proposal beats infinite current
 
-        temperature = self._temperature_schedule(step, self.num_steps)
+        temperature = self._temperature_schedule(step, self.num_steps) * scale
         log_acceptance_ratio = -(proposed_energy - current_energy) / temperature
         # Cap to prevent overflow in exp()
         log_acceptance_ratio = min(log_acceptance_ratio, MAX_EXP_ARG)
