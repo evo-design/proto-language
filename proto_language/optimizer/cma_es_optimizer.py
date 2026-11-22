@@ -9,8 +9,7 @@ the ``PositionWeightGenerator`` into discrete proposals, scores them with the st
 has no gradient.
 
 Examples:
-    >>> CMAESOptimizerConfig(num_steps=20).population_size
-    16
+    >>> CMAESOptimizerConfig(num_steps=20).population_size  # 16
 """
 
 import copy
@@ -40,9 +39,9 @@ class CMAESOptimizerConfig(BaseOptimizerConfig):
         num_steps (int): Number of CMA-ES generations.
         num_results (int | None): Independent trajectories; each yields its best decoded sequence.
         population_size (int): Logit samples per trajectory per generation (lambda).
+        sigma0 (float): Initial global step size in logit units.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
-        sigma0 (float): Initial global step size in logit units.
 
     Note:
         The search dimension is ``n = L * |vocab|`` (about 4000 for a 200-residue protein),

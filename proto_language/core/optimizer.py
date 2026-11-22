@@ -377,11 +377,15 @@ class Optimizer(ABC):
         Proposals are keyed by their sequences across all segments. With ``group_size``,
         the pool is split into consecutive groups of that size (e.g. one per trajectory)
         and duplicates are only shared within a group; ``None`` treats the whole pool as
-        one group. ``score_energy`` runs on the distinct proposals only, the full pool is
-        restored afterwards, and ``energy_scores``, ``_proposal_energy_scores`` and
-        ``_proposal_outcomes`` are expanded back to the full pool's order. Each duplicate also
-        receives a copy of its representative's constraint metadata and its structure; it keeps
-        its own logits, which may differ from the representative's (e.g. CMA-ES samples).
+        one group. ``score_energy`` runs on the distinct proposals only and the full pool is
+        restored afterwards. ``energy_scores``, ``_proposal_energy_scores`` and
+        ``_proposal_outcomes`` are expanded back to the full pool's order, and each duplicate
+        receives a deep copy of its representative's constraint metadata and shares its
+        structure. Duplicates keep their own logits, which may differ from the
+        representative's (e.g. CMA-ES samples). ``_last_filter_pass_counts`` and
+        ``_last_constraint_scores`` are not expanded and count distinct proposals only, so
+        ``_format_filter_summary`` (which divides by ``num_proposals``) and
+        ``_format_scoring_lines`` do not describe the full pool after this call.
 
         Args:
             group_size (int | None): Size of the consecutive groups within which duplicates
@@ -389,6 +393,7 @@ class Optimizer(ABC):
 
         Examples:
             >>> optimizer._score_distinct_proposals(group_size=population_size)
+            >>> len(optimizer.energy_scores) == len(segment.proposal_sequences)  # True
         """
         pools = [segment.proposal_sequences for segment in self.segments]
         keys = [
