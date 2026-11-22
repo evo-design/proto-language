@@ -5,7 +5,9 @@ proto-tools structure-scoring tool; none of them folds. Scores lie in ``[0, 1]``
 better). The structure must be attached upstream, like ``pyrosetta-interface``: list a
 structure-predicting constraint (e.g. ``structure-plddt`` on ``[binder, target]``, which
 attaches the folded complex to the binder) before this one in the same stage, or run after
-a generator or stage that sets ``Sequence.structure``. A missing structure raises.
+a generator or stage that sets ``Sequence.structure``. Filters run before scorers, so when one
+of these is a filter the structure-predicting constraint must be a filter too (or run in an
+earlier stage). A missing structure raises.
 
 Constraints:
 - dssp-secondary-structure: DSSP helix/sheet/loop percentages of one chain vs. target ranges.
