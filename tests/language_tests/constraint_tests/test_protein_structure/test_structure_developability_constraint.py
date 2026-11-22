@@ -58,9 +58,6 @@ def test_dssp_scores_mean_range_deviation():
     # helix (60-30)/60 = 0.5, loop (70-40)/60 = 0.5 -> mean over 3 terms.
     assert outside.score == pytest.approx(1.0 / 3.0)
     assert outside.metadata["helix_pct"] == 30.0
-
-
-def test_dssp_rejects_inverted_range():
     with pytest.raises(ValueError, match="min_sheet_pct must be <= max_sheet_pct"):
         DSSPSecondaryStructureConstraintConfig(min_sheet_pct=50.0, max_sheet_pct=10.0)
 

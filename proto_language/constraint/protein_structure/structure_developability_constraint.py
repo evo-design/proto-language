@@ -1,4 +1,4 @@
-"""Structure-derived developability constraints.
+"""Structure-derived developability and interface-quality constraints.
 
 Each constraint scores the ``Structure`` already attached to its input sequence with a
 proto-tools structure-scoring tool; none of them folds. Scores lie in ``[0, 1]`` (lower is
@@ -88,7 +88,7 @@ class DSSPSecondaryStructureConstraintConfig(BaseConfig):
     chain: str | None = ConfigField(
         default=None,
         title="Chain",
-        description="Chain to analyze in the attached structure; empty uses its first chain.",
+        description="Chain to analyze in the attached structure; None uses its first chain.",
     )
     min_helix_pct: float = ConfigField(default=0.0, ge=0, le=100, title="Min Helix %", description="Min helix %.")
     max_helix_pct: float = ConfigField(default=100.0, ge=0, le=100, title="Max Helix %", description="Max helix %.")
@@ -194,7 +194,7 @@ class PyRosettaSAPConstraintConfig(BaseConfig):
     chain: str | None = ConfigField(
         default=None,
         title="Chain",
-        description="Chain to score in the attached structure; empty uses its first chain.",
+        description="Chain to score in the attached structure; None uses its first chain.",
     )
     max_sap_score: float = ConfigField(
         default=50.0,
