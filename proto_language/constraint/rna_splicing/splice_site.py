@@ -16,6 +16,7 @@ from typing import Literal
 import numpy as np
 from proto_tools import (
     PANGOLIN_FLANK,
+    SPLICEAI2_FLANK,
     PangolinPredictConfig,
     PangolinPredictInput,
     SpliceAI2PredictConfig,
@@ -30,6 +31,7 @@ from pydantic import field_validator, model_validator
 from typing_extensions import Self
 
 from proto_language.constraint.constraint_registry import constraint
+from proto_language.constraint.rna_splicing.splice_positions import as_position_list, peak_windows
 from proto_language.core import ConstraintOutput, Sequence, return_invalid_dna_chars
 from proto_language.utils.base import BaseConfig, ConfigField
 
@@ -45,26 +47,27 @@ class SpliceSiteConfig(BaseConfig):
         splice_tool (SpliceTool): Predictor: ``spliceai``, ``spliceai2``, or
             ``pangolin``. Pangolin predicts a single P(splice) per position, so
             donor and acceptor sites are both scored on that channel (tissue mean).
-        donor_pos (list[int]): Zero-indexed donor position(s) in the concatenated target.
-            Each tool reads its probability at its own anchor base: SpliceAI2 scores the donor
-            at the intron's first base and the acceptor at its last base, while SpliceAI and
-            Pangolin anchors are model-specific. With ``peak_search_radius=0`` a one-base
-            anchor difference scores the wrong base, so check positions (or use a radius of
-            1-2) when switching ``splice_tool``.
-        acceptor_pos (list[int]): Zero-indexed acceptor position(s) in the concatenated target.
+        donor_pos (list[int]): Zero-indexed donor position(s) in the concatenated target
+            (context excluded); negative positions count from its end (``-1`` is the last
+            base) and positions outside it raise. SpliceAI2 scores the donor at the intron's
+            first base and the acceptor at its last base. The SpliceAI and Pangolin wrappers
+            do not document their anchor base, so with ``peak_search_radius=0`` check
+            positions (or use a radius of 1-2) when switching ``splice_tool``.
+        acceptor_pos (list[int]): Zero-indexed acceptor position(s), indexed like ``donor_pos``.
         direction (Literal['max', 'min']): ``max`` rewards splice sites at the
             positions (presence); ``min`` penalizes them (absence).
-        reduction (Literal['mean', 'min']): Combine per-site penalties: ``mean`` averages
-            every donor and acceptor site equally; ``min`` takes the worst single site, so
-            every site must satisfy the direction. This differs from
-            ``splice-transformer-intron-boundary``, which first averages donors and acceptors
-            separately, then takes the mean (``mean``) or the weaker (``min``) of the two groups.
+        reduction (Literal['mean', 'worst']): Combine per-site penalties: ``mean`` averages
+            every donor and acceptor site equally; ``worst`` takes the largest single-site
+            penalty, so every site must satisfy the direction. Unlike
+            ``splice-transformer-intron-boundary``'s ``min``, which takes the weaker of the
+            donor-group and acceptor-group mean probabilities, ``worst`` acts per site.
         peak_search_radius (int): Max-probability window (+/- positions) around each
             site; 0 scores exactly at the requested index.
         left_context (str): Optional genomic DNA placed 5' of the target. SpliceAI and
-            SpliceAI2 pad missing context internally; Pangolin context is N-padded to
-            ``PANGOLIN_FLANK`` (5000 bp) per side. SpliceAI2 needs real flanking sequence:
-            on a short target with N padding it predicts near-zero probabilities everywhere.
+            SpliceAI2 pad context internally; Pangolin context is N-padded to
+            ``PANGOLIN_FLANK`` (5000 bp) per side. SpliceAI2 reads up to ``SPLICEAI2_FLANK``
+            (65,536 bp) per side, was evaluated only with real flanking genome, and reads
+            ``N`` as ``A``; a warning is logged when either context is shorter.
         right_context (str): Optional genomic DNA placed 3' of the target.
         spliceai_config (SpliceAIPredictConfig): Config used when ``splice_tool == "spliceai"``.
         spliceai2_config (SpliceAI2PredictConfig): Config used when ``splice_tool == "spliceai2"``.
@@ -79,22 +82,22 @@ class SpliceSiteConfig(BaseConfig):
     donor_pos: list[int] = ConfigField(
         title="Donor Position(s)",
         default_factory=list,
-        description="0-indexed donor position(s) in the concatenated target sequence",
+        description="0-indexed donor position(s) in the concatenated target; negatives count from its end",
     )
     acceptor_pos: list[int] = ConfigField(
         title="Acceptor Position(s)",
         default_factory=list,
-        description="0-indexed acceptor position(s) in the concatenated target sequence",
+        description="0-indexed acceptor position(s) in the concatenated target; negatives count from its end",
     )
     direction: Literal["max", "min"] = ConfigField(
         title="Direction",
         default="max",
         description="'max' rewards splice sites at the positions; 'min' penalizes them",
     )
-    reduction: Literal["mean", "min"] = ConfigField(
+    reduction: Literal["mean", "worst"] = ConfigField(
         title="Site Reduction",
         default="mean",
-        description="Combine per-site penalties: 'mean' over all sites or 'min' (worst single site decides)",
+        description="Combine per-site penalties: 'mean' over all sites or 'worst' (largest penalty)",
     )
     peak_search_radius: int = ConfigField(
         title="Peak Search Radius",
@@ -128,13 +131,7 @@ class SpliceSiteConfig(BaseConfig):
         description="Pangolin prediction config (used when splice_tool='pangolin')",
     )
 
-    @field_validator("donor_pos", "acceptor_pos", mode="before")
-    @classmethod
-    def convert_pos_to_list(cls, v: int | list[int]) -> list[int]:
-        """Convert single int to list of ints."""
-        if isinstance(v, int):
-            return [v]
-        return v
+    convert_pos_to_list = field_validator("donor_pos", "acceptor_pos", mode="before")(as_position_list)
 
     @field_validator("left_context", "right_context")
     @classmethod
@@ -148,12 +145,22 @@ class SpliceSiteConfig(BaseConfig):
 
     @model_validator(mode="after")
     def validate_positions(self) -> Self:
-        """Require at least one non-negative site position."""
-        positions = self.donor_pos + self.acceptor_pos
-        if not positions:
+        """Require at least one site position."""
+        if not (self.donor_pos or self.acceptor_pos):
             raise ValueError("splice-site requires at least one donor_pos or acceptor_pos.")
-        if min(positions) < 0:
-            raise ValueError(f"splice-site positions must be non-negative; got {positions}.")
+        return self
+
+    @model_validator(mode="after")
+    def warn_short_spliceai2_context(self) -> Self:
+        """Warn when SpliceAI2 will see unknown padding instead of real flanking genome."""
+        if self.splice_tool == "spliceai2" and min(len(self.left_context), len(self.right_context)) < SPLICEAI2_FLANK:
+            logger.warning(
+                "splice-site: spliceai2 reads %d bp of context per side but got left=%d, right=%d bp; "
+                "the rest is padded with unknown bases, unlike the real flanking genome it was evaluated on.",
+                SPLICEAI2_FLANK,
+                len(self.left_context),
+                len(self.right_context),
+            )
         return self
 
 
@@ -180,11 +187,6 @@ def _predict_donor_acceptor(full_seqs: list[str], config: SpliceSiteConfig) -> l
         splice_prob = np.asarray(r.scores, dtype=float).mean(axis=1)
         results.append((splice_prob, splice_prob))
     return results
-
-
-def _site_probs(track: np.ndarray, positions: list[int], radius: int) -> list[float]:
-    """Max probability within +/- ``radius`` of each position."""
-    return [float(track[max(0, pos - radius) : pos + radius + 1].max()) for pos in positions]
 
 
 @constraint(
@@ -221,17 +223,14 @@ def splice_site_constraint(
         return []
 
     targets = ["".join(seq.sequence.upper() for seq in candidate) for candidate in input_sequences]
-    max_pos = max(config.donor_pos + config.acceptor_pos)
-    for target in targets:
-        if max_pos >= len(target):
-            raise ValueError(f"splice-site position {max_pos} is outside the target of length {len(target)}.")
+    # Resolve every site's peak-search rows up front so a bad position fails before inference.
+    radius = config.peak_search_radius
+    windows = [
+        (peak_windows(config.donor_pos, radius, len(t)), peak_windows(config.acceptor_pos, radius, len(t)))
+        for t in targets
+    ]
 
     left, right = config.left_context, config.right_context
-    if config.splice_tool == "spliceai2" and not (left or right):
-        logger.warning(
-            "splice-site: spliceai2 without left_context/right_context predicts near-zero probabilities "
-            "on short targets; supply real genomic flanks."
-        )
     if config.splice_tool == "pangolin":
         # Pangolin scores only positions with PANGOLIN_FLANK bp on both sides; N-pad the rest.
         left = "N" * max(0, PANGOLIN_FLANK - len(left)) + left
@@ -245,18 +244,19 @@ def splice_site_constraint(
         raise ValueError(f"{config.splice_tool} returned {len(tracks)} predictions for {len(targets)} inputs.")
 
     results: list[ConstraintOutput] = []
-    for target, (donor_full, acceptor_full) in zip(targets, tracks, strict=True):
+    for target, (donor_windows, acceptor_windows), (donor_full, acceptor_full) in zip(
+        targets, windows, tracks, strict=True
+    ):
         donor_track = donor_full[offset : offset + len(target)]
         acceptor_track = acceptor_full[offset : offset + len(target)]
         if len(donor_track) != len(target) or len(acceptor_track) != len(target):
             raise ValueError(f"{config.splice_tool} output does not cover the {len(target)} bp target.")
 
-        donor_probs = _site_probs(donor_track, config.donor_pos, config.peak_search_radius)
-        acceptor_probs = _site_probs(acceptor_track, config.acceptor_pos, config.peak_search_radius)
+        donor_probs = [float(donor_track[w].max()) for w in donor_windows]
+        acceptor_probs = [float(acceptor_track[w].max()) for w in acceptor_windows]
         site_probs = donor_probs + acceptor_probs
         penalties = [1.0 - p if config.direction == "max" else p for p in site_probs]
-        score = max(penalties) if config.reduction == "min" else sum(penalties) / len(penalties)
-        score = float(np.clip(score, 0.0, 1.0))
+        score = max(penalties) if config.reduction == "worst" else sum(penalties) / len(penalties)
 
         metadata = {
             "splice_tool": config.splice_tool,

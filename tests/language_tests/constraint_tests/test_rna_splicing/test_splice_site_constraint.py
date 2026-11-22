@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from proto_tools import PANGOLIN_FLANK
+from proto_tools import PANGOLIN_FLANK, SPLICEAI2_FLANK
 
 from proto_language.constraint.rna_splicing.splice_site import SpliceSiteConfig, splice_site_constraint
 from proto_language.core import Sequence
@@ -49,7 +49,7 @@ def test_spliceai_presence_scores_context_offset_sites():
 
 def test_spliceai_absence_with_worst_site_reduction():
     config = SpliceSiteConfig(
-        splice_tool="spliceai", donor_pos=[3], acceptor_pos=[10], direction="min", reduction="min"
+        splice_tool="spliceai", donor_pos=[3], acceptor_pos=[10], direction="min", reduction="worst"
     )
     fake = lambda inputs, cfg: _spliceai_out(inputs.sequences, donor_idx=3, acceptor_idx=0, p=0.7)  # noqa: E731
     with patch(f"{MODULE}.run_spliceai_predict", side_effect=fake):
@@ -67,14 +67,20 @@ def _spliceai2_out(seqs: list[str], donor: float, acceptor: float) -> SimpleName
     )
 
 
-def test_spliceai2_mean_reduction_uses_separate_channels(caplog):
+def test_spliceai2_mean_reduction_uses_separate_channels():
     config = SpliceSiteConfig(splice_tool="spliceai2", donor_pos=[2], acceptor_pos=[12])
     fake = lambda inputs, cfg: _spliceai2_out(inputs.sequences, donor=0.8, acceptor=0.4)  # noqa: E731
     with patch(f"{MODULE}.run_spliceai2_predict", side_effect=fake):
         (result,) = splice_site_constraint(_inputs(), config)
     assert result.score == pytest.approx(1 - (0.8 + 0.4) / 2)
     assert result.metadata["acceptor_probs"] == pytest.approx([0.4])
-    assert "spliceai2 without left_context/right_context" in caplog.text
+
+
+@pytest.mark.parametrize(("flank", "warns"), [(100, True), (SPLICEAI2_FLANK, False)])
+def test_spliceai2_warns_when_context_is_short(caplog, flank, warns):
+    """Real but short flanks still leave SpliceAI2 reading unknown padding."""
+    SpliceSiteConfig(splice_tool="spliceai2", donor_pos=[2], left_context="A" * flank, right_context="C" * flank)
+    assert ("spliceai2 reads" in caplog.text) is warns
 
 
 def test_spliceai2_peak_search_radius():
@@ -106,6 +112,23 @@ def test_pangolin_pads_context_and_averages_tissues():
     with patch(f"{MODULE}.run_pangolin_predict", side_effect=fake):
         (result,) = splice_site_constraint(_inputs(), config)
     assert result.score == pytest.approx(1 - 0.4)
+
+
+def test_pangolin_long_left_context_offsets_target():
+    """Left context beyond PANGOLIN_FLANK is scored too, so the target starts after it."""
+    extra = 7
+    config = SpliceSiteConfig(splice_tool="pangolin", acceptor_pos=[-1], left_context="A" * (PANGOLIN_FLANK + extra))
+
+    def fake(inputs, cfg):
+        (seq,) = inputs.sequences
+        assert len(seq) == PANGOLIN_FLANK + extra + TARGET_LEN + PANGOLIN_FLANK
+        scores = np.zeros((extra + TARGET_LEN, 1))
+        scores[extra + TARGET_LEN - 1] = 0.9
+        return SimpleNamespace(results=[SimpleNamespace(scores=scores.tolist())])
+
+    with patch(f"{MODULE}.run_pangolin_predict", side_effect=fake):
+        (result,) = splice_site_constraint(_inputs(), config)
+    assert result.score == pytest.approx(0.1)
 
 
 def test_pangolin_position_outside_target_raises():
