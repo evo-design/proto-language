@@ -110,19 +110,25 @@ class GLM2PerplexityConfig(BaseConfig):
 
 
 def _run_mixed_gradient(
-    seq: Sequence, matrix: np.ndarray, config: GLM2PerplexityConfig, *, compute_gradient: bool
-) -> tuple[float, np.ndarray | None, dict[str, Any]]:
-    """Embed ``matrix`` into the mixed vocabulary, run the gradient tool, and slice the gradient back."""
-    offset, alphabet = _TYPE_LAYOUT[seq.sequence_type]
-    if matrix.shape != (len(seq), len(alphabet)):
-        raise ValueError(f"expected ({len(seq)}, {len(alphabet)}) logits for {seq.sequence_type}, got {matrix.shape}")
-    mixed = np.zeros((len(seq) + 1, _MIXED_WIDTH), dtype=np.float64)
-    mixed[1:, offset : offset + len(alphabet)] = matrix
-    template = "+" + (seq.sequence.upper() if seq.sequence_type == "protein" else seq.sequence.lower())
-    tool_input = MixedSequenceGradientInput(
-        inputs=[MixedSequenceGradientCandidate(sequence=template, logits=mixed.tolist())],
-        temperature=config.temperature,
-    )
+    items: list[tuple[Sequence, np.ndarray]], config: GLM2PerplexityConfig, *, compute_gradient: bool
+) -> list[tuple[float, np.ndarray | None, dict[str, Any]]]:
+    """Embed each ``matrix`` in the mixed vocabulary, run the gradient tool once, and slice gradients back.
+
+    All proposals go in one tool call; proto-tools splits it into worker chunks of at most
+    ``max_chunk_size`` candidates, so GPU memory stays bounded by the chunk, not the batch.
+    """
+    candidates = []
+    for seq, matrix in items:
+        offset, alphabet = _TYPE_LAYOUT[seq.sequence_type]
+        if matrix.shape != (len(seq), len(alphabet)):
+            raise ValueError(
+                f"expected ({len(seq)}, {len(alphabet)}) logits for {seq.sequence_type}, got {matrix.shape}"
+            )
+        mixed = np.zeros((len(seq) + 1, _MIXED_WIDTH), dtype=np.float64)
+        mixed[1:, offset : offset + len(alphabet)] = matrix
+        template = "+" + (seq.sequence.upper() if seq.sequence_type == "protein" else seq.sequence.lower())
+        candidates.append(MixedSequenceGradientCandidate(sequence=template, logits=mixed.tolist()))
+    tool_input = MixedSequenceGradientInput(inputs=candidates, temperature=config.temperature)
     options = {
         "model_checkpoint": config.model_checkpoint,
         # Forward scoring always uses the hard one-hot so it matches the discrete score.
@@ -136,13 +142,18 @@ def _run_mixed_gradient(
         output = run_glm2_gradient(tool_input, GLM2GradientConfig(**options))
     else:
         output = run_minerva_gradient(tool_input, MinervaGradientConfig(**options))
-    (result,) = output.results
-    (term,) = result.terms
-    grad = None
-    if compute_gradient:
-        assert term.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
-        grad = np.array(term.gradient, dtype=np.float64)[1:, offset : offset + len(alphabet)]
-    return term.term_value, grad, result.metrics
+    if len(output.results) != len(items):
+        raise ValueError(f"gLM2 returned {len(output.results)} results for {len(items)} inputs.")
+    runs: list[tuple[float, np.ndarray | None, dict[str, Any]]] = []
+    for (seq, _), result in zip(items, output.results, strict=True):
+        offset, alphabet = _TYPE_LAYOUT[seq.sequence_type]
+        (term,) = result.terms
+        grad = None
+        if compute_gradient:
+            assert term.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
+            grad = np.array(term.gradient, dtype=np.float64)[1:, offset : offset + len(alphabet)]
+        runs.append((term.term_value, grad, result.metrics))
+    return runs
 
 
 def glm2_perplexity_gradient_backward(
@@ -161,10 +172,14 @@ def glm2_perplexity_gradient_backward(
     Returns:
         list[GradientConstraintOutput]: Per-proposal loss, gradient, and metrics.
     """
-    results: list[GradientConstraintOutput] = []
+    if not input_sequences:
+        return []
+    items = []
     for (seq,) in input_sequences:
         assert seq.logits is not None  # noqa: S101 -- input slot validation guarantees logits
-        nll, grad, metrics = _run_mixed_gradient(seq, config.logit_scale * seq.logits, config, compute_gradient=True)
+        items.append((seq, config.logit_scale * np.asarray(seq.logits, dtype=np.float64)))
+    results: list[GradientConstraintOutput] = []
+    for nll, grad, metrics in _run_mixed_gradient(items, config, compute_gradient=True):
         assert grad is not None  # noqa: S101 -- compute_gradient=True guarantees it
         score = lm_score(nll, config.score_mode)
         results.append(
@@ -206,13 +221,16 @@ def glm2_perplexity_constraint(
     Returns:
         list[ConstraintOutput]: Per-proposal scores with NLL and perplexity metadata.
     """
-    results: list[ConstraintOutput] = []
+    if not input_sequences:
+        return []
+    items = []
     for (seq,) in input_sequences:
         _, alphabet = _TYPE_LAYOUT[seq.sequence_type]
         if invalid := set(seq.sequence.upper()) - set(alphabet):
             raise ValueError(f"glm2-perplexity cannot score {seq.sequence_type} symbols {sorted(invalid)}")
-        one_hot = np.eye(len(alphabet))[[alphabet.index(c) for c in seq.sequence.upper()]]
-        nll, _, metrics = _run_mixed_gradient(seq, one_hot, config, compute_gradient=False)
+        items.append((seq, np.eye(len(alphabet))[[alphabet.index(c) for c in seq.sequence.upper()]]))
+    results: list[ConstraintOutput] = []
+    for nll, _, metrics in _run_mixed_gradient(items, config, compute_gradient=False):
         score = lm_score(nll, config.score_mode)
         results.append(
             ConstraintOutput(

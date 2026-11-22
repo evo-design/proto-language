@@ -78,3 +78,30 @@ def test_forward_rejects_symbols_outside_the_alphabet(
     with pytest.raises(ValueError, match=rf"cannot score {sequence_type} symbols \[{invalid}\]"):
         glm2_perplexity_constraint([(Sequence(sequence, sequence_type),)], config=config)
     mock_run.assert_not_called()
+
+
+@patch(f"{_MODULE}.run_glm2_gradient")
+def test_proposals_share_one_tool_call(mock_run: object) -> None:
+    """The whole population goes to the tool in one call; results come back per proposal, in order."""
+
+    def run(tool_input: object, tool_config: object) -> SimpleNamespace:
+        results = []
+        for candidate in tool_input.inputs:
+            length = len(candidate.sequence)  # "+" plus the residues
+            term = SimpleNamespace(term_value=float(length), gradient=np.ones((length, 24)).tolist())
+            results.append(SimpleNamespace(terms=[term], metrics={}))
+        return SimpleNamespace(results=results)
+
+    mock_run.side_effect = run
+    seqs = [Sequence("MK", "protein"), Sequence("MKTW", "protein")]
+    for seq in seqs:
+        seq.logits = np.eye(20)[[0] * len(seq)]
+    config = GLM2PerplexityConfig(temperature=1.0, device="cpu")
+
+    forward = glm2_perplexity_constraint([(seq,) for seq in seqs], config=config)
+    backward = glm2_perplexity_gradient_backward([(seq,) for seq in seqs], config=config)
+
+    assert mock_run.call_count == 2  # one forward call and one backward call, not one per proposal
+    assert [c.sequence for c in mock_run.call_args[0][0].inputs] == ["+MK", "+MKTW"]
+    assert [out.score for out in forward] == [out.loss for out in backward] == [3.0, 5.0]
+    assert [out.gradient[0].shape for out in backward] == [(2, 20), (4, 20)]
