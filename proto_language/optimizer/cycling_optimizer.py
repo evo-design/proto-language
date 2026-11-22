@@ -305,10 +305,7 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
     fold_construct: bool = ConfigField(
         default=False,
         title="Fold Construct",
-        description=(
-            "Fold the target's construct as one multi-chain complex; redesign only the target chain "
-            "(every tied chain with proteinmpnn-homooligomer)."
-        ),
+        description="Fold the construct as one complex; redesign the target chain (all tied chains for homo-oligomers).",
     )
 
     @model_validator(mode="after")
