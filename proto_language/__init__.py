@@ -225,6 +225,8 @@ from proto_language.generator import (
     RandomProteinGeneratorConfig,
     RFdiffusionMPNNBinderGenerator,
     RFdiffusionMPNNBinderGeneratorConfig,
+    RFdiffusionMPNNHomooligomerGenerator,
+    RFdiffusionMPNNHomooligomerGeneratorConfig,
     SemigreedyMutationGenerator,
     SemigreedyMutationGeneratorConfig,
     SequenceLogitBiasConfig,
@@ -484,6 +486,8 @@ __all__ = [
     # Binder design generators
     "RFdiffusionMPNNBinderGenerator",
     "RFdiffusionMPNNBinderGeneratorConfig",
+    "RFdiffusionMPNNHomooligomerGenerator",
+    "RFdiffusionMPNNHomooligomerGeneratorConfig",
     # Optimizer registry
     "OptimizerRegistry",
     "OptimizerSpec",
