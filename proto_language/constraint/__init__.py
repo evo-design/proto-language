@@ -153,12 +153,14 @@ from proto_language.constraint.sequence_annotation import (
 # Sequence composition constraints
 from proto_language.constraint.sequence_composition import (
     CodonAdaptationIndexConfig,
+    Primer3ThermodynamicsConstraintConfig,
     UracilContentConfig,
     codon_adaptation_index_constraint,
     dinucleotide_composition_constraint,
     gc_content_constraint,
     kmer_frequency_constraint,
     max_homopolymer_constraint,
+    primer3_thermodynamics_constraint,
     sequence_length_constraint,
     specific_kmer_constraint,
     uracil_content_constraint,
@@ -200,6 +202,8 @@ __all__ = [
     "uracil_content_constraint",
     "CodonAdaptationIndexConfig",
     "codon_adaptation_index_constraint",
+    "Primer3ThermodynamicsConstraintConfig",
+    "primer3_thermodynamics_constraint",
     "max_homopolymer_constraint",
     "kmer_frequency_constraint",
     "specific_kmer_constraint",
