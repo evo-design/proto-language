@@ -4,7 +4,7 @@ from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
-from proto_tools import FAMPNNStructureInput, Structure
+from proto_tools import FAMPNNStructureInput, InverseFoldingStructureInput, Structure
 
 from proto_language.core import Segment
 from proto_language.generator import FAMPNNGenerator, FAMPNNGeneratorConfig
@@ -56,3 +56,15 @@ def test_fampnn_generator_samples_sequence_and_structure(
         "avg_psce": 0.25,
         "full_sequence": "WWWWW",
     }
+
+
+def test_fampnn_accepts_generic_structure_inputs(sample_pdb_content: str) -> None:
+    """Generic inputs (e.g. from the cycling pipeline) convert and keep their chain selections."""
+    generic = InverseFoldingStructureInput(
+        structure=sample_pdb_content, chains_to_redesign=["A"], fixed_positions={"A": [1]}
+    )
+    (converted,) = FAMPNNGeneratorConfig.normalize_structure_inputs([generic])
+
+    assert isinstance(converted, FAMPNNStructureInput)
+    assert converted.chain_ids_to_redesign == ["A"]
+    assert converted.fixed_positions == generic.fixed_positions

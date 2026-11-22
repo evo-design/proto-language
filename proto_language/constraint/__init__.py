@@ -99,8 +99,10 @@ from proto_language.constraint.rna_secondary_structure import (
 # RNA splicing constraints
 from proto_language.constraint.rna_splicing import (
     AlphaGenomeSpliceJunctionConfig,
+    SpliceSiteConfig,
     alphagenome_splice_junction_constraint,
     alphagenome_splice_site_usage,
+    splice_site_constraint,
     splice_transformer_intron_boundary,
     splice_transformer_specificity,
 )
@@ -338,6 +340,8 @@ __all__ = [
     "AlphaGenomeSpliceJunctionConfig",
     "alphagenome_splice_junction_constraint",
     "alphagenome_splice_site_usage",
+    "SpliceSiteConfig",
+    "splice_site_constraint",
     "splice_transformer_intron_boundary",
     "splice_transformer_specificity",
     "CodonFMPerplexityConfig",
