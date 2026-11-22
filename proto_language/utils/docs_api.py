@@ -6,7 +6,7 @@ Pydantic config class (enforced by ``ConfigField`` and
 ``tests/test_docstring_consistency.py``). This module exposes that material as
 typed Pydantic models so agents, CLIs, and notebooks can consume it uniformly.
 
-Two surfaces:
+Three surfaces:
 
 1. **Component docs** — ``get_constraint_doc`` / ``get_generator_doc`` /
    ``get_optimizer_doc`` return a ``ComponentDoc`` bundling the spec metadata,
@@ -15,6 +15,8 @@ Two surfaces:
    class docstring and ``__init__`` parameter signature for ``Sequence``,
    ``Segment``, ``Construct``, and ``Program`` (none of which are Pydantic
    models, so no JSON schema is emitted).
+3. **Search** — ``search_specs`` ranks components across the registries against a
+   natural-language query.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import inspect
 import logging
 from typing import Any, Literal
 
+from proto_tools.mcp.tools import search_score, search_terms
 from pydantic import BaseModel, Field
 from pydantic.fields import FieldInfo
 
@@ -409,6 +412,48 @@ def list_categories(kind: ComponentKind) -> list[str]:
         if cat:
             cats.add(str(cat))
     return sorted(cats)
+
+
+def search_specs(
+    query: str, kind: ComponentKind | None = None, limit: int = 10
+) -> list[tuple[int, ComponentKind, BaseSpec]]:
+    """Rank components by keyword relevance to ``query``, best first.
+
+    Uses the scoring of ``proto-tools search``, so both CLIs answer a natural-language query the
+    same way. A component also matches on the proto-tools keys it calls, so naming a model
+    ("protenix") finds the constraints built on it.
+
+    Args:
+        query (str): Natural-language query, e.g. ``"keep gc content in range"``.
+        kind (ComponentKind | None): Restrict to one registry; ``None`` searches all three.
+        limit (int): Maximum results to return.
+
+    Returns:
+        list[tuple[int, ComponentKind, BaseSpec]]: ``(score out of 100, kind, spec)`` triples with a
+            nonzero score.
+
+    Raises:
+        ValueError: If ``limit`` is below 1.
+
+    Examples:
+        >>> search_specs("gc content", kind="constraint")[0][2].key  # 'gc-content'
+    """
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
+    terms = search_terms(query)
+    if not terms:
+        return []
+    kinds: list[ComponentKind] = [kind] if kind else ["constraint", "generator", "optimizer"]
+    scored: list[tuple[int, ComponentKind, BaseSpec]] = []
+    for k in kinds:
+        for spec in list_specs(k):
+            summary = " ".join([spec.label, spec.description, *(getattr(spec, "tools_called", None) or [])])
+            category = str(getattr(spec, "category", "") or "")
+            score = search_score(terms, spec.key, category, summary)
+            if score:
+                scored.append((score, k, spec))
+    scored.sort(key=lambda hit: (-hit[0], hit[2].key))
+    return scored[:limit]
 
 
 # =============================================================================

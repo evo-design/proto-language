@@ -147,6 +147,8 @@ GeneratorRegistry.list_all()       # every registered generator spec
 OptimizerRegistry.list_all()       # every registered optimizer spec
 ```
 
+From the shell, `proto-language search "<what you need>"` ranks components across all three registries, and `proto-language <kind> docs|schema|compatible <key>` shows one component's docs, config schema and compatible partners.
+
 For a component's config schema, read its source file:
 - Constraints: `proto_language/constraint/{category}/{name}_constraint.py`
 - Generators: `proto_language/generator/{name}_generator.py`
