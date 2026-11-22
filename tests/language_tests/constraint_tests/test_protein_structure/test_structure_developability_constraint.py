@@ -1,4 +1,4 @@
-"""Tests for the DSSP, PyRosetta SAP and pDockQ2 structure constraints (tools mocked)."""
+"""Tests for the DSSP, PyRosetta SAP and pDockQ2 structure constraints (scoring tools mocked)."""
 
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -39,64 +39,71 @@ def _structure(chain_ids="A"):
     )
 
 
-def _predicted(*structures):
-    return SimpleNamespace(structures=list(structures))
+def _carrier(chain_ids="A"):
+    """A proposal 1-tuple whose sequence carries an attached structure."""
+    return (Sequence("MKTAYIAK", "protein", structure=_structure(chain_ids)),)
 
 
 def test_dssp_scores_mean_range_deviation():
-    config = DSSPSecondaryStructureConstraintConfig(min_helix_pct=60.0, max_loop_pct=40.0)
-    proposals = [(Sequence("MKTAYIAK", "protein"),), (Sequence("MKTAYIAK", "protein"),)]
+    config = DSSPSecondaryStructureConstraintConfig(chain="A", min_helix_pct=60.0, max_loop_pct=40.0)
     metrics = [
         SimpleNamespace(helix_pct=70.0, sheet_pct=0.0, loop_pct=30.0, chain_id="A"),
         SimpleNamespace(helix_pct=30.0, sheet_pct=0.0, loop_pct=70.0, chain_id="A"),
     ]
-    with (
-        patch(f"{_MODULE}.predict_structures", return_value=_predicted(_structure(), _structure())),
-        patch(f"{_MODULE}.run_dssp_secondary_structure", return_value=SimpleNamespace(results=metrics)),
-    ):
-        inside, outside = dssp_secondary_structure_constraint(proposals, config)
+    with patch(f"{_MODULE}.run_dssp_secondary_structure", return_value=SimpleNamespace(results=metrics)) as mock:
+        inside, outside = dssp_secondary_structure_constraint([_carrier(), _carrier()], config)
 
+    assert mock.call_args[0][0].inputs[0].chain.chain == "A"
     assert inside.score == MIN_ENERGY
     # helix (60-30)/60 = 0.5, loop (70-40)/60 = 0.5 -> mean over 3 terms.
     assert outside.score == pytest.approx(1.0 / 3.0)
     assert outside.metadata["helix_pct"] == 30.0
 
 
+def test_dssp_rejects_inverted_range():
+    with pytest.raises(ValueError, match="min_sheet_pct must be <= max_sheet_pct"):
+        DSSPSecondaryStructureConstraintConfig(min_sheet_pct=50.0, max_sheet_pct=10.0)
+
+
 @pytest.mark.parametrize("sap,expected", [(10.0, 0.25), (80.0, 1.0)])
-def test_sap_clipped_linear_score(sap, expected):
+def test_sap_scores_first_chain_of_attached_complex(sap, expected):
     config = PyRosettaSAPConstraintConfig(max_sap_score=40.0)
-    with (
-        patch(f"{_MODULE}.predict_structures", return_value=_predicted(_structure())),
-        patch(
-            f"{_MODULE}.run_pyrosetta_sap",
-            return_value=SimpleNamespace(results=[SimpleNamespace(sap_score=sap)]),
-        ),
-    ):
-        [result] = pyrosetta_sap_constraint([(Sequence("MKTAYIAK", "protein"),)], config)
+    with patch(
+        f"{_MODULE}.run_pyrosetta_sap", return_value=SimpleNamespace(results=[SimpleNamespace(sap_score=sap)])
+    ) as mock:
+        [result] = pyrosetta_sap_constraint([_carrier("AB")], config)
 
+    assert list(mock.call_args[0][0].inputs[0].chains_to_score.chains) == ["A"]
     assert result.score == pytest.approx(expected)
-    assert result.metadata["sap_score"] == sap
+    assert result.metadata == {"sap_score": sap, "sap_chain": "A"}
 
 
-def test_pdockq2_enables_pae_and_uses_first_chain_as_binder():
-    config = PDockQ2ConstraintConfig()
-    proposals = [(Sequence("MKTAYIAK", "protein"), Sequence("GSGSGSGS", "protein"), Sequence("AAAA", "protein"))]
-    with (
-        patch(f"{_MODULE}.predict_structures", return_value=_predicted(_structure("ABC"))) as mock_predict,
-        patch(
-            f"{_MODULE}.run_pdockq2", return_value=SimpleNamespace(metrics=SimpleNamespace(pdockq2=0.7))
-        ) as mock_score,
-    ):
-        [result] = pdockq2_constraint(proposals, config)
+def test_pdockq2_defaults_to_first_chain_as_binder():
+    with patch(
+        f"{_MODULE}.run_pdockq2", return_value=SimpleNamespace(metrics=SimpleNamespace(pdockq2=0.7))
+    ) as mock_score:
+        [result] = pdockq2_constraint([_carrier("ABC")], PDockQ2ConstraintConfig())
 
-    assert mock_predict.call_args[0][2].include_pae_matrix is True
     pdockq2_input = mock_score.call_args[0][0]
     assert pdockq2_input.binder_chain.chain == "A"
     assert list(pdockq2_input.target_chains.chains) == ["B", "C"]
     assert result.score == pytest.approx(0.3)
-    assert len(result.structures) == 3
+    assert not result.structures
 
 
 def test_pdockq2_requires_multiple_chains():
     with pytest.raises(ValueError, match="at least two"):
-        pdockq2_constraint([(Sequence("MKTAYIAK", "protein"),)], PDockQ2ConstraintConfig())
+        pdockq2_constraint([_carrier("A")], PDockQ2ConstraintConfig())
+
+
+@pytest.mark.parametrize(
+    "function,config",
+    [
+        (dssp_secondary_structure_constraint, DSSPSecondaryStructureConstraintConfig()),
+        (pyrosetta_sap_constraint, PyRosettaSAPConstraintConfig()),
+        (pdockq2_constraint, PDockQ2ConstraintConfig()),
+    ],
+)
+def test_missing_structure_raises(function, config):
+    with pytest.raises(ValueError, match="attached Structure"):
+        function([(Sequence("MKTAYIAK", "protein"),)], config)
