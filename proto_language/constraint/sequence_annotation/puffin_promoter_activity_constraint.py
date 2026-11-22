@@ -28,7 +28,6 @@ from proto_language.core import ConstraintOutput, GradientConstraintOutput, Sequ
 from proto_language.core.sequence import DNA_NUCLEOTIDES
 from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import BaseConfig, ConfigField
-from proto_language.utils.gradients import fixed_dna_logits
 
 
 class PuffinPromoterActivityConfig(BaseConfig):
@@ -36,12 +35,9 @@ class PuffinPromoterActivityConfig(BaseConfig):
 
     Attributes:
         left_context (str): Upstream DNA padding supplied to Puffin (default all ``N``). In
-            gradient mode the context is always relaxed with the design, so every step needs
-            ``soft=1`` or ``hard=1``: schedules that start at ``soft < 1`` with ``hard=0`` (e.g.
-            ``germinal_logit_preset``) fail at their first step. ``N`` context further needs
-            ``soft=1, hard=0`` (the ``GradientOptimizer`` default); supply A/C/G/T context for
-            schedules with ``hard > 0``.
-        right_context (str): Downstream DNA padding supplied to Puffin; same gradient-mode caveats.
+            gradient mode it is fixed context that is never relaxed, so any ``soft``/``hard``
+            schedule works with it.
+        right_context (str): Downstream DNA padding supplied to Puffin; also never relaxed.
         track_names (list[str]): Puffin output channels to score.
         score_interval (tuple[int, int] | None): Target-relative interval to score.
         direction (Literal['maximize', 'minimize']): Whether high or low signal is preferred.
@@ -179,8 +175,8 @@ def puffin_promoter_activity_gradient_backward(
 
     The per-track mean signals from ``puffin-gradient`` are averaged with ``compose_terms`` and
     the result is passed through the same clipped-linear goal as the forward activity score.
-    Fixed contexts are encoded by :func:`fixed_dna_logits`: A/C/G/T as saturated one-hot logits
-    and ``N`` as a uniform row, matching Puffin's forward encoding of ``N`` (0.25 per base).
+    The contexts go to ``puffin-gradient`` as fixed DNA that is never relaxed, encoded as the
+    forward encodes them (``N`` as 0.25 per base), so only the target is relaxed and differentiated.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One single-segment tuple per proposal;
@@ -198,23 +194,19 @@ def puffin_promoter_activity_gradient_backward(
             gradient and the activity loss in ``[0, 1]`` (lower is better).
 
     Raises:
-        ValueError: If ``sharpness_weight`` is positive, ``soft`` and ``hard`` are both below 1,
-            the contexts contain ``N`` (the default) and ``soft < 1`` or ``hard > 0``, logits
-            are malformed, or Puffin returns non-finite values.
+        ValueError: If ``sharpness_weight`` is positive, logits are malformed, or Puffin returns
+            non-finite values.
     """
     if not input_sequences:
         return []
     if config.sharpness_weight > 0.0:
         raise ValueError("Puffin TSS sharpness is not differentiable; set sharpness_weight=0 for gradient mode.")
 
-    # puffin-gradient relaxes its whole input, so the fixed context must survive the relaxation.
     effective_temperature = config.temperature if temperature is None else temperature
-    left = fixed_dna_logits(config.left_context[-PUFFIN_PADDING:], soft=soft, hard=hard)
-    right = fixed_dna_logits(config.right_context[:PUFFIN_PADDING], soft=soft, hard=hard)
     goal = _component_goal(config.activity_threshold, config.direction)
     n_tracks = len(config.track_names)
 
-    padded: list[list[list[float]]] = []
+    targets: list[list[list[float]]] = []
     intervals: list[tuple[int, int]] = []
     for idx, (seq,) in enumerate(input_sequences):
         logits = np.asarray(seq.logits, dtype=np.float64)
@@ -223,14 +215,17 @@ def puffin_promoter_activity_gradient_backward(
                 f"Puffin requires DNA logits of shape (L, 4) in A,C,G,T order; got {logits.shape} for proposal {idx}."
             )
         intervals.append(_validate_score_interval(config, len(seq.sequence), idx))
-        padded.append(np.concatenate([left, logits, right]).tolist())
+        targets.append(logits.tolist())
     if len(set(intervals)) != 1:
         raise ValueError("Puffin gradient requires all proposals to share one score interval.")
     start, end = intervals[0]
 
     output = run_puffin_gradient(
-        PuffinGradientInput(inputs=padded, temperature=effective_temperature),
+        PuffinGradientInput(inputs=targets, temperature=effective_temperature),
         PuffinGradientConfig(
+            # Exactly PUFFIN_PADDING bp of left context, so output positions are target positions.
+            context_left=config.left_context[-PUFFIN_PADDING:],
+            context_right=config.right_context[:PUFFIN_PADDING],
             gradient_terms=[
                 PuffinSignalTerm(track=name, position_start=start + 1, position_end=end) for name in config.track_names
             ],
@@ -244,17 +239,17 @@ def puffin_promoter_activity_gradient_backward(
         raise ValueError(f"Puffin gradient returned {len(output.results)} results for {len(input_sequences)} inputs.")
 
     results: list[GradientConstraintOutput] = []
-    for idx, ((seq,), result) in enumerate(zip(input_sequences, output.results, strict=True)):
+    for idx, result in enumerate(output.results):
         # Mean signal over tracks, then the forward's clipped-linear activity goal.
         mean = compose_terms(list(result.terms), goals=[MinimizeGoal()] * n_tracks, weights=[1.0 / n_tracks] * n_tracks)
         activity = mean.objective_loss
         if not math.isfinite(activity):
             raise ValueError(f"Puffin returned non-finite activity {activity!r} for proposal {idx}.")
-        full_gradient = goal.dloss_dvalue(activity) * np.asarray(mean.gradient, dtype=np.float64)
+        gradient = goal.dloss_dvalue(activity) * np.asarray(mean.gradient, dtype=np.float64)
         loss = goal.loss(activity)
         results.append(
             GradientConstraintOutput(
-                gradient=(full_gradient[PUFFIN_PADDING : PUFFIN_PADDING + len(seq.sequence)],),
+                gradient=(gradient,),
                 loss=loss,
                 metrics={
                     "puffin_activity": activity,

@@ -43,9 +43,23 @@ def _one_hot_sequence(sequence: str) -> Sequence:
     return seq
 
 
-@pytest.mark.parametrize(("direction", "hard"), [("maximize", 0.0), ("minimize", 0.0), ("maximize", 1.0)])
-def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatch, direction: str, hard: float) -> None:
-    config = _config(direction=direction)
+@pytest.mark.parametrize(
+    ("direction", "schedule", "context"),
+    [
+        ("maximize", {"hard": 0.0}, None),
+        ("minimize", {"hard": 0.0}, None),
+        ("maximize", {"hard": 1.0}, None),
+        # Default N context under a schedule the relaxed-context encoding could not support.
+        ("maximize", {"soft": 0.0, "hard": 0.5}, "N"),
+    ],
+)
+def test_backward_loss_matches_forward_on_one_hot(
+    monkeypatch: pytest.MonkeyPatch, direction: str, schedule: dict[str, float], context: str | None
+) -> None:
+    overrides = (
+        {} if context is None else {"left_context": context * PUFFIN_PADDING, "right_context": context * PUFFIN_PADDING}
+    )
+    config = _config(direction=direction, **overrides)
     predictions = np.zeros((len(_TARGET), len(TRACK_NAMES)))
     predictions[:, TRACK_NAMES.index("ENCODE_CAGE+")] = np.arange(len(_TARGET), dtype=float)
     predictions[:, TRACK_NAMES.index("GRO_CAP+")] = 1.0
@@ -58,6 +72,7 @@ def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatc
 
     def fake_gradient(tool_input, tool_config):  # type: ignore[no-untyped-def]
         captured["terms"] = tool_config.gradient_terms
+        captured["context"] = (tool_config.context_left, tool_config.context_right)
         (matrix,) = tool_input.inputs
         length = len(matrix.root)
         captured["input"] = "".join("ACGT"[i] for i in np.argmax(matrix.root, axis=1))
@@ -78,31 +93,24 @@ def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setitem(module_globals, "run_puffin_gradient", fake_gradient)
 
     (forward,) = puffin_promoter_activity_constraint([(Sequence(_TARGET, "dna"),)], config)
-    (backward,) = puffin_promoter_activity_gradient_backward([(_one_hot_sequence(_TARGET),)], config=config, hard=hard)
+    (backward,) = puffin_promoter_activity_gradient_backward([(_one_hot_sequence(_TARGET),)], config=config, **schedule)
 
     assert backward.loss == pytest.approx(forward.score)
-    assert captured["input"] == "C" * PUFFIN_PADDING + _TARGET + "A" * PUFFIN_PADDING
+    # Only the target travels as logits; the trimmed contexts go as fixed DNA.
+    assert captured["input"] == _TARGET
+    left, right = ("C", "A") if context is None else (context, context)
+    assert captured["context"] == (left * PUFFIN_PADDING, right * PUFFIN_PADDING)
     assert captured["terms"] == [PuffinSignalTerm(track=name, position_start=3, position_end=6) for name in _TRACKS]
     (gradient,) = backward.gradient
     # Unclamped clipped-linear slope (+-1/threshold) times the mean raw gradient (1 + 3) / 2.
     sign = -1.0 if direction == "maximize" else 1.0
-    positions = PUFFIN_PADDING + np.arange(len(_TARGET))
+    positions = np.arange(len(_TARGET))
     np.testing.assert_allclose(gradient, sign / 4.0 * 2.0 * positions[:, None] * [1, 2, 3, 4])
 
 
-@pytest.mark.parametrize(
-    ("overrides", "kwargs", "match"),
-    [
-        ({"sharpness_weight": 1.0}, {}, "sharpness_weight=0"),
-        ({}, {"soft": 0.5}, "soft=1 or hard=1"),
-        # Default N context: under hard > 0 the relaxation would score it as poly-A, not N.
-        ({"left_context": "N" * PUFFIN_PADDING}, {"hard": 0.5}, "fixed DNA with N"),
-    ],
-)
-def test_backward_rejects_unsupported_settings(
-    overrides: dict[str, float], kwargs: dict[str, float], match: str
-) -> None:
-    with pytest.raises(ValueError, match=match):
+def test_backward_rejects_sharpness() -> None:
+    """TSS sharpness is not differentiable, so gradient mode needs sharpness_weight=0."""
+    with pytest.raises(ValueError, match="sharpness_weight=0"):
         puffin_promoter_activity_gradient_backward(
-            [(_one_hot_sequence(_TARGET),)], config=_config(**overrides), **kwargs
+            [(_one_hot_sequence(_TARGET),)], config=_config(sharpness_weight=1.0)
         )

@@ -3,13 +3,7 @@
 import numpy as np
 import pytest
 
-from proto_language.utils.gradients import (
-    FIXED_BASE_LOGIT,
-    MGDAMerger,
-    align_norms,
-    fixed_dna_logits,
-    normalize_gradient,
-)
+from proto_language.utils.gradients import MGDAMerger, align_norms, normalize_gradient
 
 
 class TestMGDAMerger:
@@ -73,14 +67,3 @@ class TestNormalizeGradient:
         assert np.isclose(np.linalg.norm(unit), 1.0)
         assert np.linalg.norm(sqrtl) > 1.0
         assert not np.allclose(unit, sqrtl)
-
-
-class TestFixedDnaLogits:
-    def test_saturates_bases_and_leaves_n_uniform(self) -> None:
-        logits = fixed_dna_logits("GN", soft=1.0, hard=0.0)
-        np.testing.assert_array_equal(logits, [[0.0, 0.0, FIXED_BASE_LOGIT, 0.0], [0.0] * 4])
-
-    @pytest.mark.parametrize(("sequence", "soft", "hard"), [("ACGT", 0.5, 0.5), ("ACGN", 1.0, 0.5), ("ACGN", 0.5, 1.0)])
-    def test_rejects_relaxations_that_change_fixed_rows(self, sequence: str, soft: float, hard: float) -> None:
-        with pytest.raises(ValueError, match="fixed DNA"):
-            fixed_dna_logits(sequence, soft=soft, hard=hard)
