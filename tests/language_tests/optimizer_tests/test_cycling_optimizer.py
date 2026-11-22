@@ -18,6 +18,7 @@ from proto_language.generator import (
     ProteinMPNNHomooligomerGeneratorConfig,
 )
 from proto_language.optimizer import CyclingOptimizer, CyclingOptimizerConfig
+from proto_language.optimizer.cycling_optimizer import ProteinHunterPipelineConfig
 
 # =============================================================================
 # Helpers
@@ -125,8 +126,6 @@ class TestCyclingOptimizerConfig:
 
     def test_protein_hunter_rejects_alphafold2(self):
         """AF2 is deterministic in our codepath; keep it out of cycling pipelines."""
-        from proto_language.optimizer.cycling_optimizer import ProteinHunterPipelineConfig
-
         with pytest.raises(ValidationError):
             ProteinHunterPipelineConfig(structure_tool="alphafold2")
 
@@ -1182,7 +1181,7 @@ class TestCyclingOptimizerPipelineResolution:
 class TestCyclingFoldConstruct:
     """Tests for fold_construct multi-chain folding."""
 
-    def _run(self, monkeypatch, segments, tied, generator=None):
+    def _run(self, monkeypatch, segments, tied, generator=None, fold_construct=True):
         import proto_tools
 
         complexes: list[Any] = []
@@ -1215,7 +1214,12 @@ class TestCyclingFoldConstruct:
             constructs=[Construct(segments)],
             generators=[generator],
             constraints=[],
-            config=CyclingOptimizerConfig(num_steps=1, num_results=2, pipeline="protein-hunter", fold_construct=True),
+            config=CyclingOptimizerConfig(
+                num_steps=1,
+                num_results=2,
+                pipeline="protein-hunter",
+                protein_hunter=ProteinHunterPipelineConfig(fold_construct=fold_construct),
+            ),
         )
         optimizer.run()
         return complexes, structure_inputs
@@ -1237,6 +1241,15 @@ class TestCyclingFoldConstruct:
 
         assert [c.sequence for c in complexes[0].chains] == ["ACDEF", "ACDEF"]
         assert structure_inputs[0].chain_ids_to_redesign == ["A"]
+        assert [s.sequence for s in copy_b.result_sequences] == ["WWWWW"] * 2
+
+    def test_tied_copies_share_results_without_fold_construct(self, monkeypatch):
+        """Every tied segment's results follow the proposals, not only the target's."""
+        copy_a = Segment(sequence="ACDEF", sequence_type="protein", label="a")
+        copy_b = Segment(length=5, sequence_type="protein", label="b")
+        complexes, _ = self._run(monkeypatch, [copy_a, copy_b], (copy_a, copy_b), fold_construct=False)
+
+        assert [len(cx.chains) for cx in complexes] == [1, 1]
         assert [s.sequence for s in copy_b.result_sequences] == ["WWWWW"] * 2
 
     def test_homooligomer_generator_redesigns_every_tied_chain(self, monkeypatch):

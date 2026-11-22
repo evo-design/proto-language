@@ -6,7 +6,7 @@ into the generator's ``sample()``, then either keeps every proposal (no constrai
 proposals passing the filter constraints. Repeating drives feedback loops such as Protein Hunter
 (structure prediction -> inverse folding hallucination), reachable in JSON via the registered
 ``protein-hunter`` pipeline or programmatically via a Python ``conditioning_fn``. Targets a single
-segment; with ``fold_construct`` the pipeline folds the target's whole construct as one complex.
+segment; with ``protein_hunter.fold_construct`` the pipeline folds the target's whole construct as one complex.
 
 Examples:
     >>> from proto_tools import Chain, Complex, predict_structures
@@ -73,12 +73,24 @@ class ProteinHunterPipelineConfig(BaseConfig):
 
     Attributes:
         structure_tool (CyclingStructureTool): Structure prediction tool to use. One of "boltz2", "chai1", "alphafold3".
+        fold_construct (bool): Fold the target's construct as one multi-chain complex and redesign
+            only the target chain (every tied chain with ``proteinmpnn-homooligomer``). Every
+            construct segment becomes its own chain, so a construct meant as one chain (e.g. binder
+            + linker + tag) would fold as several; use it for constructs whose segments are separate
+            molecules. A ProteinMPNN ``output_chain_id``, if set, must name the target's chain label
+            (``"A"`` for the first construct segment, ``"B"`` next, ...); ``proteinmpnn-homooligomer``
+            requires it, naming any tied chain.
     """
 
     structure_tool: CyclingStructureTool = ConfigField(
         default="boltz2",
         title="Structure Tool",
         description="Structure prediction tool: 'boltz2', 'chai1', or 'alphafold3'.",
+    )
+    fold_construct: bool = ConfigField(
+        default=False,
+        title="Fold Construct",
+        description="Fold the construct as one complex; redesign the target chain (all tied chains for homo-oligomers).",
     )
 
 
@@ -92,24 +104,25 @@ def _create_protein_hunter_conditioning_fn(
 
     The Protein Hunter algorithm predicts 3D structures from current sequences,
     then uses those structures to condition inverse folding for the next iteration.
-    With ``construct`` set, each proposal is folded with every construct segment as one chain
-    (tied segments carry the proposal, others their result sequence) and only the target chain
-    is redesigned; a ``proteinmpnn-homooligomer`` generator redesigns every tied chain as one
-    protomer instead.
+    With ``protein_hunter.fold_construct``, each proposal is folded with every segment of
+    ``construct`` as one chain (tied segments carry the proposal, others their result sequence)
+    and only the target chain is redesigned; a ``proteinmpnn-homooligomer`` generator redesigns
+    every tied chain as one protomer instead.
 
     Args:
         config (CyclingOptimizerConfig): Constraint configuration controlling evaluation parameters.
-        target_segment (Segment | None): Segment being optimized; required with ``construct``.
-        generator (Generator | None): Target generator whose segments are tied; required with ``construct``.
-        construct (Construct | None): Construct to fold as a multi-chain complex.
+        target_segment (Segment | None): Segment being optimized; required with ``fold_construct``.
+        generator (Generator | None): Target generator whose segments are tied; required with ``fold_construct``.
+        construct (Construct | None): Construct containing the target; required with ``fold_construct``.
 
     Returns:
         Callable[..., Any]: Conditioning function; it raises ``ValueError`` when called if a
             fixed partner segment of ``construct`` has no sequence.
 
     Raises:
-        ValueError: If a ``proteinmpnn-homooligomer`` generator's ``output_chain_id`` is not one of
-            the tied chains being redesigned.
+        ValueError: If ``fold_construct`` is set without a target, generator and construct, or a
+            ``proteinmpnn-homooligomer`` generator's ``output_chain_id`` is not one of the tied
+            chains being redesigned.
     """
     from proto_tools import Chain, Complex, InverseFoldingStructureInput, predict_structures
     from proto_tools.entities.complex import chain_label
@@ -117,8 +130,9 @@ def _create_protein_hunter_conditioning_fn(
     segments: tuple[Segment, ...] = ()
     tied: tuple[Segment, ...] = ()
     redesign: list[str] = []
-    if construct is not None:
-        assert target_segment is not None and generator is not None  # noqa: S101 -- caller passes all three
+    if config.protein_hunter is not None and config.protein_hunter.fold_construct:
+        if target_segment is None or generator is None or construct is None:
+            raise ValueError("fold_construct needs the target segment, its generator and the construct holding it.")
         segments = construct.segments
         tied = generator.segments
         if isinstance(generator, ProteinMPNNHomooligomerGenerator):
@@ -184,7 +198,8 @@ def _create_protein_hunter_conditioning_fn(
     return conditioning_fn
 
 
-# Pipeline registry: factory + required generator input_type.
+# Pipeline registry: factory + required generator input_type. Each factory is called as
+# ``factory(config, target_segment, generator, construct)``.
 CYCLING_PIPELINES: dict[str, dict[str, Any]] = {
     "protein-hunter": {
         "factory": _create_protein_hunter_conditioning_fn,
@@ -210,8 +225,6 @@ def _build_pipeline_conditioning_fn(
             f"Pipeline '{config.pipeline}' requires a generator with input_type={required_input_type!r}, "
             f"got {generator.input_type!r}."
         )
-    if not config.fold_construct:
-        return spec["factory"](config)  # type: ignore[no-any-return]
     construct = next((c for c in constructs if target_segment in c.segments), None)
     return spec["factory"](config, target_segment, generator, construct)  # type: ignore[no-any-return]
 
@@ -248,14 +261,6 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
 
         protein_hunter (ProteinHunterPipelineConfig | None): Configuration for protein-hunter pipeline.
             Only used when ``pipeline="protein-hunter"``.
-
-        fold_construct (bool): Fold the target's construct as one multi-chain complex and redesign
-            only the target chain (every tied chain with ``proteinmpnn-homooligomer``). Requires
-            ``pipeline``. Every construct segment becomes its own chain, so a construct meant as
-            one chain (e.g. binder + linker + tag) would fold as several; use it for constructs
-            whose segments are separate molecules. A ProteinMPNN ``output_chain_id``, if set, must
-            name the target's chain label (``"A"`` for the first construct segment, ``"B"`` next,
-            ...); ``proteinmpnn-homooligomer`` requires it, naming any tied chain.
 
         verbose (bool): Whether to print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
@@ -302,17 +307,10 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
         title="Protein Hunter Config",
         description="Configuration for protein-hunter pipeline. Only used when pipeline='protein-hunter'.",
     )
-    fold_construct: bool = ConfigField(
-        default=False,
-        title="Fold Construct",
-        description="Fold the construct as one complex; redesign the target chain (all tied chains for homo-oligomers).",
-    )
 
     @model_validator(mode="after")
     def validate_pipeline_config(self) -> "CyclingOptimizerConfig":
-        """Auto-create pipeline-specific sub-config when omitted; require a pipeline for fold_construct."""
-        if self.fold_construct and self.pipeline is None:
-            raise ValueError("fold_construct requires a pipeline.")
+        """Auto-create pipeline-specific sub-config when omitted."""
         if self.pipeline == "protein-hunter" and self.protein_hunter is None:
             self.protein_hunter = ProteinHunterPipelineConfig()
         return self
