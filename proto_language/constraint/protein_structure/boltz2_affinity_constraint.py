@@ -20,11 +20,11 @@ Examples:
 
 from typing import Literal
 
-import numpy as np
 from proto_tools import Boltz2AffinityConfig, Boltz2AffinityInput, Complex, run_boltz2_affinity
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.core import ConstraintOutput, Sequence
+from proto_language.utils import MAX_ENERGY, MIN_ENERGY
 from proto_language.utils.base import BaseConfig, ConfigField
 
 
@@ -92,6 +92,8 @@ def boltz2_affinity_constraint(
             binder). The predicted pose is attached to the first slot. ``metadata`` carries
             ``affinity_pred_value`` (log10 IC50 μM) and ``affinity_probability_binary``.
     """
+    if not input_sequences:
+        return []
     complexes = [
         Complex(chains=[{"sequence": s.sequence, "entity_type": s.sequence_type} for s in seqs])
         for seqs in input_sequences
@@ -108,7 +110,7 @@ def boltz2_affinity_constraint(
             raw = (affinity - config.target_affinity) / config.affinity_tolerance
         results.append(
             ConstraintOutput(
-                score=float(np.clip(raw, 0.0, 1.0)),
+                score=min(MAX_ENERGY, max(MIN_ENERGY, raw)),
                 metadata={"affinity_pred_value": affinity, "affinity_probability_binary": probability},
                 structures=(structure,) + (None,) * (len(seqs) - 1),
             )
