@@ -6,6 +6,7 @@ from proto_language.constraint import (
     AF3OffTargetIPTMSpecificityConfig,
     AlphaFold2BinderStructureConfig,
     AlphaGenomeSpliceJunctionConfig,
+    BlastNoveltyConfig,
     BorzoiChromatinAccessibilityMorseConfig,
     BorzoiTrackActivityConfig,
     BorzoiTrackInterval,
@@ -336,6 +337,7 @@ __all__ = [
     "protein_profile_hmm_constraint",
     # Sequence alignment constraints
     "gap_gini_constraint",
+    "BlastNoveltyConfig",
     "blast_novelty_constraint",
     # Sequence annotation constraints
     "BorzoiChromatinAccessibilityMorseConfig",

@@ -110,7 +110,11 @@ from proto_language.constraint.rna_splicing import (
 )
 
 # Sequence alignment constraints
-from proto_language.constraint.sequence_alignment import blast_novelty_constraint, gap_gini_constraint
+from proto_language.constraint.sequence_alignment import (
+    BlastNoveltyConfig,
+    blast_novelty_constraint,
+    gap_gini_constraint,
+)
 
 # Sequence annotation constraints
 from proto_language.constraint.sequence_annotation import (
@@ -269,6 +273,7 @@ __all__ = [
     "protein_profile_hmm_constraint",
     # Sequence alignment
     "gap_gini_constraint",
+    "BlastNoveltyConfig",
     "blast_novelty_constraint",
     # Sequence annotation
     "BorzoiChromatinAccessibilityMorseConfig",
