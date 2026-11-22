@@ -26,13 +26,13 @@ from typing import Any, final
 
 from proto_language.core import Constraint, Construct, Generator, Optimizer, Sequence
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import ConfigField, PlateauStopConfig
 from proto_language.utils.pareto import metadata_sequence_for_constraint
 
 logger = logging.getLogger(__name__)
 
 
-class MAPElitesOptimizerConfig(BaseOptimizerConfig):
+class MAPElitesOptimizerConfig(PlateauStopConfig):
     """Configuration for the MAP-Elites optimizer.
 
     Attributes:
@@ -44,6 +44,8 @@ class MAPElitesOptimizerConfig(BaseOptimizerConfig):
             overrides program count.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
     """
 
     num_iterations: int = ConfigField(
@@ -95,7 +97,9 @@ class MAPElitesOptimizer(Optimizer):
     Results are ``num_results`` elites spread over the grid by deterministic farthest-point
     sampling on cell coordinates, seeded with the best elite and ordered by energy. If the
     archive has fewer cells, only the distinct elites are returned (with a warning), as
-    rejection sampling does; the next stage cycles them to fill its pool.
+    rejection sampling does; the next stage cycles them to fill its pool. The plateau stop
+    tracks the best elite's fitness, so new cells filled without a better elite do not
+    reset ``plateau_patience``.
 
     Attributes:
         num_steps: Number of iterations.
@@ -110,6 +114,7 @@ class MAPElitesOptimizer(Optimizer):
 
     config_class = MAPElitesOptimizerConfig
     config: MAPElitesOptimizerConfig
+    _supports_early_stop = True
 
     def __init__(
         self,
@@ -175,6 +180,7 @@ class MAPElitesOptimizer(Optimizer):
         # Skip scoring a length-only (empty) starting pool.
         if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
             self._score_and_insert()
+        self._write_results()
         self._save_snapshot(0)
         for step in range(1, self.num_steps + 1):
             if self.archive:
@@ -184,13 +190,17 @@ class MAPElitesOptimizer(Optimizer):
                     segment.proposal_sequences = [copy.deepcopy(seqs[seg_idx]) for seqs, _, _ in parents]
             self._rng.choice(self.generators).sample()
             self._score_and_insert()
-            if step % self.tracking_interval == 0 or step == self.num_steps:
+            self._write_results()
+            stop = step < self.num_steps and self._should_stop()  # The last iteration is a full finish
+            if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_snapshot(step)
                 logger.info(
                     f"Iteration {step}/{self.num_steps}: {len(self.archive)} cells, energy {self._format_energy_summary()}"
                 )
                 if self.custom_logging:
                     self.custom_logging(step, self.segments)
+            if stop:
+                break
 
     def _score_and_insert(self) -> None:
         """Score the proposal pool and place each accepted proposal in its descriptor cell.
@@ -262,27 +272,31 @@ class MAPElitesOptimizer(Optimizer):
                 min_dist[c] = min(min_dist[c], sum((a - b) ** 2 for a, b in zip(c, nxt, strict=True)))
         return sorted(picked, key=lambda c: (self.archive[c][1], c))
 
-    def _save_snapshot(self, step: int) -> None:
-        """Write the selected elites to results and save a snapshot (full archive on the final step)."""
+    def _write_results(self) -> None:
+        """Write the selected elites to results, or ``inf`` energies while the archive is empty."""
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
-        metadata: dict[str, Any] = {
-            "type": "map-elites",
-            "num_iterations": self.num_steps,
-            "num_cells": len(self.archive),
-        }
         if self.archive:
-            if len(self.archive) < self.num_results and step == self.num_steps:
-                logger.warning(
-                    f"MAP-Elites archive has only {len(self.archive)}/{self.num_results} cells; "
-                    "returning the distinct elites only."
-                )
             cells = self._select_cells(min(self.num_results, len(self.archive)))
             for seg_idx, segment in enumerate(self.segments):
                 segment.result_sequences = [copy.deepcopy(self.archive[c][0][seg_idx]) for c in cells]
             self.energy_scores = [self.archive[c][1] for c in cells]
         else:
             self.energy_scores = [float("inf")] * self.num_results
-        if step == self.num_steps:
+
+    def _save_snapshot(self, step: int) -> None:
+        """Save a snapshot of the written results, with the full archive on the final step or an early stop."""
+        assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
+        metadata: dict[str, Any] = {
+            "type": "map-elites",
+            "num_iterations": self.num_steps,
+            "num_cells": len(self.archive),
+        }
+        if step == self.num_steps or self._stop_reason is not None:
+            if self.archive and len(self.archive) < self.num_results:
+                logger.warning(
+                    f"MAP-Elites archive has only {len(self.archive)}/{self.num_results} cells; "
+                    "returning the distinct elites only."
+                )
             labels = [d.label for d in self._descriptors]
             metadata["archive"] = [
                 {

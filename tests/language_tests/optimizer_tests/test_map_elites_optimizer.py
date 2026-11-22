@@ -1,11 +1,13 @@
 """Tests for the MAP-Elites optimizer."""
 
 import importlib
+import time
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
-from proto_language.core import Constraint, ConstraintOutput, Construct, Segment, Sequence
+from proto_language.core import Constraint, ConstraintOutput, Construct, Program, Segment, Sequence
 from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
 from proto_language.optimizer import MAPElitesOptimizer, MAPElitesOptimizerConfig
 
@@ -35,7 +37,9 @@ def raw_score(input_sequences: list[tuple[Sequence, ...]], config: EmptyConfig) 
 raw_score._constraint_allow_raw_scores = True  # type: ignore[attr-defined]
 
 
-def _build(descriptors: list[str], num_iterations: int = 20, gc_weight: float = 1.0) -> MAPElitesOptimizer:
+def _build(
+    descriptors: list[str], num_iterations: int = 20, gc_weight: float = 1.0, **config: Any
+) -> MAPElitesOptimizer:
     segment = Segment(sequence="ACGTACGTACGT", sequence_type="dna", label="dna")
     generator = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig())
     generator.assign(segment)
@@ -43,16 +47,17 @@ def _build(descriptors: list[str], num_iterations: int = 20, gc_weight: float = 
         Constraint(inputs=[segment], function=gc_fraction, function_config=EmptyConfig(), label="gc", weight=gc_weight),
         Constraint(inputs=[segment], function=a_fraction, function_config=EmptyConfig(), label="a"),
     ]
-    config = MAPElitesOptimizerConfig(
+    optimizer_config = MAPElitesOptimizerConfig(
         num_iterations=num_iterations,
         descriptor_constraints=descriptors,
         bins_per_descriptor=4,
         offspring_per_iteration=8,
         num_results=3,
         seed=0,
+        **config,
     )
     return MAPElitesOptimizer(
-        constructs=[Construct([segment])], generators=[generator], constraints=constraints, config=config
+        constructs=[Construct([segment])], generators=[generator], constraints=constraints, config=optimizer_config
     )
 
 
@@ -105,6 +110,7 @@ def test_small_archive_returns_distinct_elites(caplog: pytest.LogCaptureFixture)
     opt._prepare_run()
     opt._insert((0,), [Sequence("AAAA", sequence_type="dna")], 0.1, [0.0])
     opt._insert((2,), [Sequence("GGAA", sequence_type="dna")], 0.2, [0.5])
+    opt._write_results()
     opt._save_snapshot(opt.num_steps)
     assert [s.sequence for s in opt.segments[0].result_sequences] == ["AAAA", "GGAA"]
     assert opt.energy_scores == [0.1, 0.2]
@@ -167,3 +173,22 @@ def test_fitness_sums_non_descriptor_scores_exactly() -> None:
     opt._score_and_insert()
     # (1/12 + 2/12) - 1/12 != 2/12 in floats, so energy minus descriptor terms would miss this.
     assert opt.archive[(0,)][1] == 2 / 12
+
+
+@pytest.mark.parametrize(
+    ("config", "deadline", "reason", "last_step"),
+    [({}, -1.0, "deadline", 1), ({"plateau_patience": 1, "plateau_min_delta": 1.0}, None, "plateau", 2)],
+)
+def test_stops_early(config: dict[str, Any], deadline: float | None, reason: str, last_step: int) -> None:
+    """A passed deadline stops after the first iteration; no improvement above min_delta stops once patience runs out."""
+    opt = _build(["gc"], num_iterations=10, **config)
+    program = Program(optimizers=[opt], num_results=3, seed=0)
+    if deadline is None:
+        program.run()
+    else:
+        with pytest.raises(TimeoutError):
+            program.run(deadline=time.time() + deadline)
+
+    last = opt.history[-1]
+    assert (last["time_step"], last["optimizer"]["stop_reason"]) == (last_step, reason)
+    assert len(last["optimizer"]["archive"]) == len(opt.archive)
