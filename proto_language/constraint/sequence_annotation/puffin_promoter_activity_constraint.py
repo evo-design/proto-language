@@ -28,17 +28,17 @@ from proto_language.core import ConstraintOutput, GradientConstraintOutput, Sequ
 from proto_language.core.sequence import DNA_NUCLEOTIDES
 from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import BaseConfig, ConfigField
-
-# Logit given to fixed context bases so they stay one-hot under the optimizer's softmax.
-_CONTEXT_LOGIT = 1.0e4
+from proto_language.utils.gradients import fixed_dna_logits
 
 
 class PuffinPromoterActivityConfig(BaseConfig):
     """Configuration for Puffin promoter activity scoring.
 
     Attributes:
-        left_context (str): Upstream DNA padding supplied to Puffin.
-        right_context (str): Downstream DNA padding supplied to Puffin.
+        left_context (str): Upstream DNA padding supplied to Puffin (default all ``N``). In
+            gradient mode ``N`` context only matches the forward under ``soft=1, hard=0`` (the
+            ``GradientOptimizer`` default); supply A/C/G/T context for schedules with ``hard > 0``.
+        right_context (str): Downstream DNA padding supplied to Puffin; same ``N`` caveat.
         track_names (list[str]): Puffin output channels to score.
         score_interval (tuple[int, int] | None): Target-relative interval to score.
         direction (Literal['maximize', 'minimize']): Whether high or low signal is preferred.
@@ -162,15 +162,6 @@ def _validate_score_interval(config: PuffinPromoterActivityConfig, length: int, 
     return start, end
 
 
-def _context_logits(context: str) -> np.ndarray:
-    """Encode fixed context as near-one-hot logits; ``N`` becomes a uniform (zero) row."""
-    rows = np.zeros((len(context), 4), dtype=np.float64)
-    for row, base in enumerate(context):
-        if base != "N":
-            rows[row, DNA_NUCLEOTIDES.index(base)] = _CONTEXT_LOGIT
-    return rows
-
-
 def puffin_promoter_activity_gradient_backward(
     input_sequences: list[tuple[Sequence, ...]],
     *,
@@ -184,7 +175,8 @@ def puffin_promoter_activity_gradient_backward(
 
     The per-track mean signals from ``puffin-gradient`` are averaged with ``compose_terms`` and
     the result is passed through the same clipped-linear goal as the forward activity score.
-    Fixed contexts are encoded as near-one-hot logits; ``N`` context bases relax to uniform.
+    Fixed contexts are encoded by :func:`fixed_dna_logits`: A/C/G/T as saturated one-hot logits
+    and ``N`` as a uniform row, matching Puffin's forward encoding of ``N`` (0.25 per base).
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One single-segment tuple per proposal;
@@ -203,20 +195,18 @@ def puffin_promoter_activity_gradient_backward(
 
     Raises:
         ValueError: If ``sharpness_weight`` is positive, ``soft`` and ``hard`` are both below 1,
-            logits are malformed, or Puffin returns non-finite values.
+            the contexts contain ``N`` (the default) and ``soft < 1`` or ``hard > 0``, logits
+            are malformed, or Puffin returns non-finite values.
     """
     if not input_sequences:
         return []
     if config.sharpness_weight > 0.0:
         raise ValueError("Puffin TSS sharpness is not differentiable; set sharpness_weight=0 for gradient mode.")
 
-    if soft < 1.0 and hard < 1.0:
-        # puffin-gradient relaxes the whole input, so soft < 1 would feed raw context logits to Puffin.
-        raise ValueError(f"Puffin gradient needs soft=1 or hard=1 to keep fixed context one-hot; got {soft=}, {hard=}.")
-
+    # puffin-gradient relaxes its whole input, so the fixed context must survive the relaxation.
     effective_temperature = config.temperature if temperature is None else temperature
-    left = _context_logits(config.left_context[-PUFFIN_PADDING:])
-    right = _context_logits(config.right_context[:PUFFIN_PADDING])
+    left = fixed_dna_logits(config.left_context[-PUFFIN_PADDING:], soft=soft, hard=hard)
+    right = fixed_dna_logits(config.right_context[:PUFFIN_PADDING], soft=soft, hard=hard)
     goal = _component_goal(config.activity_threshold, config.direction)
     n_tracks = len(config.track_names)
 

@@ -188,6 +188,8 @@ c.supports_gradient    # True if backward callable is set
 
 **Standard kwargs forwarded by GradientOptimizer:** `temperature` (softmax temperature), `soft` (soft blending 0-1), `hard` (straight-through estimator blending 0-1). Accept these via `**kwargs` or explicitly in the backward signature.
 
+**Fixed DNA in a relaxed input:** prefer a tool's own fixed-context fields (e.g. `cherimoya-gradient`'s `context_left`/`context_right`). When the tool relaxes its whole input (e.g. `puffin-gradient`), encode fixed context or segments without logits with `proto_language.utils.gradients.fixed_dna_logits(seq, soft=soft, hard=hard)`, which raises for `soft`/`hard` settings that would relax the fixed rows away from their forward encoding.
+
 ### Gradient-Only Constraints
 
 For constraints that only compute gradients (no discrete scoring path). The `@constraint`

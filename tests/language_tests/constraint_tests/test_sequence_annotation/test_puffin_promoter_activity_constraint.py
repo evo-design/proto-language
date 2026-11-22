@@ -43,8 +43,8 @@ def _one_hot_sequence(sequence: str) -> Sequence:
     return seq
 
 
-@pytest.mark.parametrize("direction", ["maximize", "minimize"])
-def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatch, direction: str) -> None:
+@pytest.mark.parametrize(("direction", "hard"), [("maximize", 0.0), ("minimize", 0.0), ("maximize", 1.0)])
+def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatch, direction: str, hard: float) -> None:
     config = _config(direction=direction)
     predictions = np.zeros((len(_TARGET), len(TRACK_NAMES)))
     predictions[:, TRACK_NAMES.index("ENCODE_CAGE+")] = np.arange(len(_TARGET), dtype=float)
@@ -78,7 +78,7 @@ def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setitem(module_globals, "run_puffin_gradient", fake_gradient)
 
     (forward,) = puffin_promoter_activity_constraint([(Sequence(_TARGET, "dna"),)], config)
-    (backward,) = puffin_promoter_activity_gradient_backward([(_one_hot_sequence(_TARGET),)], config=config)
+    (backward,) = puffin_promoter_activity_gradient_backward([(_one_hot_sequence(_TARGET),)], config=config, hard=hard)
 
     assert backward.loss == pytest.approx(forward.score)
     assert captured["input"] == "C" * PUFFIN_PADDING + _TARGET + "A" * PUFFIN_PADDING
@@ -92,7 +92,12 @@ def test_backward_loss_matches_forward_on_one_hot(monkeypatch: pytest.MonkeyPatc
 
 @pytest.mark.parametrize(
     ("overrides", "kwargs", "match"),
-    [({"sharpness_weight": 1.0}, {}, "sharpness_weight=0"), ({}, {"soft": 0.5}, "soft=1 or hard=1")],
+    [
+        ({"sharpness_weight": 1.0}, {}, "sharpness_weight=0"),
+        ({}, {"soft": 0.5}, "soft=1 or hard=1"),
+        # Default N context: under hard > 0 the relaxation would score it as poly-A, not N.
+        ({"left_context": "N" * PUFFIN_PADDING}, {"hard": 0.5}, "fixed DNA with N"),
+    ],
 )
 def test_backward_rejects_unsupported_settings(
     overrides: dict[str, float], kwargs: dict[str, float], match: str
