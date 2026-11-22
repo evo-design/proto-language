@@ -1,6 +1,6 @@
 {
   "name": "esmfold2_binder_design",
-  "description": "Gradient hallucination of a binder against a fixed target with ESMFold2. Every ESMFold2 inversion and distogram term folds with the esmfold2-experimental-fast checkpoint, whose distogram reaches 52 A; the production heads stop at the 22 A interface cutoff. Stage 1 relaxes the binder sequence and descends on the distogram objective (inter_contact 0.5, intra_contact 0.5, globularity 0.2; add epitope 0.5 when target hotspots are known) plus the ESM C pseudo-perplexity at weight 0.15, each gradient normalized before the weighted sum, with the softmax temperature cosine-annealed 1 -> 0.01 and the learning rate (0.1) scaled by it; cysteines are excluded and each trajectory starts from near-uniform logits. Stage 2 refolds every design (3 recycles, 200 sampling steps) and ranks by 0.5 * ESMFold2 iPTM + 0.5 * distogram iPTM proxy. Target: human PD-L1 IgV (4ZQK chain A, residues 18-132); binder: 80 aa.",
+  "description": "Gradient hallucination of a binder against a fixed target with ESMFold2. Every ESMFold2 inversion and distogram term folds with the esmfold2-experimental-fast checkpoint, whose distogram reaches 52 A; the production heads stop at the 22 A interface cutoff. Stage 1 relaxes the binder sequence and descends on the distogram objective (inter_contact 0.5, intra_contact 0.5, globularity 0.2; add epitope 0.5 when target hotspots are known) plus the ESM C pseudo-perplexity at weight 0.15, each gradient normalized before the weighted sum, with the softmax temperature cosine-annealed 1 -> 0.01 and the learning rate (0.1) scaled by it, and ESM C dropout 0.5 in the inversion fold; cysteines are excluded and each trajectory starts from near-uniform logits. Stage 2 refolds every design (3 recycles, 200 sampling steps) and ranks by 0.5 * ESMFold2 iPTM + 0.5 * distogram iPTM proxy. Target: human PD-L1 IgV (4ZQK chain A, residues 18-132); binder: 80 aa.",
   "version": "1.0",
   "seed": 0,
   "num_results": 8,
@@ -56,7 +56,8 @@
               "intra_contact": 0.5,
               "globularity": 0.2
             },
-            "model_checkpoint": "esmfold2-experimental-fast"
+            "model_checkpoint": "esmfold2-experimental-fast",
+            "lm_dropout": 0.5
           }
         },
         {
@@ -90,7 +91,7 @@
           "temperature_start": 1.0,
           "temperature_end": 0.01,
           "softmax_schedule": "cosine",
-          "lr_schedule": "constant",
+          "lr_schedule": "cosine",
           "scale_lr_by_temperature": true,
           "min_lr_scale": 0.0,
           "merger": "weighted_sum",
