@@ -7,7 +7,10 @@ structure-predicting constraint (e.g. ``structure-plddt`` on ``[binder, target]`
 attaches the folded complex to the binder) before this one in the same stage, or run after
 a generator or stage that sets ``Sequence.structure``. Filters run before scorers, so when one
 of these is a filter the structure-predicting constraint must be a filter too (or run in an
-earlier stage). A missing structure raises.
+earlier stage). A missing structure raises, and so does a stale or unrelated one: the input
+sequence must equal one of the structure's chains (a mutated proposal keeps its parent's fold
+until a structure-predicting constraint runs again). That matching chain is also the default
+chain each constraint scores, so the input need not be chain A.
 
 Constraints:
 - dssp-secondary-structure: DSSP helix/sheet/loop percentages of one chain vs. target ranges.
@@ -54,14 +57,27 @@ from proto_language.utils import MAX_ENERGY, MIN_ENERGY, calculate_percentage_ra
 from proto_language.utils.base import BaseConfig, ConfigField
 
 
-def _attached(input_sequences: list[tuple[Sequence, ...]], key: str) -> list[Structure]:
-    """Return each proposal's attached structure, raising if one is missing."""
-    structures = []
+def _attached(input_sequences: list[tuple[Sequence, ...]], key: str) -> list[tuple[Structure, list[str]]]:
+    """Return each proposal's attached structure and the chains whose sequence equals the input.
+
+    Raises:
+        ValueError: If a proposal has no attached structure, or its sequence matches no chain of
+            it (a stale structure from a parent proposal, or an unrelated one).
+    """
+    attached = []
     for (sequence,) in input_sequences:
-        if sequence.structure is None:
+        structure = sequence.structure
+        if structure is None:
             raise ValueError(f"{key} requires the input sequence to carry an attached Structure.")
-        structures.append(sequence.structure)
-    return structures
+        chains = structure.get_chain_sequences()
+        matching = [chain for chain, chain_seq in chains.items() if chain_seq.upper() == sequence.sequence.upper()]
+        if not matching:
+            raise ValueError(
+                f"{key}: the input sequence matches no chain of its attached structure (chains "
+                f"{sorted(chains)}), so the structure is stale or unrelated; refold it first."
+            )
+        attached.append((structure, matching))
+    return attached
 
 
 # ============================================================================
@@ -76,7 +92,8 @@ class DSSPSecondaryStructureConstraintConfig(BaseConfig):
     ``chain`` in the attached structure, on a 0-100 scale.
 
     Attributes:
-        chain (str | None): Chain to analyze in the attached structure; ``None`` uses its first chain.
+        chain (str | None): Chain to analyze in the attached structure; ``None`` uses the chain
+            whose sequence equals the input sequence.
         min_helix_pct (float): Minimum acceptable helix percentage.
         max_helix_pct (float): Maximum acceptable helix percentage.
         min_sheet_pct (float): Minimum acceptable sheet percentage.
@@ -88,7 +105,7 @@ class DSSPSecondaryStructureConstraintConfig(BaseConfig):
     chain: str | None = ConfigField(
         default=None,
         title="Chain",
-        description="Chain to analyze in the attached structure; None uses its first chain.",
+        description="Chain to analyze in the attached structure; None uses the chain matching the input.",
     )
     min_helix_pct: float = ConfigField(default=0.0, ge=0, le=100, title="Min Helix %", description="Min helix %.")
     max_helix_pct: float = ConfigField(default=100.0, ge=0, le=100, title="Max Helix %", description="Max helix %.")
@@ -136,7 +153,7 @@ def dssp_secondary_structure_constraint(
             ``helix_pct`` / ``sheet_pct`` / ``loop_pct`` / ``dssp_chain`` metadata.
 
     Raises:
-        ValueError: If a proposal has no attached structure.
+        ValueError: If a proposal has no attached structure, or a stale or unrelated one.
 
     Examples:
         >>> from proto_language.core import Constraint, Segment
@@ -149,12 +166,11 @@ def dssp_secondary_structure_constraint(
     """
     if not input_sequences:
         return []
-    chain = None if config.chain is None else SingleChainSelection(chain=config.chain)
     output = run_dssp_secondary_structure(
         DSSPSecondaryStructureInput(
             inputs=[
-                DSSPStructureInput(structure=s, chain=chain)
-                for s in _attached(input_sequences, "dssp-secondary-structure")
+                DSSPStructureInput(structure=s, chain=SingleChainSelection(chain=config.chain or matching[0]))
+                for s, matching in _attached(input_sequences, "dssp-secondary-structure")
             ]
         ),
         DSSPSecondaryStructureConfig(),
@@ -183,9 +199,10 @@ class PyRosettaSAPConstraintConfig(BaseConfig):
     """Config for the PyRosetta SAP (aggregation propensity) constraint.
 
     Attributes:
-        chain (str | None): Chain to score in the attached structure; ``None`` uses its first
-            chain. Only that chain is passed to PyRosetta, so a binder cut from a binder-target
-            complex is scored as if isolated: target residues neither count nor bury its surface.
+        chain (str | None): Chain to score in the attached structure; ``None`` uses the chain
+            whose sequence equals the input sequence. Only that chain is passed to PyRosetta, so a
+            binder cut from a binder-target complex is scored as if isolated: target residues
+            neither count nor bury its surface.
         max_sap_score (float): SAP score mapped to the worst score 1.0; the score is
             ``min(1, sap / max_sap_score)``. SAP is size-dependent, so tune per design length.
         pyrosetta_config (PyRosettaSAPConfig): PyRosetta SAP runtime settings.
@@ -194,7 +211,7 @@ class PyRosettaSAPConstraintConfig(BaseConfig):
     chain: str | None = ConfigField(
         default=None,
         title="Chain",
-        description="Chain to score in the attached structure; None uses its first chain.",
+        description="Chain to score in the attached structure; None uses the chain matching the input.",
     )
     max_sap_score: float = ConfigField(
         default=50.0,
@@ -240,7 +257,7 @@ def pyrosetta_sap_constraint(
             ``sap_score`` / ``sap_chain`` metadata.
 
     Raises:
-        ValueError: If a proposal has no attached structure.
+        ValueError: If a proposal has no attached structure, or a stale or unrelated one.
 
     Examples:
         >>> from proto_language.core import Constraint, Segment
@@ -253,8 +270,9 @@ def pyrosetta_sap_constraint(
     """
     if not input_sequences:
         return []
-    structures = _attached(input_sequences, "pyrosetta-sap")
-    chains = [config.chain or s.get_chain_ids()[0] for s in structures]
+    attached = _attached(input_sequences, "pyrosetta-sap")
+    structures = [s for s, _ in attached]
+    chains = [config.chain or matching[0] for _, matching in attached]
     output = run_pyrosetta_sap(
         PyRosettaSAPInput(
             inputs=[ScoringStructureInput(structure=s.select_chain(c)) for s, c in zip(structures, chains, strict=True)]
@@ -278,8 +296,8 @@ class PDockQ2ConstraintConfig(BaseConfig):
     """Config for the pDockQ2 interface-quality constraint.
 
     Attributes:
-        binder_chain (str | None): Binder chain in the attached complex; ``None`` uses its first
-            chain not listed in ``target_chains``.
+        binder_chain (str | None): Binder chain in the attached complex; ``None`` uses the chain
+            whose sequence equals the input sequence (the first such chain not in ``target_chains``).
         target_chains (list[str] | None): Target chains; ``None`` uses every chain except the binder.
         distance_cutoff (float): CA-CA distance cutoff (Å) for interface contacts.
     """
@@ -287,7 +305,7 @@ class PDockQ2ConstraintConfig(BaseConfig):
     binder_chain: str | None = ConfigField(
         default=None,
         title="Binder Chain",
-        description="Binder chain in the attached complex; None uses its first non-target chain.",
+        description="Binder chain in the attached complex; None uses the chain matching the input.",
     )
     target_chains: list[str] | None = ConfigField(
         default=None,
@@ -345,8 +363,8 @@ def pdockq2_constraint(
             / ``binder_chain`` / ``target_chains`` metadata.
 
     Raises:
-        ValueError: If a proposal has no attached structure, fewer than two chains, no
-            chain left for the binder, or no PAE matrix.
+        ValueError: If a proposal has no attached structure, a stale or unrelated one, fewer
+            than two chains, no chain left for the binder, or no PAE matrix.
 
     Examples:
         >>> from proto_language.core import Constraint, Segment
@@ -361,14 +379,17 @@ def pdockq2_constraint(
         return []
     pdockq2_config = PDockQ2Config(distance_cutoff=config.distance_cutoff)
     results: list[ConstraintOutput] = []
-    for structure in _attached(input_sequences, "pdockq2"):
+    for structure, matching in _attached(input_sequences, "pdockq2"):
         chain_ids = structure.get_chain_ids()
         if len(chain_ids) < 2:
             raise ValueError("pdockq2 requires an attached complex with at least two chains.")
         listed_targets = config.target_chains or []
-        binder = config.binder_chain or next((c for c in chain_ids if c not in listed_targets), None)
+        binder = config.binder_chain or next((c for c in matching if c not in listed_targets), None)
         if binder is None:
-            raise ValueError(f"pdockq2: target_chains {listed_targets} leave no chain for the binder.")
+            raise ValueError(
+                f"pdockq2: every chain matching the input is in target_chains {listed_targets}, "
+                "leaving no chain for the binder; set binder_chain."
+            )
         targets = config.target_chains or [c for c in chain_ids if c != binder]
         output = run_pdockq2(
             PDockQ2Input(

@@ -20,17 +20,21 @@ from proto_language.utils import MIN_ENERGY
 _MODULE = "proto_language.constraint.protein_structure.structure_developability_constraint"
 
 
+_CHAINS = {"A": "MK", "B": "AY", "C": "GW"}
+_THREE_LETTER = {"M": "MET", "K": "LYS", "A": "ALA", "Y": "TYR", "G": "GLY", "W": "TRP"}
+
+
 def _structure(chain_ids="A"):
-    """Build a CA-only structure (two residues per chain) with pLDDT B-factors and a PAE matrix."""
+    """Build a CA-only structure (chain sequences from ``_CHAINS``) with pLDDT B-factors and a PAE matrix."""
     lines = []
-    for c, chain in enumerate(chain_ids):
-        for r in range(2):
-            atom = 2 * c + r + 1
-            x = 3.8 * atom
+    for chain in chain_ids:
+        for r, aa in enumerate(_CHAINS[chain]):
+            atom = len(lines) + 1
             lines.append(
-                f"ATOM  {atom:5d}  CA  ALA {chain}{r + 1:4d}    {x:8.3f}   0.000   0.000  1.00 90.00           C  "
+                f"ATOM  {atom:5d}  CA  {_THREE_LETTER[aa]} {chain}{r + 1:4d}    {3.8 * atom:8.3f}   0.000   0.000"
+                "  1.00 90.00           C  "
             )
-    n = 2 * len(chain_ids)
+    n = len(lines)
     return Structure(
         structure="\n".join([*lines, "END"]),
         structure_format="pdb",
@@ -39,21 +43,22 @@ def _structure(chain_ids="A"):
     )
 
 
-def _carrier(chain_ids="A"):
-    """A proposal 1-tuple whose sequence carries an attached structure."""
-    return (Sequence("MKTAYIAK", "protein", structure=_structure(chain_ids)),)
+def _carrier(chain_ids="A", sequence="MK"):
+    """A proposal 1-tuple whose sequence carries an attached structure (by default matching chain A)."""
+    return (Sequence(sequence, "protein", structure=_structure(chain_ids)),)
 
 
 def test_dssp_scores_mean_range_deviation():
-    config = DSSPSecondaryStructureConstraintConfig(chain="A", min_helix_pct=60.0, max_loop_pct=40.0)
+    config = DSSPSecondaryStructureConstraintConfig(min_helix_pct=60.0, max_loop_pct=40.0)
     metrics = [
         SimpleNamespace(helix_pct=70.0, sheet_pct=0.0, loop_pct=30.0, chain_id="A"),
         SimpleNamespace(helix_pct=30.0, sheet_pct=0.0, loop_pct=70.0, chain_id="A"),
     ]
     with patch(f"{_MODULE}.run_dssp_secondary_structure", return_value=SimpleNamespace(results=metrics)) as mock:
-        inside, outside = dssp_secondary_structure_constraint([_carrier(), _carrier()], config)
+        inside, outside = dssp_secondary_structure_constraint([_carrier("AB", "AY"), _carrier()], config)
 
-    assert mock.call_args[0][0].inputs[0].chain.chain == "A"
+    # The default chain is the one matching each input, not the structure's first chain.
+    assert [i.chain.chain for i in mock.call_args[0][0].inputs] == ["B", "A"]
     assert inside.score == MIN_ENERGY
     # helix (60-30)/60 = 0.5, loop (70-40)/60 = 0.5 -> mean over 3 terms.
     assert outside.score == pytest.approx(1.0 / 3.0)
@@ -62,13 +67,13 @@ def test_dssp_scores_mean_range_deviation():
         DSSPSecondaryStructureConstraintConfig(min_sheet_pct=50.0, max_sheet_pct=10.0)
 
 
-@pytest.mark.parametrize("chain,scored,sap,expected", [(None, "A", 10.0, 0.25), ("B", "B", 80.0, 1.0)])
+@pytest.mark.parametrize("chain,scored,sap,expected", [(None, "B", 10.0, 0.25), ("A", "A", 80.0, 1.0)])
 def test_sap_scores_one_chain_cut_from_attached_complex(chain, scored, sap, expected):
     config = PyRosettaSAPConstraintConfig(chain=chain, max_sap_score=40.0)
     with patch(
         f"{_MODULE}.run_pyrosetta_sap", return_value=SimpleNamespace(results=[SimpleNamespace(sap_score=sap)])
     ) as mock:
-        [result] = pyrosetta_sap_constraint([_carrier("AB")], config)
+        [result] = pyrosetta_sap_constraint([_carrier("AB", "AY")], config)
 
     # PyRosetta sees only the scored chain, so the partner adds no burial context.
     sap_input = mock.call_args[0][0].inputs[0]
@@ -81,17 +86,16 @@ def test_sap_scores_one_chain_cut_from_attached_complex(chain, scored, sap, expe
 @pytest.mark.parametrize(
     "config,binder,targets",
     [
-        (PDockQ2ConstraintConfig(), "A", ["B", "C"]),
-        (PDockQ2ConstraintConfig(target_chains=["C"]), "A", ["C"]),
-        # The default binder skips listed targets instead of colliding with them.
-        (PDockQ2ConstraintConfig(target_chains=["A"]), "B", ["A"]),
+        (PDockQ2ConstraintConfig(), "B", ["A", "C"]),
+        (PDockQ2ConstraintConfig(target_chains=["C"]), "B", ["C"]),
+        (PDockQ2ConstraintConfig(binder_chain="A"), "A", ["B", "C"]),
     ],
 )
 def test_pdockq2_resolves_binder_and_target_chains(config, binder, targets):
     with patch(
         f"{_MODULE}.run_pdockq2", return_value=SimpleNamespace(metrics=SimpleNamespace(pdockq2=0.7))
     ) as mock_score:
-        [result] = pdockq2_constraint([_carrier("ABC")], config)
+        [result] = pdockq2_constraint([_carrier("ABC", "AY")], config)
 
     pdockq2_input = mock_score.call_args[0][0]
     assert pdockq2_input.binder_chain.chain == binder
@@ -105,7 +109,7 @@ def test_pdockq2_resolves_binder_and_target_chains(config, binder, targets):
     "chain_ids,config,match",
     [
         ("A", PDockQ2ConstraintConfig(), "at least two"),
-        ("AB", PDockQ2ConstraintConfig(target_chains=["A", "B"]), "no chain for the binder"),
+        ("AB", PDockQ2ConstraintConfig(target_chains=["A"]), "no chain for the binder"),
     ],
 )
 def test_pdockq2_rejects_complex_without_binder_and_target(chain_ids, config, match):
@@ -121,6 +125,9 @@ def test_pdockq2_rejects_complex_without_binder_and_target(chain_ids, config, ma
         (pdockq2_constraint, PDockQ2ConstraintConfig()),
     ],
 )
-def test_missing_structure_raises(function, config):
+def test_missing_or_stale_structure_raises(function, config):
     with pytest.raises(ValueError, match="attached Structure"):
-        function([(Sequence("MKTAYIAK", "protein"),)], config)
+        function([(Sequence("MK", "protein"),)], config)
+    # A mutated proposal still carrying its parent's fold matches no chain.
+    with pytest.raises(ValueError, match="stale or unrelated"):
+        function([_carrier("AB", "MW")], config)
