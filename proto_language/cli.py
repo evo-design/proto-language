@@ -272,14 +272,6 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def _positive_int(value: str) -> int:
-    """Argparse type for an integer of at least 1."""
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError(f"must be >= 1, got {number}")
-    return number
-
-
 def _cmd_search(args: argparse.Namespace) -> int:
     """``proto-language search <query> [--kind K] [--limit N]``."""
     hits = search_specs(args.query, kind=args.kind_filter, limit=args.limit)
@@ -550,7 +542,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search = sub.add_parser("search", help="Find components by keyword across all registries, best match first.")
     p_search.add_argument("query", help='Natural-language query, e.g. "keep gc content in range".')
     p_search.add_argument("--kind", dest="kind_filter", choices=["constraint", "generator", "optimizer"])
-    p_search.add_argument("--limit", type=_positive_int, default=10, help="Maximum results (default: 10).")
+    p_search.add_argument("--limit", type=int, default=10, help="Maximum results (default: 10).")
     p_search.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
     p_search.set_defaults(func=_cmd_search)
 

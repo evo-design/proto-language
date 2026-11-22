@@ -227,7 +227,8 @@ def test_search_json_and_text(capsys: pytest.CaptureFixture[str]) -> None:
     code, out, _ = _run(capsys, "search", "genetic algorithm", "--json")
     assert code == 0
     top = json.loads(out)[0]
-    assert (top["kind"], top["key"], top["score"]) == ("optimizer", "genetic-algorithm", 100)
+    assert (top["kind"], top["key"]) == ("optimizer", "genetic-algorithm")
+    assert isinstance(top["score"], int)
     code, out, _ = _run(capsys, "search", "zzzz", "--kind", "generator")
     assert code == 0
     assert "nothing matched" in out

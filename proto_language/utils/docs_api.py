@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import inspect
 import logging
-import re
 from typing import Any, Literal
 
+from proto_tools.mcp.tools import search_score, search_terms
 from pydantic import BaseModel, Field
 from pydantic.fields import FieldInfo
 
@@ -432,15 +432,16 @@ def search_specs(
         list[tuple[int, ComponentKind, BaseSpec]]: ``(score out of 100, kind, spec)`` triples with a
             nonzero score.
 
+    Raises:
+        ValueError: If ``limit`` is below 1.
+
     Examples:
         >>> search_specs("gc content", kind="constraint")[0][2].key  # 'gc-content'
     """
-    # proto-tools has no public scorer yet; these private helpers keep both CLIs ranking alike.
-    from proto_tools.mcp.tools import _STOPWORDS, _SYNONYMS, _stem, _tokens, _tool_score
-
-    terms = [_stem(t) for t in re.split(r"[^a-z0-9]+", query.lower()) if t not in _STOPWORDS and len(t) > 1]
-    forms = [{t, _stem(_SYNONYMS.get(t, t))} for t in terms]
-    if not forms:
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
+    terms = search_terms(query)
+    if not terms:
         return []
     kinds: list[ComponentKind] = [kind] if kind else ["constraint", "generator", "optimizer"]
     scored: list[tuple[int, ComponentKind, BaseSpec]] = []
@@ -448,7 +449,7 @@ def search_specs(
         for spec in list_specs(k):
             summary = " ".join([spec.label, spec.description, *(getattr(spec, "tools_called", None) or [])])
             category = str(getattr(spec, "category", "") or "")
-            score = _tool_score(forms, _tokens(spec.key), _tokens(category), _tokens(summary))
+            score = search_score(terms, spec.key, category, summary)
             if score:
                 scored.append((score, k, spec))
     scored.sort(key=lambda hit: (-hit[0], hit[2].key))
