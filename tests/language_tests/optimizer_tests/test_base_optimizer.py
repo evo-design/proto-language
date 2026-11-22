@@ -594,7 +594,7 @@ class TestScoreDistinctProposals:
         [(None, ["A", "C"]), (2, ["A", "C", "A"])],
     )
     def test_scores_each_distinct_proposal_once_per_group(self, group_size, scored_pool):
-        """Duplicates within a group are scored once and share the result; the full pool is restored."""
+        """Duplicates within a group are scored once and share the result and metadata; the pool is restored."""
         construct, generator, constraint, segment = _setup_optimizer_components(num_proposals=4)
         constraint.weight = 1.0
         constraint.threshold = None
@@ -603,11 +603,15 @@ class TestScoreDistinctProposals:
         def _evaluate(*_args, **_kwargs):
             pool = [seq.sequence for seq in segment.proposal_sequences]
             seen.append(pool)
+            for seq in segment.proposal_sequences:
+                seq._constraints_metadata["c"] = {"scored": seq.sequence}
             return [float(ord(base)) for base in pool]
 
         constraint.evaluate.side_effect = _evaluate
         optimizer = ConcreteOptimizer([construct], [generator], [constraint], num_proposals=4, num_results=4)
         pool = [Sequence("A"), Sequence("A"), Sequence("C"), Sequence("A")]
+        for seq in pool:
+            seq._constraints_metadata["c"] = {"scored": "stale"}
         segment.proposal_sequences = pool
 
         optimizer._score_distinct_proposals(group_size=group_size)
@@ -617,6 +621,8 @@ class TestScoreDistinctProposals:
         assert optimizer.energy_scores == [65.0, 65.0, 67.0, 65.0]
         assert optimizer._proposal_energy_scores == optimizer.energy_scores
         assert optimizer._proposal_outcomes == ["accepted"] * 4
+        assert [seq._constraints_metadata["c"]["scored"] for seq in pool] == ["A", "A", "C", "A"]
+        assert pool[1]._constraints_metadata is not pool[0]._constraints_metadata
 
 
 class TestFilterConstraints:

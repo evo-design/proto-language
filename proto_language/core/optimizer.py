@@ -379,7 +379,9 @@ class Optimizer(ABC):
         and duplicates are only shared within a group; ``None`` treats the whole pool as
         one group. ``score_energy`` runs on the distinct proposals only, the full pool is
         restored afterwards, and ``energy_scores``, ``_proposal_energy_scores`` and
-        ``_proposal_outcomes`` are expanded back to the full pool's order.
+        ``_proposal_outcomes`` are expanded back to the full pool's order. Each duplicate also
+        receives a copy of its representative's constraint metadata and its structure; it keeps
+        its own logits, which may differ from the representative's (e.g. CMA-ES samples).
 
         Args:
             group_size (int | None): Size of the consecutive groups within which duplicates
@@ -406,6 +408,12 @@ class Optimizer(ABC):
             for segment, pool in zip(self.segments, pools, strict=True):
                 segment.proposal_sequences = pool
         idx = [first[key] for key in keys]
+        for pool in pools:
+            for i, j in enumerate(idx):
+                representative = pool[unique[j]]
+                if pool[i] is not representative:
+                    pool[i]._constraints_metadata = copy.deepcopy(representative._constraints_metadata)
+                    pool[i].structure = representative.structure
         self.energy_scores = [self.energy_scores[j] for j in idx]
         self._proposal_energy_scores = list(self.energy_scores)
         self._proposal_outcomes = [self._proposal_outcomes[j] for j in idx]
