@@ -124,7 +124,7 @@ Useful public helpers:
 
 A fresh run (`resume=False`) treats `checkpoint_dir` as its own: it deletes every `stage_<n>.json` already there, logging a warning that names them, so a later resume cannot pick up another run's stages. Use a new directory per run to keep old checkpoints.
 
-`run(deadline=...)` takes an absolute `time.time()` deadline. Optimizers that opt in via `_supports_early_stop = True` (MCMC, genetic algorithm, cycling, gradient, rejection sampling) stop mid-stage; others (e.g. beam search, whose partial beams are shorter than the target) only stop between stages. The deadline is deliberately wall-clock, unlike proto-tools' monotonic in-process timeouts, so it survives checkpoint/resume and supports "stop at 5pm" semantics.
+A stage cut short by `run(deadline=...)` is checkpointed as complete; see `notes/error-handling.md` (Time Limits).
 
 ## Persistent Storage
 

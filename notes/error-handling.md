@@ -54,7 +54,14 @@ Config construction errors raise.
 
 ## Time Limits
 
-`Program.run(deadline=...)` is cooperative. An optimizer that sets `_supports_early_stop` stops after its current iteration and records `stop_reason`; that truncated stage still counts as complete and is checkpointed. If the deadline has passed with stages left, `run()` raises `TimeoutError` after writing the last checkpoint, so `run(resume=True)` continues from there.
+`Program.run(deadline=...)` takes an absolute `time.time()` deadline for the whole run. It is wall-clock on purpose, unlike proto-tools' monotonic in-process timeouts, so the same value survives checkpoint/resume and can mean "stop at 5pm". The stop is cooperative, never an interrupt:
+
+- Optimizers with `_supports_early_stop = True` (MCMC, genetic algorithm, cycling, gradient, rejection sampling) call `_should_stop()` after each completed iteration (one proposal batch for rejection sampling); once the deadline has passed they save a final snapshot and return. Others, such as beam search (whose partial beams are shorter than the target), are not armed and only stop between stages.
+- The stopped optimizer records `stop_reason: "deadline"` in its last history entry's `optimizer` metadata, and `Program` logs a warning that the stage's results are partial.
+- A stage the deadline cuts short counts as complete: its partial pool is handed on and checkpointed, and `run(resume=True)` neither reruns nor finishes it. Resume reproduces an uninterrupted run only if no checkpointed stage was cut short.
+- If the deadline has passed and stages remain, `run()` raises `TimeoutError` after writing the checkpoint, so `run(checkpoint_dir=..., resume=True)` continues with the next stage. A deadline that cuts the last stage short raises nothing; the warning and `stop_reason` are the only signals.
+
+`plateau_patience` / `plateau_min_delta` (`PlateauStopConfig`, on MCMC, genetic algorithm, gradient, and rejection-sampling configs) use the same hook and are off by default. The first iteration sets the stage's best energy; the stage stops once `plateau_patience` further iterations in a row fail to lower it by more than `plateau_min_delta`, and records `stop_reason: "plateau"`. That is a normal completion, logged at INFO.
 
 ## Programming Invariants
 

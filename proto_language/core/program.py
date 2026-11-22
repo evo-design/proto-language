@@ -580,9 +580,8 @@ class Program:
 
         Checkpoints are stage-boundary only: an interrupted stage reruns from its start
         on resume, which is deterministic because per-stage seeds derive from the
-        program seed. Optimizers stop early (after a completed iteration) when the
-        deadline passes and record ``stop_reason`` in the last history
-        entry's ``optimizer`` metadata; the truncated stage still counts as complete.
+        program seed. ``notes/error-handling.md`` (Time Limits) describes how the
+        deadline stops optimizers and how a stage it cuts short is resumed.
 
         Args:
             device (Literal["modal"] | None): Route GPU tool calls to Modal. Missing
@@ -594,8 +593,7 @@ class Program:
             resume (bool): Continue after the last checkpointed stage in
                 ``checkpoint_dir`` (starts fresh if none exists).
             deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
-                for the whole run. Optimizers that cannot stop early (beam search) honor
-                it only between stages.
+                for the whole run, checked cooperatively. None runs every stage to the end.
 
         Raises:
             ValueError: If ``resume`` is set without ``checkpoint_dir``, or the checkpoint's
