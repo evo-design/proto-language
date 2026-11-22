@@ -123,7 +123,9 @@ from proto_language.constraint.rna_splicing import (
     alphagenome_splice_site_usage,
     splice_site_constraint,
     splice_transformer_intron_boundary,
+    splice_transformer_intron_boundary_gradient_backward,
     splice_transformer_specificity,
+    splice_transformer_specificity_gradient_backward,
 )
 
 # Sequence alignment constraints
@@ -403,7 +405,9 @@ __all__ = [
     "SpliceSiteConfig",
     "splice_site_constraint",
     "splice_transformer_intron_boundary",
+    "splice_transformer_intron_boundary_gradient_backward",
     "splice_transformer_specificity",
+    "splice_transformer_specificity_gradient_backward",
     "CodonFMPerplexityConfig",
     "codonfm_perplexity_constraint",
     "codonfm_perplexity_gradient_backward",

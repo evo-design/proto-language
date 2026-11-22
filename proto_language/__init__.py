@@ -159,7 +159,9 @@ from proto_language.constraint import (
     specific_kmer_constraint,
     splice_site_constraint,
     splice_transformer_intron_boundary,
+    splice_transformer_intron_boundary_gradient_backward,
     splice_transformer_specificity,
+    splice_transformer_specificity_gradient_backward,
     structure_beta_strand_constraint,
     structure_composite_constraint,
     structure_contact_constraint,
@@ -464,7 +466,9 @@ __all__ = [
     "SpliceSiteConfig",
     "splice_site_constraint",
     "splice_transformer_intron_boundary",
+    "splice_transformer_intron_boundary_gradient_backward",
     "splice_transformer_specificity",
+    "splice_transformer_specificity_gradient_backward",
     # Masking strategies
     "MaskingStrategy",
     # Generator registry
