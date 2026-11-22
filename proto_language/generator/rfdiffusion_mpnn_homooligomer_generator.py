@@ -29,7 +29,7 @@ from proto_tools import (
     run_proteinmpnn_sample_homooligomer,
     run_rfdiffusion3,
 )
-from pydantic import field_validator, model_validator
+from pydantic import field_validator
 
 from proto_language.core import Generator, GeneratorInputType, Segment
 from proto_language.generator.generator_registry import generator
@@ -41,12 +41,13 @@ _SYMMETRY_PATTERN = re.compile(r"^([CD])(\d+)$")
 class RFdiffusionMPNNHomooligomerGeneratorConfig(BaseConfig):
     """Configuration object for RFdiffusionMPNNHomooligomerGenerator.
 
-    The generator sets ``sampler_kind``, ``n_batches`` and ``seed`` on ``rfdiffusion3_config``
-    and ``seed`` on ``proteinmpnn_config``.
+    ``rfdiffusion3_config`` is validated with ``sampler_kind="symmetry"``; the generator sets
+    its ``n_batches`` and ``seed`` and the ``seed`` on ``proteinmpnn_config``.
 
     Attributes:
         symmetry (str): Cyclic or dihedral point group id, e.g. ``"C3"`` or ``"D2"``.
-        rfdiffusion3_config (RFdiffusion3Config): Advanced RFdiffusion3 backbone settings.
+        rfdiffusion3_config (RFdiffusion3Config): Advanced RFdiffusion3 backbone settings, stored
+            with ``sampler_kind="symmetry"``.
         proteinmpnn_config (ProteinMPNNHomooligomerSampleConfig): Advanced ProteinMPNN
             homooligomer settings; ``num_sequences_per_structure`` is the per-backbone count.
     """
@@ -76,18 +77,11 @@ class RFdiffusionMPNNHomooligomerGeneratorConfig(BaseConfig):
             raise ValueError(f"symmetry must be 'Cn' or 'Dn' with n >= 2 (e.g. 'C3'); got {v!r}.")
         return v
 
-    @model_validator(mode="after")
-    def _validate_symmetry_sampler(self) -> "RFdiffusionMPNNHomooligomerGeneratorConfig":
-        """Require ``gamma_0 > 0.5``, which RFdiffusion3's symmetry sampler needs.
-
-        The generator switches ``sampler_kind`` to ``"symmetry"`` with ``model_copy``, which
-        skips the tool config's own validation, so the rule is checked here instead.
-        """
-        if self.rfdiffusion3_config.gamma_0 <= 0.5:
-            raise ValueError(
-                f"rfdiffusion3_config.gamma_0 must be > 0.5 for the symmetry sampler; got {self.rfdiffusion3_config.gamma_0}."
-            )
-        return self
+    @field_validator("rfdiffusion3_config", mode="after")
+    @classmethod
+    def _use_symmetry_sampler(cls, v: RFdiffusion3Config) -> RFdiffusion3Config:
+        """Switch to the symmetry sampler, revalidated so RFdiffusion3Config's own rules apply."""
+        return RFdiffusion3Config.model_validate({**v.model_dump(), "sampler_kind": "symmetry"})
 
 
 @generator(
@@ -182,9 +176,7 @@ class RFdiffusionMPNNHomooligomerGenerator(Generator):
         # One ProteinMPNN run per backbone; n_batches fans out enough backbones within diffusion_batch_size.
         num_backbones = ceil(num_proposals / self.proteinmpnn_config.num_sequences_per_structure)
         n_batches = ceil(num_backbones / self.rfdiffusion3_config.diffusion_batch_size)
-        rfd_config = self.rfdiffusion3_config.model_copy(
-            update={"sampler_kind": "symmetry", "n_batches": n_batches, "seed": self._next_seed()}
-        )
+        rfd_config = self.rfdiffusion3_config.model_copy(update={"n_batches": n_batches, "seed": self._next_seed()})
         rfd_output = run_rfdiffusion3(
             inputs=RFdiffusion3Input(
                 design_specs=[RFdiffusion3DesignSpec(length=str(segment.sequence_length), symmetry=self.symmetry)]
