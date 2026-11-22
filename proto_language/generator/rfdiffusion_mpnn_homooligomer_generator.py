@@ -16,6 +16,7 @@ Examples:
 
 import re
 from collections.abc import Iterable
+from math import ceil
 from typing import final
 
 from proto_tools import (
@@ -28,11 +29,10 @@ from proto_tools import (
     run_proteinmpnn_sample_homooligomer,
     run_rfdiffusion3,
 )
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType, Segment
 from proto_language.generator.generator_registry import generator
-from proto_language.generator.rfdiffusion_mpnn_binder_generator import backbone_counts, seed_length_only_proposals
 from proto_language.utils.base import BaseConfig, ConfigField
 
 _SYMMETRY_PATTERN = re.compile(r"^([CD])(\d+)$")
@@ -75,6 +75,19 @@ class RFdiffusionMPNNHomooligomerGeneratorConfig(BaseConfig):
         if match is None or int(match.group(2)) < 2:
             raise ValueError(f"symmetry must be 'Cn' or 'Dn' with n >= 2 (e.g. 'C3'); got {v!r}.")
         return v
+
+    @model_validator(mode="after")
+    def _validate_symmetry_sampler(self) -> "RFdiffusionMPNNHomooligomerGeneratorConfig":
+        """Require ``gamma_0 > 0.5``, which RFdiffusion3's symmetry sampler needs.
+
+        The generator switches ``sampler_kind`` to ``"symmetry"`` with ``model_copy``, which
+        skips the tool config's own validation, so the rule is checked here instead.
+        """
+        if self.rfdiffusion3_config.gamma_0 <= 0.5:
+            raise ValueError(
+                f"rfdiffusion3_config.gamma_0 must be > 0.5 for the symmetry sampler; got {self.rfdiffusion3_config.gamma_0}."
+            )
+        return self
 
 
 @generator(
@@ -158,10 +171,16 @@ class RFdiffusionMPNNHomooligomerGenerator(Generator):
         """
         segment = self.segment
         num_proposals = segment.num_proposals
-        seed_length_only_proposals(segment)
+        # De novo: protomers may be length-only segments. Seed placeholders so the
+        # STARTING_SEQUENCE validator passes; the real sequence is designed below.
+        if not any(seq.sequence for seq in segment.proposal_sequences):
+            for seq in segment.proposal_sequences:
+                seq.set_placeholder(segment.sequence_length)
         self._validate_generator()
 
-        num_backbones, n_batches = backbone_counts(num_proposals, self.proteinmpnn_config, self.rfdiffusion3_config)
+        # One ProteinMPNN run per backbone; n_batches fans out enough backbones within diffusion_batch_size.
+        num_backbones = ceil(num_proposals / self.proteinmpnn_config.num_sequences_per_structure)
+        n_batches = ceil(num_backbones / self.rfdiffusion3_config.diffusion_batch_size)
         rfd_config = self.rfdiffusion3_config.model_copy(
             update={"sampler_kind": "symmetry", "n_batches": n_batches, "seed": self._next_seed()}
         )
@@ -173,6 +192,7 @@ class RFdiffusionMPNNHomooligomerGenerator(Generator):
         )
         backbones = list(rfd_output.designed_structures[0])[:num_backbones]
 
+        # De novo backbones carry no fixed positions, so every chain is a protomer as-is.
         structure_inputs = [
             ProteinMPNNHomooligomerStructureInput(
                 structure=backbone.structure,

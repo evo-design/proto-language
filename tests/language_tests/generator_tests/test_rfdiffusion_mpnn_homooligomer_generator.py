@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from proto_tools import Structure
+from proto_tools import RFdiffusion3Config, Structure
 
 from proto_language.core import Segment
 from proto_language.generator import (
@@ -70,3 +70,8 @@ def test_assign_rejects_segment_count_mismatch(symmetry: str, n_segments: int) -
     gen = RFdiffusionMPNNHomooligomerGenerator(RFdiffusionMPNNHomooligomerGeneratorConfig(symmetry=symmetry))
     with pytest.raises(ValueError, match="subunits"):
         gen.assign([Segment(length=5, sequence_type="protein") for _ in range(n_segments)])
+
+
+def test_config_rejects_gamma_0_the_symmetry_sampler_cannot_use() -> None:
+    with pytest.raises(ValueError, match="gamma_0"):
+        RFdiffusionMPNNHomooligomerGeneratorConfig(symmetry="C3", rfdiffusion3_config=RFdiffusion3Config(gamma_0=0.5))
