@@ -63,7 +63,10 @@ class CherimoyaActivityConfig(BaseConfig):
         context_left (str): Fixed DNA before the segment.
         context_right (str): Fixed DNA after the segment; contexts plus segment total 2,114 bp.
         direction (Literal['max', 'min']): ``"max"`` rewards high signal, ``"min"`` low signal.
-        sigmoid_center (float): ln(reads + 1) mapped to energy 0.5.
+        sigmoid_center (float): ln(reads + 1) mapped to energy 0.5. The default 4.5 is the median
+            fold-0 ``log_counts`` of the default model (ENCSR000EOT) over hg38 cCREs, i.e. over the
+            full 1,000 bp output window; ``log_target_counts`` over a shorter span holds fewer
+            reads, so lower the centre (e.g. to the starting sequence's value) for that quantity.
         sigmoid_scale (float): Positive width of the sigmoid in ln(reads + 1) units.
         reverse_complement_average (bool): Average forward and reverse-complement predictions.
         temperature (float): Fallback softmax temperature for direct backward calls.
@@ -124,7 +127,7 @@ class CherimoyaActivityConfig(BaseConfig):
         default=4.5,
         allow_inf_nan=False,
         title="Sigmoid Center",
-        description="ln(reads + 1) mapped to energy 0.5; experiment-specific (4.5 suits ENCSR000EOT).",
+        description="ln(reads + 1) at energy 0.5; 4.5 is ENCSR000EOT's 1 kb median, too high for short spans",
     )
     sigmoid_scale: float = ConfigField(
         default=1.0,
@@ -298,7 +301,6 @@ def cherimoya_activity_gradient_backward(
     supported_sequence_types=["dna"],
     input_labels=[InputSlot(label="Sequence", requires_logits=True)],
     backward=cherimoya_activity_gradient_backward,
-    backward_config=CherimoyaActivityConfig,
 )
 def cherimoya_activity_constraint(
     input_sequences: list[tuple[Sequence, ...]],

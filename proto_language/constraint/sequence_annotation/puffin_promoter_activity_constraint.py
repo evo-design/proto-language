@@ -46,8 +46,9 @@ class PuffinPromoterActivityConfig(BaseConfig):
         sharpness_threshold (float): Peak-fraction value treated as saturating success.
         activity_weight (float): Weight for activity loss.
         sharpness_weight (float): Weight for TSS sharpness loss. Sharpness is not
-            differentiable, so gradient mode (``GradientOptimizer``) needs ``sharpness_weight=0``;
-            the backward raises on its first call otherwise.
+            differentiable, so the backward raises when it is positive: with the default (1.0)
+            a ``GradientOptimizer`` run fails at its first step. Set ``sharpness_weight=0`` for
+            gradient mode.
         temperature (float): Fallback softmax temperature for direct backward calls.
         puffin_config (PuffinPredictionConfig): Runtime settings for Puffin.
     """
@@ -254,7 +255,6 @@ def puffin_promoter_activity_gradient_backward(
                 loss=loss,
                 metrics={
                     "puffin_activity": activity,
-                    "puffin_activity_score": loss,
                     "puffin_score": loss,
                     "puffin_direction": config.direction,
                     "puffin_tracks": list(config.track_names),
@@ -276,7 +276,6 @@ def puffin_promoter_activity_gradient_backward(
     supported_sequence_types=["dna"],
     input_labels=[InputSlot(label="Sequence", requires_logits=True)],
     backward=puffin_promoter_activity_gradient_backward,
-    backward_config=PuffinPromoterActivityConfig,
 )
 def puffin_promoter_activity_constraint(
     input_sequences: list[tuple[Sequence, ...]],
