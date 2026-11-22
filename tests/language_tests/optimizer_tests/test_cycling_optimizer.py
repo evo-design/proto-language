@@ -1243,10 +1243,18 @@ class TestCyclingFoldConstruct:
         """The homo-oligomer tool needs all protomer chains, not just the target's."""
         copy_a = Segment(sequence="ACDEF", sequence_type="protein", label="a")
         copy_b = Segment(length=5, sequence_type="protein", label="b")
-        generator = ProteinMPNNHomooligomerGenerator(ProteinMPNNHomooligomerGeneratorConfig())
+        generator = ProteinMPNNHomooligomerGenerator(ProteinMPNNHomooligomerGeneratorConfig(output_chain_id="A"))
         _, structure_inputs = self._run(monkeypatch, [copy_a, copy_b], (copy_a, copy_b), generator)
 
         assert [si.chain_ids_to_redesign for si in structure_inputs] == [["A", "B"]] * 2
+
+    def test_homooligomer_generator_requires_a_tied_output_chain(self, monkeypatch):
+        """Unset, ProteinMPNN would write every protomer joined by "/" as one sequence."""
+        copy_a = Segment(sequence="ACDEF", sequence_type="protein", label="a")
+        copy_b = Segment(length=5, sequence_type="protein", label="b")
+        generator = ProteinMPNNHomooligomerGenerator(ProteinMPNNHomooligomerGeneratorConfig())
+        with pytest.raises(ValueError, match="output_chain_id"):
+            self._run(monkeypatch, [copy_a, copy_b], (copy_a, copy_b), generator)
 
 
 class TestCyclingProposalTracking:

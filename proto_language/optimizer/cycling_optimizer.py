@@ -106,6 +106,10 @@ def _create_protein_hunter_conditioning_fn(
     Returns:
         Callable[..., Any]: Conditioning function; it raises ``ValueError`` when called if a
             fixed partner segment of ``construct`` has no sequence.
+
+    Raises:
+        ValueError: If a ``proteinmpnn-homooligomer`` generator's ``output_chain_id`` is not one of
+            the tied chains being redesigned.
     """
     from proto_tools import Chain, Complex, InverseFoldingStructureInput, predict_structures
     from proto_tools.entities.complex import chain_label
@@ -120,6 +124,12 @@ def _create_protein_hunter_conditioning_fn(
         if isinstance(generator, ProteinMPNNHomooligomerGenerator):
             # Tied protomers are designed jointly; the tool needs every protomer chain.
             redesign = [chain_label(j) for j, seg in enumerate(segments) if seg in tied]
+            if generator.output_chain_id not in redesign:
+                # Unset, ProteinMPNN would join every designed chain with "/" into one sequence.
+                raise ValueError(
+                    f"fold_construct with proteinmpnn-homooligomer redesigns chains {redesign}; set the "
+                    f"generator's output_chain_id to one of them, got {generator.output_chain_id!r}."
+                )
         else:
             redesign = [chain_label(segments.index(target_segment))]
 
@@ -243,8 +253,9 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
             only the target chain (every tied chain with ``proteinmpnn-homooligomer``). Requires
             ``pipeline``. Every construct segment becomes its own chain, so a construct meant as
             one chain (e.g. binder + linker + tag) would fold as several; use it for constructs
-            whose segments are separate molecules. A ProteinMPNN ``output_chain_id`` must name
-            the target's chain label (``"A"`` for the first construct segment, ``"B"`` next, ...).
+            whose segments are separate molecules. A ProteinMPNN ``output_chain_id``, if set, must
+            name the target's chain label (``"A"`` for the first construct segment, ``"B"`` next,
+            ...); ``proteinmpnn-homooligomer`` requires it, naming any tied chain.
 
         verbose (bool): Whether to print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
@@ -294,7 +305,10 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
     fold_construct: bool = ConfigField(
         default=False,
         title="Fold Construct",
-        description="Fold the target's construct as one multi-chain complex; redesign only the target chain.",
+        description=(
+            "Fold the target's construct as one multi-chain complex; redesign only the target chain "
+            "(every tied chain with proteinmpnn-homooligomer)."
+        ),
     )
 
     @model_validator(mode="after")
