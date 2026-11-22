@@ -31,13 +31,14 @@ def test_min_pi_penalizes_acidic_proteins() -> None:
     assert out.score > 0.0
 
 
-def test_defaults_accept_everything() -> None:
+def test_default_range_is_biopythons_pi_range() -> None:
+    """Biopython bisects within [4.05, 12]: all-D and all-R pass the defaults, wider bounds are rejected."""
     outs = protein_isoelectric_point_constraint(
-        [(Sequence(ACIDIC, "protein"),), (Sequence(BASIC, "protein"),)], ProteinIsoelectricPointConfig()
+        [(Sequence("D" * 20, "protein"),), (Sequence("R" * 20, "protein"),)], ProteinIsoelectricPointConfig()
     )
     assert [o.score for o in outs] == [0.0, 0.0]
-
-
-def test_inverted_range_is_rejected() -> None:
-    with pytest.raises(ValueError):
-        ProteinIsoelectricPointConfig(min_pi=8.0, max_pi=6.0)
+    assert outs[0].metadata["isoelectric_point"] == pytest.approx(4.05, abs=1e-3)
+    assert outs[1].metadata["isoelectric_point"] == pytest.approx(12.0, abs=1e-3)
+    for bounds in ({"min_pi": 4.0}, {"max_pi": 13.0}, {"min_pi": 8.0, "max_pi": 6.0}):
+        with pytest.raises(ValueError):
+            ProteinIsoelectricPointConfig(**bounds)

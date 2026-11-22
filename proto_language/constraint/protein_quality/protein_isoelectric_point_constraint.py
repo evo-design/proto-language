@@ -1,9 +1,9 @@
 """Protein isoelectric point constraint.
 
 Scores how far a protein's predicted isoelectric point (pI) sits outside an acceptable range.
-pI is a cheap developability filter: binder campaigns often keep minibinders acidic (for
-example pI below 6) so they stay soluble and do not stick to negatively charged surfaces.
-The pI comes from Biopython's ``ProteinAnalysis``.
+pI is a cheap, sequence-only developability property, for example to keep designs acidic with
+``max_pi=6.0``. The pI comes from Biopython's ``ProteinAnalysis``, which uses the Bjellqvist pKa
+set (Bjellqvist et al., Electrophoresis 1993 and 1994) and finds the pI by bisection.
 
 Examples:
     >>> from proto_language.core import Sequence
@@ -19,18 +19,20 @@ from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import calculate_range_deviation
 from proto_language.utils.base import BaseConfig, ConfigField
 
-#: pI is bounded by the pKa range Biopython models; the defaults leave a side unconstrained.
-_PI_FLOOR = 0.0
-_PI_CEILING = 14.0
+#: Biopython's ``IsoelectricPoint.pi`` bisects within [4.05, 12], its aspartate and arginine
+#: side-chain pKa, so no pI falls outside it; the defaults leave a side unconstrained.
+_PI_FLOOR = 4.05
+_PI_CEILING = 12.0
 
 
 class ProteinIsoelectricPointConfig(BaseConfig):
     """Configuration for the protein isoelectric point constraint.
 
     Attributes:
-        min_pi (float): Lowest acceptable pI. Defaults to 0, i.e. no lower bound.
-        max_pi (float): Highest acceptable pI. Defaults to 14, i.e. no upper bound; set 6.0 to
-            keep minibinders acidic.
+        min_pi (float): Lowest acceptable pI, within Biopython's range [4.05, 12]. Defaults to
+            4.05, i.e. no lower bound.
+        max_pi (float): Highest acceptable pI, within [4.05, 12]. Defaults to 12, i.e. no upper
+            bound; set 6.0 to keep designs acidic.
     """
 
     min_pi: float = ConfigField(
@@ -38,14 +40,14 @@ class ProteinIsoelectricPointConfig(BaseConfig):
         ge=_PI_FLOOR,
         le=_PI_CEILING,
         title="Min pI",
-        description="Lowest acceptable isoelectric point (0 = no lower bound).",
+        description="Lowest acceptable isoelectric point (4.05 = no lower bound).",
     )
     max_pi: float = ConfigField(
         default=_PI_CEILING,
         ge=_PI_FLOOR,
         le=_PI_CEILING,
         title="Max pI",
-        description="Highest acceptable isoelectric point (14 = no upper bound), e.g. 6.0 for acidic minibinders.",
+        description="Highest acceptable isoelectric point (12 = no upper bound), e.g. 6.0 to keep designs acidic.",
         examples=[6.0],
     )
 
@@ -58,13 +60,13 @@ class ProteinIsoelectricPointConfig(BaseConfig):
 
 
 def isoelectric_point(sequence: str) -> float:
-    """Predicted isoelectric point of a protein sequence (Biopython ``ProteinAnalysis``).
+    """Predicted isoelectric point of a protein sequence (Biopython ``ProteinAnalysis``, Bjellqvist pKa).
 
     Args:
         sequence (str): Protein sequence in one-letter amino acids.
 
     Returns:
-        float: The predicted pI.
+        float: The predicted pI, within [4.05, 12].
     """
     # Biopython ships without type annotations.
     return float(ProteinAnalysis(sequence.upper()).isoelectric_point())  # type: ignore[no-untyped-call]
