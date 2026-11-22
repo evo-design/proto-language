@@ -89,14 +89,15 @@ _t_fraction_constraint._constraint_supported_sequence_types = ["dna"]  # type: i
 _t_fraction_constraint._constraint_num_input_sequences_per_tuple = 1  # type: ignore[attr-defined]
 
 
-def _build(seed: int = 0, num_rounds: int = 2) -> tuple[SurrogateOptimizer, Segment]:
+def _build(seed: int = 0, num_rounds: int = 2, filtered: bool = True) -> tuple[SurrogateOptimizer, Segment]:
     segment = Segment(sequence="A" * 12, sequence_type="dna")
     gen = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=2)))
     gen.assign(segment)
-    constraints = [
-        Constraint(inputs=[segment], function=_non_g_constraint, function_config=_EmptyConfig()),
-        Constraint(inputs=[segment], function=_t_fraction_constraint, function_config=_EmptyConfig(), threshold=0.0),
-    ]
+    constraints = [Constraint(inputs=[segment], function=_non_g_constraint, function_config=_EmptyConfig())]
+    if filtered:
+        constraints.append(
+            Constraint(inputs=[segment], function=_t_fraction_constraint, function_config=_EmptyConfig(), threshold=0.0)
+        )
     config = SurrogateOptimizerConfig(
         num_rounds=num_rounds, candidates_per_round=60, evaluations_per_round=5, num_results=1, seed=seed
     )
@@ -126,14 +127,17 @@ def test_rejected_candidates_train_with_infeasible_target(monkeypatch: pytest.Mo
 
 
 def test_lcb_ties_are_broken_at_random(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With a collapsed ensemble every candidate ties, so the scored subset is not just the first novel ones."""
+    """With a collapsed ensemble every candidate ties, so the scored subset is not just the first novel ones.
+
+    No filter runs, so every chosen candidate reaches the recording scorer.
+    """
     from proto_language.optimizer import surrogate_optimizer
 
     monkeypatch.setattr(
         surrogate_optimizer, "_ensemble_predict", lambda x_train, y_train, x_query, *a: (np.zeros(len(x_query)),) * 2
     )
     CALLS.clear()
-    opt, _ = _build(num_rounds=1)
+    opt, _ = _build(num_rounds=1, filtered=False)
     rounds: list[list[tuple[str, ...]]] = []
     proposal_strings = opt._proposal_strings
 
