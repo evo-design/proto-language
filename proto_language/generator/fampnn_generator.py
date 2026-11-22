@@ -9,6 +9,7 @@ from proto_tools import (
     FAMPNNSampleConfig,
     FAMPNNSampleInput,
     FAMPNNStructureInput,
+    InverseFoldingStructureInput,
     Structure,
     run_fampnn_sample,
 )
@@ -118,7 +119,7 @@ class FAMPNNGeneratorConfig(BaseConfig):
     @field_validator("structure_inputs", mode="before")
     @classmethod
     def normalize_structure_inputs(cls, value: Any) -> Any:
-        """Convert shorthand structure inputs to ``FAMPNNStructureInput`` objects."""
+        """Convert shorthand and generic ``InverseFoldingStructureInput`` items to ``FAMPNNStructureInput``."""
         if value is None:
             return None
         if not isinstance(value, list):
@@ -127,6 +128,9 @@ class FAMPNNGeneratorConfig(BaseConfig):
         for item in value:
             if isinstance(item, FAMPNNStructureInput):
                 normalized.append(item)
+            elif isinstance(item, InverseFoldingStructureInput):
+                # e.g. from the cycling optimizer's protein-hunter pipeline; keep its chain selections.
+                normalized.append(FAMPNNStructureInput(**dict(item)))
             elif isinstance(item, (str, Structure)):
                 normalized.append(FAMPNNStructureInput(structure=item))
             elif isinstance(item, dict):
