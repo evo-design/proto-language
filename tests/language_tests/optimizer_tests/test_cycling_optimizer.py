@@ -1269,6 +1269,14 @@ class TestCyclingFoldConstruct:
         with pytest.raises(ValueError, match="output_chain_id"):
             self._run(monkeypatch, [copy_a, copy_b], (copy_a, copy_b), generator)
 
+    def test_output_chain_must_be_the_target_chain(self, monkeypatch):
+        """A mismatched output_chain_id raises when the optimizer is built, before any fold."""
+        binder = Segment(sequence="ACDEF", sequence_type="protein", label="binder")
+        partner = Segment(sequence="GHIKLMN", sequence_type="protein", label="partner")
+        generator = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(output_chain_id="A"))
+        with pytest.raises(ValueError, match="output_chain_id must be unset or 'B'"):
+            self._run(monkeypatch, [partner, binder], (binder,), generator)
+
 
 class TestCyclingProposalTracking:
     """Test proposal_results tracking in Cycling history."""

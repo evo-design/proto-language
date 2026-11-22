@@ -77,7 +77,7 @@ class ProteinHunterPipelineConfig(BaseConfig):
             only the target chain (every tied chain with ``proteinmpnn-homooligomer``). Every
             construct segment becomes its own chain, so a construct meant as one chain (e.g. binder
             + linker + tag) would fold as several; use it for constructs whose segments are separate
-            molecules. A ProteinMPNN ``output_chain_id``, if set, must name the target's chain label
+            molecules. A generator's ``output_chain_id``, if set, must name the target's chain label
             (``"A"`` for the first construct segment, ``"B"`` next, ...); ``proteinmpnn-homooligomer``
             requires it, naming any tied chain.
     """
@@ -120,9 +120,9 @@ def _create_protein_hunter_conditioning_fn(
             fixed partner segment of ``construct`` has no sequence.
 
     Raises:
-        ValueError: If ``fold_construct`` is set without a target, generator and construct, or a
-            ``proteinmpnn-homooligomer`` generator's ``output_chain_id`` is not one of the tied
-            chains being redesigned.
+        ValueError: If ``fold_construct`` is set without a target, generator and construct, or the
+            generator's ``output_chain_id`` is not a chain being redesigned (it is required with
+            ``proteinmpnn-homooligomer``).
     """
     from proto_tools import Chain, Complex, InverseFoldingStructureInput, predict_structures
     from proto_tools.entities.complex import chain_label
@@ -146,6 +146,13 @@ def _create_protein_hunter_conditioning_fn(
                 )
         else:
             redesign = [chain_label(segments.index(target_segment))]
+            output_chain_id = getattr(generator, "output_chain_id", None)
+            if output_chain_id is not None and output_chain_id not in redesign:
+                # Caught here rather than at the first sample, which runs after a fold.
+                raise ValueError(
+                    f"fold_construct redesigns the target as chain {redesign[0]!r}; the generator's "
+                    f"output_chain_id must be unset or {redesign[0]!r}, got {output_chain_id!r}."
+                )
 
     structure_tool = config.protein_hunter.structure_tool if config.protein_hunter else "boltz2"
 
