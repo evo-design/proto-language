@@ -129,6 +129,62 @@ class TestMCMCOptimizer:
         with pytest.raises(ValidationError):
             MCMCOptimizerConfig(num_results=-1, num_steps=1)
 
+        # replica_temperatures must be positive
+        with pytest.raises(ValidationError):
+            MCMCOptimizerConfig(num_results=2, num_steps=1, replica_temperatures=[1.0, 0.0])
+
+        # One replica temperature per trajectory when num_results is set
+        with pytest.raises(ValidationError):
+            MCMCOptimizerConfig(num_results=3, num_steps=1, replica_temperatures=[1.0, 2.0])
+
+    def test_replica_swap_moves_lower_energy_to_colder_replica(self):
+        """A swap with a cold, high-energy replica always moves the better state to the cold slot."""
+        optimizer, _, _, segment = _setup_mcmc_components(num_results=2)
+        optimizer._replica_temperatures = [1.0, 10.0]
+        optimizer._prepare_run()
+        segment.result_sequences[0].sequence = "AAAAAAAAAA"
+        segment.result_sequences[1].sequence = "GCGCATATGC"
+        optimizer.energy_scores = [5.0, 0.0]
+
+        optimizer._attempt_replica_swaps(step=1)
+
+        assert segment.result_sequences[0].sequence == "GCGCATATGC"
+        assert optimizer.energy_scores == [0.0, 5.0]
+        assert (optimizer._attempted_swap_count, optimizer._accepted_swap_count) == (1, 1)
+
+    def test_replicas_ordered_coldest_first_with_swap_interval(self, monkeypatch):
+        """Results are coldest-first, temperatures are in metadata, swaps run every swap_interval steps."""
+        _, gen, constraint, segment = _setup_mcmc_components(num_results=3)
+        config = MCMCOptimizerConfig(num_results=3, num_steps=4, replica_temperatures=[5.0, 1.0, 2.0], swap_interval=3)
+        optimizer = MCMCOptimizer(
+            constructs=[Construct([segment])], generators=[gen], constraints=[constraint], config=config
+        )
+        swap_steps: list[int] = []
+        monkeypatch.setattr(optimizer, "_attempt_replica_swaps", swap_steps.append)
+
+        optimizer.run()
+
+        assert swap_steps == [3]
+        assert optimizer.history[-1]["optimizer"]["replica_temperatures"] == [1.0, 2.0, 5.0]
+
+    def test_run_accepts_swaps_between_equal_energy_replicas(self):
+        """Equal-energy replicas always swap (exp(0) = 1), including on the step that stops early."""
+        _, gen, constraint, segment = _setup_mcmc_components(num_results=3, gc_target_range=(0.0, 100.0))
+        config = MCMCOptimizerConfig(
+            num_results=3, num_steps=6, replica_temperatures=[4.0, 1.0, 2.0], seed=0, plateau_patience=2
+        )
+        optimizer = MCMCOptimizer(
+            constructs=[Construct([segment])], generators=[gen], constraints=[constraint], config=config
+        )
+
+        optimizer.run()
+
+        final = optimizer.history[-1]
+        # Any GC is in range, so every energy is 0: the flat energy plateaus at step 3, and each of
+        # the 2 adjacent pairs swaps on steps 1-3 (the stopping step's swap runs before the stop).
+        assert (final["time_step"], final["optimizer"]["stop_reason"]) == (3, "plateau")
+        assert final["optimizer"]["attempted_swap_count"] == final["optimizer"]["accepted_swap_count"] == 6
+
     def test_score_energy(self):
         """Tests the score_energy method."""
         optimizer, _, _, segment = _setup_mcmc_components(gc_target_range=(40.0, 60.0))
