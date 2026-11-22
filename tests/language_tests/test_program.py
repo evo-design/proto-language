@@ -17,6 +17,8 @@ from proto_language.core import (
     GeneratorInputType,
     Program,
     Segment,
+    Sequence,
+    StagePromotionConfig,
 )
 from proto_language.generator import (
     ESM2Generator,
@@ -969,6 +971,64 @@ class TestProgramGeneratorInputs:
 
         Program(optimizers=[opt1, opt2], num_results=2)
 
+    def test_logits_seeded_by_non_gradient_optimizer_ok(self):
+        """Any optimizer overriding ``_seeded_logits_segments`` satisfies a logits-reading generator."""
+        seg = Segment(sequence="MKKLLLAA", sequence_type="protein")
+        construct = Construct([seg])
+        sg = SemigreedyMutationGenerator(SemigreedyMutationGeneratorConfig())
+        sg.assign(seg)
+        with pytest.raises(ValueError, match="reads logits, but segment"):
+            Program(optimizers=[_mcmc(construct, [sg], [_protein_constraint(seg)])], num_results=2)
+
+        class _LogitsMCMC(MCMCOptimizer):
+            def _seeded_logits_segments(self):
+                return [seg]
+
+        opt = _LogitsMCMC(
+            constructs=[construct],
+            generators=[sg],
+            constraints=[_protein_constraint(seg)],
+            config=MCMCOptimizerConfig(num_results=2, num_steps=2),
+        )
+        Program(optimizers=[opt], num_results=2)
+
+    def test_logits_after_mutation_stage_raises(self):
+        """A mutation stage clears logits, so a later logits-reading generator has none."""
+        seg = Segment(sequence="MKKLLLAA", sequence_type="protein")
+        construct = Construct([seg])
+        rp = RandomProteinGenerator(RandomProteinGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1)))
+        rp.assign(seg)
+        sg = SemigreedyMutationGenerator(SemigreedyMutationGeneratorConfig())
+        sg.assign(seg)
+        with pytest.raises(ValueError, match="reads logits, but segment"):
+            Program(
+                optimizers=[
+                    _mcmc(construct, [rp], [_protein_constraint(seg)]),
+                    _mcmc(construct, [sg], [_protein_constraint(seg)]),
+                ],
+                num_results=2,
+            )
+
+    def test_logits_cleared_in_same_stage_raises(self):
+        """A logits-reading generator cannot share a stage with one that clears logits on its segment."""
+        seg = Segment(sequence="MKKLLLAA", sequence_type="protein")
+        construct = Construct([seg])
+        pw = PositionWeightGenerator(PositionWeightGeneratorConfig())
+        pw.assign(seg)
+        opt1 = GradientOptimizer(
+            target_segment=seg,
+            constructs=[construct],
+            generators=[pw],
+            constraints=[_grad_constraint(seg)],
+            config=GradientOptimizerConfig(num_results=2, num_steps=1, lr=0.1),
+        )
+        rp = RandomProteinGenerator(RandomProteinGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1)))
+        rp.assign(seg)
+        sg = SemigreedyMutationGenerator(SemigreedyMutationGeneratorConfig())
+        sg.assign(seg)
+        with pytest.raises(ValueError, match="clear them"):
+            Program(optimizers=[opt1, _mcmc(construct, [rp, sg], [_protein_constraint(seg)])], num_results=2)
+
 
 class TestCaptureRestoreFidelity:
     """Restart capture/restore must preserve logits AND structure (regression).
@@ -1349,3 +1409,54 @@ class TestProgramCompute:
         with pytest.raises(RuntimeError, match="boom"):
             program.run()
         mock_pool.__exit__.assert_called_once()
+
+
+class TestStagePromotion:
+    """Tests for optional candidate-pool pruning between stages."""
+
+    @staticmethod
+    def _staged_program(seqs, energies, promotion):
+        program = _create_simple_program(num_stages=2)
+        program.promotion = promotion
+        segment = program.constructs[0].segments[0]
+        segment.result_sequences = [Sequence(sequence=s, sequence_type="dna") for s in seqs]
+        program.optimizers[0].energy_scores = energies
+        return program, segment
+
+    def test_top_k_pruning_between_stages(self):
+        seqs = ["AAAAAAAAAA", "CCCCCCCCCC", "GGGGGGGGGG", "TTTTTTTTTT"]
+        promotion = StagePromotionConfig(max_candidates=2)
+        program, segment = self._staged_program(seqs, [3.0, 1.0, 2.0, 0.5], promotion)
+        program._promote_candidates(0)
+        assert [str(s) for s in segment.result_sequences] == ["TTTTTTTTTT", "CCCCCCCCCC"]
+
+    def test_hamming_ignores_fixed_flank_and_survives_rerun(self):
+        flank = Segment(sequence="A" * 100, sequence_type="dna", label="flank")
+        var = Segment(sequence="AAAA", sequence_type="dna", label="var")
+        construct = Construct([flank, var])
+        optimizers = []
+        for num_results in (3, 2):
+            generator = RandomNucleotideGenerator(
+                RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1))
+            )
+            generator.assign(var)
+            constraint = ConstraintRegistry.create(
+                key="gc-content", segments=[var], config_dict={"min_gc": 0, "max_gc": 100}
+            )
+            config = RejectionSamplingOptimizerConfig(num_samples=3, num_results=num_results)
+            optimizers.append(RejectionSamplingOptimizer([construct], [generator], [constraint], config=config))
+        promotion = StagePromotionConfig(max_candidates=2, min_hamming=0.3)
+        program = Program(optimizers=optimizers, num_results=2, compute=nullcontext(), seed=0, promotion=promotion)
+
+        def stage0_run():
+            flank.result_sequences = [Sequence(sequence="A" * 100, sequence_type="dna") for _ in range(3)]
+            var.result_sequences = [Sequence(sequence=s, sequence_type="dna") for s in ("AAAA", "AAAC", "GGGG")]
+            optimizers[0].energy_scores = [0.0, 0.1, 0.2]
+
+        with patch.object(optimizers[0], "run", side_effect=stage0_run):
+            program.run_stage(0)
+        program.run_stage(1)
+        promoted = [s["sequence"] for s in optimizers[1]._initial_state["segments"][1]["result"]]
+        assert promoted == ["AAAA", "GGGG"]
+        program.run_stage(1)
+        assert [s["sequence"] for s in optimizers[1]._initial_state["segments"][1]["result"]] == promoted
