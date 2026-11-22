@@ -17,7 +17,7 @@ Examples:
     >>> scores = c.evaluate()  # list[float]; mean NLL, lower = more natural
 """
 
-from typing import get_args
+from typing import Literal, get_args
 
 from proto_tools.tools.causal_models.evo1 import (
     EVO1_MODEL_CHECKPOINTS,
@@ -26,12 +26,10 @@ from proto_tools.tools.causal_models.evo1 import (
     run_evo1_score,
 )
 from proto_tools.tools.causal_models.evo2.evo2_score import (
-    EVO2_MODEL_CHECKPOINTS,
     Evo2ScoringConfig,
     Evo2ScoringInput,
     run_evo2_score,
 )
-from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.sequence_scoring.language_model_score_utils import (
@@ -41,31 +39,43 @@ from proto_language.constraint.sequence_scoring.language_model_score_utils impor
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils.base import ConfigField
 
+# proto-tools' EVO2_MODEL_CHECKPOINTS minus the 40B variants, which Evo2ScoringConfig
+# rejects at tool-config construction; narrowing here rejects them at config time.
+EVO2_SCORING_CHECKPOINTS = Literal[
+    "evo2_7b",
+    "evo2_20b",
+    "evo2_7b_base",
+    "evo2_1b_base",
+    "evo2_7b_262k",
+    "evo2_7b_microviridae",
+]
+
 
 class EvoPerplexityConfig(CausalLMPerplexityConfig):
     """Configuration for Evo DNA perplexity scoring.
 
     Attributes:
-        model_checkpoint (EVO1_MODEL_CHECKPOINTS | EVO2_MODEL_CHECKPOINTS): Evo 1 or
-            Evo 2 checkpoint; the family is inferred from the name.
+        model_checkpoint (EVO1_MODEL_CHECKPOINTS | EVO2_SCORING_CHECKPOINTS): Evo 1 or
+            Evo 2 checkpoint; the family is inferred from the name. Evo 2 40B
+            checkpoints are not offered because evo2-score does not support them.
         score_mode (Literal["nll", "ppl"]): Return mean NLL or perplexity as the score.
-        batch_size (int): Sequences per model forward pass.
+        batch_size (int): Sequences per Evo 1 forward pass. Evo 2 ignores it (vLLM
+            schedules sequences itself), but rejection sampling still uses it to infer
+            its proposal batch size when ``proposal_batch_size`` is unset.
         device (str): Device for model execution, for example ``"cuda"``.
     """
 
-    model_checkpoint: EVO1_MODEL_CHECKPOINTS | EVO2_MODEL_CHECKPOINTS = ConfigField(
+    model_checkpoint: EVO1_MODEL_CHECKPOINTS | EVO2_SCORING_CHECKPOINTS = ConfigField(
         default="evo2_7b",
         title="Model Checkpoint",
         description="Evo 1 ('evo-1...') or Evo 2 ('evo2_...') checkpoint",
     )
-
-    @field_validator("model_checkpoint")
-    @classmethod
-    def _reject_40b(cls, value: str) -> str:
-        """Evo 2 40B checkpoints are not supported by the proto-tools wrapper."""
-        if "40b" in value:
-            raise ValueError(f"{value} is not supported by evo2-score; use a 20b, 7b, or 1b variant.")
-        return value
+    batch_size: int = ConfigField(
+        default=8,
+        ge=1,
+        title="Batch Size",
+        description="Evo 1 sequences per forward pass; Evo 2 ignores it. Sets inferred proposal batch size.",
+    )
 
 
 @constraint(

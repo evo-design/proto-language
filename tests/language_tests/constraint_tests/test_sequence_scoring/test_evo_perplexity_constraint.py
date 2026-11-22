@@ -1,12 +1,16 @@
 """Tests for the Evo perplexity constraint."""
 
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import patch
 
 import numpy as np
 import pytest
+from proto_tools.tools.causal_models.evo2.evo2_score import EVO2_MODEL_CHECKPOINTS
+from pydantic import ValidationError
 
 from proto_language import EvoPerplexityConfig, evo_perplexity_constraint
+from proto_language.constraint.sequence_scoring.evo_perplexity_constraint import EVO2_SCORING_CHECKPOINTS
 from proto_language.core import Sequence
 
 _MODULE = "proto_language.constraint.sequence_scoring.evo_perplexity_constraint"
@@ -44,3 +48,10 @@ def test_evo1_checkpoint_dispatches_to_evo1_in_ppl_mode(mock_evo1: object) -> No
 
     assert mock_evo1.call_args[0][1].model_name == "evo-1-8k-base"
     assert result.score == pytest.approx(np.exp(0.5))
+
+
+def test_evo2_checkpoints_are_proto_tools_list_without_40b() -> None:
+    supported = {c for c in get_args(EVO2_MODEL_CHECKPOINTS) if "40b" not in c}
+    assert set(get_args(EVO2_SCORING_CHECKPOINTS)) == supported
+    with pytest.raises(ValidationError):
+        EvoPerplexityConfig(model_checkpoint="evo2_40b")
