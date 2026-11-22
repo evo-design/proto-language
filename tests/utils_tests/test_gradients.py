@@ -1,6 +1,7 @@
 """Tests for proto_language.utils.gradients module."""
 
 import numpy as np
+import pytest
 
 from proto_language.utils.gradients import MGDAMerger, align_norms, normalize_gradient
 
@@ -13,6 +14,11 @@ class TestMGDAMerger:
     def test_opposing_gradients_cancel(self) -> None:
         g = np.array([[1.0, -1.0], [2.0, 0.5]])
         assert np.linalg.norm(MGDAMerger().merge([g, -g])) < 1e-6
+
+    def test_zero_gradient_is_ignored(self) -> None:
+        g = np.array([[1.0, 0.0], [0.5, 2.0]])
+        assert np.allclose(MGDAMerger().merge([g, np.zeros_like(g)]), g)
+        assert np.array_equal(MGDAMerger().merge([np.zeros_like(g)] * 2), np.zeros_like(g))
 
 
 class TestAlignNorms:
@@ -36,10 +42,11 @@ class TestAlignNorms:
         assert np.isclose(np.linalg.norm(aligned[1]), np.linalg.norm(large), rtol=1e-5)
         assert np.allclose(aligned[1] / np.linalg.norm(aligned[1]), normal / np.linalg.norm(normal), atol=1e-6)
 
-    def test_match_first_zero_reference_returns_unmodified(self) -> None:
+    @pytest.mark.parametrize("zero_norm_eps", [0.0, 1e-4])
+    def test_match_first_zero_reference_returns_unmodified(self, zero_norm_eps: float) -> None:
         zero = np.array([0.0, 0.0])
         normal = np.array([1.0, 2.0])
-        aligned = align_norms([zero, normal], mode="match_first", zero_norm_eps=1e-4)
+        aligned = align_norms([zero, normal], mode="match_first", zero_norm_eps=zero_norm_eps)
         assert np.allclose(aligned[0], zero)
         assert np.allclose(aligned[1], normal)
 

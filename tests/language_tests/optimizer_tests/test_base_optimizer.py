@@ -1232,6 +1232,50 @@ class TestComponentCompatibility:
             config=RejectionSamplingOptimizerConfig(num_results=1, num_samples=5),
         )
 
+    def test_required_generator_excluded_by_optimizer_raises(self, monkeypatch):
+        monkeypatch.setattr(OptimizerRegistry.get("rejection-sampling"), "compatible_generators", ["random-protein"])
+        seg = Segment(sequence="ACDEFG", sequence_type="protein")
+        gen = RandomProteinGenerator(RandomProteinGeneratorConfig())
+        gen.assign(seg)
+        con = ConstraintRegistry.create(
+            key="test-requires-proteinmpnn-generator", segments=[seg], config_dict={}, label="m", threshold=0.0
+        )
+        with pytest.raises(ValueError, match=r"requires the proteinmpnn generator, which .* does not accept"):
+            RejectionSamplingOptimizer(
+                constructs=[Construct([seg])],
+                generators=[gen],
+                constraints=[con],
+                config=RejectionSamplingOptimizerConfig(num_results=1, num_samples=5),
+            )
+
+    def test_compatible_excludes_constraint_with_excluded_required_generator(self):
+        from proto_language.utils.docs_api import get_compatibility
+
+        assert (
+            "test-requires-proteinmpnn-generator"
+            not in get_compatibility("optimizer", "beam-search").compatible_constraints
+        )
+
+    def test_gradient_discovery_lists_compiler_backed_constraint_but_validates_its_backend(self):
+        """Discovery is spec-level; construction still rejects a non-differentiable structure_tool."""
+        from proto_language.constraint import ConstraintRegistry
+        from proto_language.utils.docs_api import get_compatibility
+
+        assert "structure-plddt" in get_compatibility("optimizer", "gradient").compatible_constraints
+
+        seg = Segment(sequence="ACDEFG", sequence_type="protein")
+        gen = PositionWeightGenerator(PositionWeightGeneratorConfig())
+        gen.assign(seg)
+        con = ConstraintRegistry.create("structure-plddt", segments=[seg], config_dict={"structure_tool": "esmfold2"})
+        with pytest.raises(ValueError, match="differentiable"):
+            GradientOptimizer(
+                target_segment=seg,
+                constructs=[Construct([seg])],
+                generators=[gen],
+                constraints=[con],
+                config=GradientOptimizerConfig(num_steps=1),
+            )
+
     def test_incompatible_generator_rejected(self):
         seg = Segment(sequence="ACDEFG", sequence_type="protein")
         gen = RandomProteinGenerator(RandomProteinGeneratorConfig())
