@@ -39,7 +39,7 @@ from proto_tools import (
     run_esmfold2_inversion_gradient,
 )
 from proto_tools.utils import PROTEIN_AMINO_ACIDS, GradientResult, ProteinSequenceLogits, compose_terms
-from pydantic import model_validator
+from pydantic import PrivateAttr, model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.core import ConstraintOutput, Sequence
@@ -83,8 +83,10 @@ class _ESMFold2ModelConfig(BaseConfig):
             distogram reaches 52 angstroms rather than 22, so contact cutoffs still mask most
             of the range. ``inter_contact`` and the distogram iPTM proxy reject the production
             heads.
-        seed (int | None): Seed for checkpoint loading, dropout and mask draws; a program seed
-            overrides it.
+        seed (int | None): Base seed for checkpoint loading, dropout and mask draws; a program
+            seed overrides it. The n-th evaluation in a stage uses ``seed + n``, so the draws
+            change from step to step (as the reference recipe's ``seed + step`` does) yet replay
+            exactly; the count restarts when a program stage sets the seed.
         device (str): Device used for ESMFold2 inference.
     """
 
@@ -97,8 +99,9 @@ class _ESMFold2ModelConfig(BaseConfig):
         default=None,
         ge=0,
         title="Random Seed",
-        description="Seed for checkpoint loading, dropout and mask draws; a program seed overrides it.",
+        description="Base seed for dropout and mask draws, offset per evaluation; a program seed overrides it.",
     )
+    _evaluation_seed_offset: int = PrivateAttr(default=0)
     device: str = ConfigField(
         default="cuda",
         title="Device",
@@ -280,6 +283,15 @@ def _run_chain(
     return list(output.results)
 
 
+def _next_seed(config: _ESMFold2ModelConfig) -> int | None:
+    """Return ``seed + n`` for the config's n-th evaluation, or ``None`` when unseeded."""
+    if config.seed is None:
+        return None
+    seed = config.seed + config._evaluation_seed_offset
+    config._evaluation_seed_offset += 1
+    return seed
+
+
 def _run_and_compose(
     matrices: _Matrices,
     config: _ConfigT,
@@ -300,7 +312,7 @@ def _run_and_compose(
         "compute_gradient": compute_gradient,
         "soft": soft,
         "hard": hard,
-        "seed": config.seed,
+        "seed": _next_seed(config),
         "device": config.device,
     }
     composed: list[tuple[float, dict[str, Any], np.ndarray | None]] = []
@@ -562,7 +574,7 @@ def esmfold2_distogram_iptm_constraint(
             compute_gradient=False,
             soft=1.0,
             hard=1.0,
-            seed=config.seed,
+            seed=_next_seed(config),
             device=config.device,
         ),
     )

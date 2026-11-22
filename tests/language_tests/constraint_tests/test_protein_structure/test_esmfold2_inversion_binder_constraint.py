@@ -137,8 +137,11 @@ def test_program_seed_reaches_the_tool_in_both_modes() -> None:
     with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool) as mock_run:
         constraint.evaluate()
         constraint.compute_gradient()
-    assert [call.args[1].seed for call in mock_run.call_args_list] == [7, 7]
-    assert [call.args[1].compute_gradient for call in mock_run.call_args_list] == [False, True]
+        constraint.compute_gradient()  # the next step draws new dropout and masks
+        constraint._set_program_seed(7)  # a new stage replays from the base seed
+        constraint.compute_gradient()
+    assert [call.args[1].seed for call in mock_run.call_args_list] == [7, 7, 8, 7]
+    assert [call.args[1].compute_gradient for call in mock_run.call_args_list] == [False, True, True, True]
 
 
 def _fake_tool_with_proxy(inputs: Any, config: Any) -> ESMFold2BinderGradientOutput:
