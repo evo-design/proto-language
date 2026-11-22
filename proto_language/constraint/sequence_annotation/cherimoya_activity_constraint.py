@@ -22,22 +22,18 @@ import math
 from typing import Any, Literal
 
 import numpy as np
-from proto_tools.tools.sequence_scoring.cherimoya.catalog import (
+from proto_tools import (
     CHERIMOYA_CONTEXT,
     DEFAULT_CHERIMOYA_MODEL,
     CherimoyaCollectionKey,
     CherimoyaFold,
-)
-from proto_tools.tools.sequence_scoring.cherimoya.cherimoya_gradient import (
     CherimoyaGradientConfig,
     CherimoyaGradientInput,
     CherimoyaLogCountsTerm,
     CherimoyaLogTargetCountsTerm,
-    run_cherimoya_gradient,
-)
-from proto_tools.tools.sequence_scoring.cherimoya.cherimoya_score import (
     CherimoyaScoreConfig,
     CherimoyaScoreInput,
+    run_cherimoya_gradient,
     run_cherimoya_score,
 )
 from proto_tools.tools.sequence_scoring.shared_data_models import validate_dna_sequence
@@ -45,8 +41,7 @@ from proto_tools.utils import SigmoidGoal, compose_terms
 from pydantic import field_validator, model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
-from proto_language.core import ConstraintOutput, Sequence
-from proto_language.core.constraint import GradientConstraintOutput
+from proto_language.core import ConstraintOutput, GradientConstraintOutput, Sequence
 from proto_language.core.sequence import DNA_NUCLEOTIDES
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY
 from proto_language.utils.base import BaseConfig, ConfigField
@@ -319,6 +314,10 @@ def cherimoya_activity_constraint(
         list[ConstraintOutput]: One result per proposal. ``score`` is the mean per-model
             sigmoid energy in ``[0.0, 1.0]`` (lower is better in the requested direction);
             ``metadata`` carries each model's raw ln(reads + 1).
+
+    Raises:
+        ValueError: If the input length is wrong or the tool returns a mismatched number of
+            results or a missing or non-finite signal.
     """
     if not input_sequences:
         return []
@@ -348,6 +347,8 @@ def cherimoya_activity_constraint(
         ),
     )
 
+    if len(output.results) != len(windows):
+        raise ValueError(f"Cherimoya returned {len(output.results)} results for {len(windows)} inputs.")
     goal = _goal(config)
     results: list[ConstraintOutput] = []
     for result in output.results:

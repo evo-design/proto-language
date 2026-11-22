@@ -83,6 +83,13 @@ def test_forward_averages_per_model_sigmoid_energies(monkeypatch: pytest.MonkeyP
     assert len(window.sequence) == 2114
 
 
+def test_forward_rejects_mismatched_result_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch(monkeypatch, {"ENCSR000EOT": 6.0, "ENCSR000EMT": 3.0}, {})  # fake returns one result
+    two = [(Sequence(_TARGET, "dna"),), (Sequence(_TARGET, "dna"),)]
+    with pytest.raises(ValueError, match="1 results for 2 inputs"):
+        cherimoya_activity_constraint(two, _config())
+
+
 @pytest.mark.parametrize(
     ("direction", "quantity", "overrides"),
     [("max", "log_counts", {}), ("min", "log_target_counts", {"target_start": 2, "target_end": 8})],

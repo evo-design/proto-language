@@ -9,25 +9,22 @@ import math
 from typing import Any, Literal
 
 import numpy as np
-from proto_tools.tools.sequence_scoring.puffin.puffin_gradient import (
-    PuffinGradientConfig,
-    PuffinGradientInput,
-    PuffinSignalTerm,
-    run_puffin_gradient,
-)
-from proto_tools.tools.sequence_scoring.puffin.puffin_prediction import (
+from proto_tools import (
     PUFFIN_PADDING,
     TRACK_NAMES,
+    PuffinGradientConfig,
+    PuffinGradientInput,
     PuffinPredictionConfig,
     PuffinPredictionInput,
+    PuffinSignalTerm,
+    run_puffin_gradient,
     run_puffin_prediction,
 )
 from proto_tools.utils import ClippedLinearGoal, MinimizeGoal, compose_terms
 from pydantic import field_validator, model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
-from proto_language.core import ConstraintOutput, Sequence
-from proto_language.core.constraint import GradientConstraintOutput
+from proto_language.core import ConstraintOutput, GradientConstraintOutput, Sequence
 from proto_language.core.sequence import DNA_NUCLEOTIDES
 from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import BaseConfig, ConfigField
@@ -48,7 +45,9 @@ class PuffinPromoterActivityConfig(BaseConfig):
         activity_threshold (float): Activity treated as saturating success.
         sharpness_threshold (float): Peak-fraction value treated as saturating success.
         activity_weight (float): Weight for activity loss.
-        sharpness_weight (float): Weight for TSS sharpness loss.
+        sharpness_weight (float): Weight for TSS sharpness loss. Sharpness is not
+            differentiable, so gradient mode (``GradientOptimizer``) needs ``sharpness_weight=0``;
+            the backward raises on its first call otherwise.
         temperature (float): Fallback softmax temperature for direct backward calls.
         puffin_config (PuffinPredictionConfig): Runtime settings for Puffin.
     """
@@ -100,7 +99,7 @@ class PuffinPromoterActivityConfig(BaseConfig):
         default=1.0,
         ge=0.0,
         title="Sharpness Weight",
-        description="Weight for the TSS sharpness component.",
+        description="Weight for the TSS sharpness component; set 0 for gradient mode (not differentiable).",
     )
     temperature: float = ConfigField(
         default=1.0,
