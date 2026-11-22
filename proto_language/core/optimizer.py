@@ -39,6 +39,7 @@ import copy
 import logging
 import math
 import random
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
@@ -54,7 +55,7 @@ from proto_language.core.construct import Construct
 from proto_language.core.generator import Generator
 from proto_language.core.segment import Segment
 from proto_language.core.sequence import Sequence
-from proto_language.utils.base import BaseOptimizerConfig
+from proto_language.utils.base import BaseOptimizerConfig, PlateauStopConfig
 from proto_language.utils.io import (
     build_proposal_results,
     build_results,
@@ -124,6 +125,7 @@ class Optimizer(ABC):
     _require_non_empty_generators: bool = True
     _require_non_empty_constraints: bool = True
     _allow_unpopulated_constraint_inputs_without_generators: bool = False
+    _supports_early_stop: bool = False  # Opt-in once run() checks _should_stop(); else deadline is between stages
     config: BaseOptimizerConfig
 
     @abstractmethod
@@ -183,6 +185,10 @@ class Optimizer(ABC):
         self.history: list[dict[str, Any]] = []
         self._initial_state: dict[str, Any] | None = None  # Captured on first run() for restart
         self._labels_deduplicated: bool = False
+        self._stop_deadline: float | None = None  # time.time() seconds, armed by Program
+        self._stop_reason: Literal["deadline", "plateau"] | None = None  # Set by _should_stop
+        self._plateau_best = math.inf  # Best (lowest) min energy this stage
+        self._plateau_wait = 0  # Completed iterations since the last improvement
 
         # Per-proposal tracking (set by score_energy / optimizer-specific logic)
         self._proposal_outcomes: list[str] = []
@@ -853,6 +859,8 @@ class Optimizer(ABC):
                 "num_results must be set. Set it via the optimizer config or use Program(num_results=...)."
             )
         self._reset_seed_state()
+        self._plateau_best, self._plateau_wait = math.inf, 0  # Plateau tracking is per run
+        self._stop_reason = None
         if self._initial_state is None:
             self._capture_initial_state()
         else:
@@ -893,6 +901,43 @@ class Optimizer(ABC):
         self._labels_deduplicated = False
         self.history = []
 
+    def _arm_stop(self, deadline: float | None) -> None:
+        """Arm the cooperative stop checked by ``_should_stop``.
+
+        Args:
+            deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds).
+        """
+        self._stop_deadline = deadline
+
+    def _should_stop(self) -> bool:
+        """Return True once the armed deadline passes or the energy plateaus.
+
+        Loops call this after each completed iteration except the last (a stage that ran
+        all its iterations finished, even past the deadline) and, when it returns True,
+        save a final snapshot and break; ``_save_progress_snapshot`` then records the reason
+        as ``stop_reason`` in that snapshot's ``optimizer`` metadata. The first call
+        sets the plateau baseline, so ``plateau_patience=n`` stops after ``n + 1`` calls
+        when the energy never improves.
+
+        Returns:
+            bool: Whether the current stage should stop early.
+        """
+        plateau = self.config if isinstance(self.config, PlateauStopConfig) else None
+        patience = None if plateau is None else plateau.plateau_patience
+        if plateau is not None and patience is not None and self.energy_scores:
+            best = min(self.energy_scores)
+            if best < self._plateau_best - plateau.plateau_min_delta:
+                self._plateau_best, self._plateau_wait = best, 0
+            else:
+                self._plateau_wait += 1
+        if self._stop_deadline is not None and time.time() >= self._stop_deadline:
+            self._stop_reason = "deadline"
+            return True
+        if patience is not None and self._plateau_wait >= patience:
+            self._stop_reason = "plateau"
+            return True
+        return False
+
     def _save_progress_snapshot(
         self,
         time_step: int,
@@ -907,7 +952,8 @@ class Optimizer(ABC):
 
         Args:
             time_step (int): Current optimization time step index.
-            optimizer_metadata (dict[str, Any]): Timepoint-level optimizer data.
+            optimizer_metadata (dict[str, Any]): Timepoint-level optimizer data; ``stop_reason``
+                is added once ``_should_stop`` has returned True.
         """
         expected_len = len(self.segments[0].result_sequences)
         for segment in self.segments:
@@ -923,6 +969,8 @@ class Optimizer(ABC):
         result = build_results(self.constructs, self.energy_scores)
         result["time_step"] = time_step
         result["optimizer"] = optimizer_metadata
+        if self._stop_reason is not None:
+            result["optimizer"] = {**optimizer_metadata, "stop_reason": self._stop_reason}
 
         if self.track_proposals and self._proposal_outcomes:
             result["proposal_results"] = build_proposal_results(
