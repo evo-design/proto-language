@@ -100,6 +100,7 @@ def test_search_specs_ranks_by_query_and_matches_called_tools() -> None:
     _, kind, spec = search_specs("genetic algorithm")[0]
     assert (kind, spec.key) == ("optimizer", "genetic-algorithm")
     assert "structure-composite" in {spec.key for _, _, spec in search_specs("protenix", limit=50)}
+    assert {spec.category for _, _, spec in search_specs("mutate", kind="generator")} == {"mutation"}
     assert search_specs("the of") == []
     assert {kind for _, kind, _ in search_specs("protein", kind="generator", limit=50)} == {"generator"}
     with pytest.raises(ValueError, match="limit"):
