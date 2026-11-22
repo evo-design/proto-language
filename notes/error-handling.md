@@ -52,6 +52,10 @@ Config construction errors raise.
 - Constraint and generator registry `.create()` helpers catch Pydantic `ValidationError` and reformat via `format_pydantic_error()` in `proto_language/utils/serialization.py`: `"<component> '<key>' config invalid — <field>: <msg> [got=<value>]; ..."`. Multi-field errors are joined with `; `. The constraint registry applies the same reformatting to the optional `backward_config_dict`, with prefix `"constraint '<key>' backward config invalid"`.
 - Function-entry hard checks, such as mutually exclusive fields, missing target assets, empty required lists, or invalid paths, should raise `ValueError` or `RuntimeError` naming the bad value and operation.
 
+## Time Limits
+
+`Program.run(deadline=...)` is cooperative. An optimizer that sets `_supports_early_stop` stops after its current iteration and records `stop_reason`; that truncated stage still counts as complete and is checkpointed. If the deadline has passed with stages left, `run()` raises `TimeoutError` after writing the last checkpoint, so `run(resume=True)` continues from there.
+
 ## Programming Invariants
 
 Raise for impossible states and programmer bugs. Examples:
