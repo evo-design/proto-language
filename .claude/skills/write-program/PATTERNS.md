@@ -62,7 +62,7 @@ program = Program(optimizers=[opt1, opt2], num_results=5)
 `run(checkpoint_dir=...)` keeps the latest completed stage in `stage_{i}.json`; `resume=True` continues after it (same program and seed). `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively, and `plateau_patience` / `plateau_min_delta` (MCMC, GA, gradient, rejection sampling) end a stage once the best energy stops improving. Semantics: `notes/error-handling.md` (Time Limits); files: `notes/filesystem.md` (Checkpoints).
 
 ```python
-program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)
+program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)  # TimeoutError if not finished
 program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages
 
 MCMCOptimizerConfig(num_results=1, num_steps=5000, plateau_patience=500)

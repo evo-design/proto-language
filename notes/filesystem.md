@@ -124,7 +124,7 @@ Useful public helpers:
 
 A fresh run (`resume=False`) treats `checkpoint_dir` as its own: it deletes every `stage_<n>.json` already there, logging a warning that names them, so a later resume cannot pick up another run's stages. Use a new directory per run to keep old checkpoints.
 
-A stage cut short by `run(deadline=...)` is checkpointed as complete; see `notes/error-handling.md` (Time Limits).
+A stage cut short by `run(deadline=...)` is not checkpointed, so resume reruns it; see `notes/error-handling.md` (Time Limits).
 
 ## Persistent Storage
 

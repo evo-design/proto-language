@@ -311,7 +311,8 @@ class TestCyclingOptimizerRun:
             config=components["config"],
             conditioning_fn=components["conditioning_fn"],
         )
-        Program(optimizers=[optimizer], num_results=2).run(deadline=time.time() - 1)
+        with pytest.raises(TimeoutError):
+            Program(optimizers=[optimizer], num_results=2).run(deadline=time.time() - 1)
 
         assert [entry["time_step"] for entry in optimizer.history] == [0, 1]
         assert optimizer.history[-1]["optimizer"]["stop_reason"] == "deadline"

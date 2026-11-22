@@ -331,7 +331,7 @@ class GeneticAlgorithmOptimizer(Optimizer):
             child_energies = list(self.energy_scores)
             self._select_next_population(parent_sequences, parent_energies, child_sequences, child_energies)
             self._write_results_from_population()
-            stop = self._should_stop()
+            stop = generation < self.num_steps and self._should_stop()  # The last generation is a full finish
             if generation % self.tracking_interval == 0 or generation == self.num_steps or stop:
                 self._save_ga_snapshot(generation)
                 self._log_ga_progress(generation)

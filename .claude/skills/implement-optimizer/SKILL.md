@@ -79,7 +79,7 @@ Aggregate score = weighted sum/product of scoring constraint results
 | `_save_progress_snapshot(step)` | Save current state to `self.history` |
 | `_validate_optimizer()` | Comprehensive validation (called in `__init__`) |
 | `_prepare_run()` | Reset history, prepare for fresh run |
-| `_should_stop()` | Call after each completed iteration; when True (deadline or plateau), save a final snapshot with `_save_progress_snapshot` (it records `stop_reason`) and `break`. Set `_supports_early_stop = True` on the class to opt in, otherwise the deadline is only checked between stages |
+| `_should_stop()` | Call after each completed iteration except the last; when True (deadline or plateau), save a final snapshot with `_save_progress_snapshot` (it records `stop_reason`) and `break`. Set `_supports_early_stop = True` on the class to opt in, otherwise the deadline is only checked between stages |
 | `_capture_initial_state()` | Snapshot state before run (for multi-run) |
 | `_restore_initial_state()` | Restore to captured state |
 

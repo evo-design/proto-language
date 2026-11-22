@@ -852,8 +852,9 @@ class Optimizer(ABC):
     def _should_stop(self) -> bool:
         """Return True once the armed deadline passes or the energy plateaus.
 
-        Loops call this after each completed iteration and, when it returns True, save
-        a final snapshot and break; ``_save_progress_snapshot`` then records the reason
+        Loops call this after each completed iteration except the last (a stage that ran
+        all its iterations finished, even past the deadline) and, when it returns True,
+        save a final snapshot and break; ``_save_progress_snapshot`` then records the reason
         as ``stop_reason`` in that snapshot's ``optimizer`` metadata. The first call
         sets the plateau baseline, so ``plateau_patience=n`` stops after ``n + 1`` calls
         when the energy never improves.

@@ -1521,7 +1521,8 @@ class TestSaveBest:
         opt = _make_optimizer(
             seg, unit_loss_bwd, num_steps=4, lr=0.1, save_best=True, constraint_weight_schedules=[schedule]
         )
-        Program(optimizers=[opt], num_results=1).run(deadline=time.time() - 1)
+        with pytest.raises(TimeoutError):
+            Program(optimizers=[opt], num_results=1).run(deadline=time.time() - 1)
 
         assert opt.history[-1]["time_step"] == 1
         assert opt.history[-1]["optimizer"]["stop_reason"] == "deadline"

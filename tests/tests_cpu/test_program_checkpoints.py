@@ -137,27 +137,45 @@ def test_resume_fingerprint_mismatch_raises(tmp_path: Path) -> None:
 def test_deadline_stops_after_first_iteration(kind: str, last_time_step: int) -> None:
     """A passed deadline stops after one iteration (for rejection sampling, one batch of 4 proposals)."""
     program = _make_program(num_stages=1, num_steps=1000, kind=kind)
-    program.run(deadline=time.time() - 1)
+    with pytest.raises(TimeoutError, match="cut stage 1/1 short"):
+        program.run(deadline=time.time() - 1)
     history = program.optimizers[0].history
     assert history[-1]["time_step"] == last_time_step
     assert history[-1]["optimizer"]["stop_reason"] == "deadline"
 
 
-def test_deadline_between_stages_raises_after_checkpoint(tmp_path: Path) -> None:
-    program = _make_program()
-    with pytest.raises(TimeoutError, match="Deadline reached"):
-        program.run(checkpoint_dir=tmp_path, deadline=time.time() - 1)
-    assert program.current_stage == 1
-    payload = json.loads((tmp_path / "stage_0.json").read_text())
-    assert payload["stage"] == 0
-    assert payload["histories"][0][-1]["optimizer"]["stop_reason"] == "deadline"
-    assert not (tmp_path / "stage_1.json").exists()
+def test_deadline_cut_stage_reruns_on_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stage the deadline cuts short is not checkpointed, so resume reruns it in full."""
+    reference = _make_program()
+    reference.run()
+
+    interrupted = _make_program()
+    stage_two = interrupted.optimizers[1]  # The deadline passes while stage 2 runs.
+    monkeypatch.setattr(stage_two, "_arm_stop", lambda _: setattr(stage_two, "_stop_deadline", time.time() - 1))
+    with pytest.raises(TimeoutError, match="cut stage 2/2 short"):
+        interrupted.run(checkpoint_dir=tmp_path)
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
+
+    resumed = _make_program()
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+    assert _final(resumed) == _final(reference)
+    assert "stop_reason" not in resumed.optimizers[1].history[-1]["optimizer"]
 
 
-def test_deadline_not_armed_for_optimizers_without_early_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_deadline_after_final_iteration_is_a_finish(tmp_path: Path) -> None:
+    program = _make_program(num_stages=1, num_steps=1)
+    program.run(checkpoint_dir=tmp_path, deadline=time.time() - 1)
+    assert "stop_reason" not in program.optimizers[0].history[-1]["optimizer"]
+    assert (tmp_path / "stage_0.json").exists()
+
+
+def test_deadline_between_stages_raises_after_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Optimizers that cannot stop early finish the stage; the deadline then stops the run."""
     monkeypatch.setattr(MCMCOptimizer, "_supports_early_stop", False)
-    program = _make_program(num_stages=1, num_steps=3)
-    program.run(deadline=time.time() - 1)
+    program = _make_program(num_steps=3)
+    with pytest.raises(TimeoutError, match="Deadline reached after stage 1/2"):
+        program.run(checkpoint_dir=tmp_path, deadline=time.time() - 1)
     history = program.optimizers[0].history
     assert history[-1]["time_step"] == 3
     assert "stop_reason" not in history[-1]["optimizer"]
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]

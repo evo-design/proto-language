@@ -580,8 +580,8 @@ class Program:
 
         Checkpoints are stage-boundary only: an interrupted stage reruns from its start
         on resume, which is deterministic because per-stage seeds derive from the
-        program seed. ``notes/error-handling.md`` (Time Limits) describes how the
-        deadline stops optimizers and how a stage it cuts short is resumed.
+        program seed. ``run`` returns only when every stage has finished; otherwise it
+        raises ``TimeoutError`` (see ``notes/error-handling.md``, Time Limits).
 
         Args:
             device (Literal["modal"] | None): Route GPU tool calls to Modal. Missing
@@ -599,7 +599,9 @@ class Program:
             ValueError: If ``resume`` is set without ``checkpoint_dir``, or the checkpoint's
                 stage count, optimizer types, segment lengths or seed differ from this program
                 (configs and constraints are not compared).
-            TimeoutError: If the deadline passes before the last stage starts.
+            TimeoutError: If the deadline cuts a stage short (that stage is not
+                checkpointed) or passes with stages left (after the checkpoint). Results
+                so far stay on the program, e.g. ``export(stage=...)``.
         """
         if resume and checkpoint_dir is None:
             raise ValueError("resume=True requires checkpoint_dir")
@@ -637,14 +639,15 @@ class Program:
         with dispatch_context, self._enter_compute(), self._log_duration("Program"):
             for optimizer_stage_idx in range(self.current_stage, len(self.optimizers)):
                 self.run_stage(optimizer_stage_idx, deadline=deadline)
+                stage_label = f"stage {optimizer_stage_idx + 1}/{len(self.optimizers)}"
+                # A cut-short stage is not checkpointed, so resume reruns it from its start.
+                if self.optimizers[optimizer_stage_idx]._stop_reason == "deadline":
+                    raise TimeoutError(f"Deadline cut {stage_label} short; it is not checkpointed and reruns on resume")
                 if ckpt_dir is not None:
                     self._write_checkpoint(ckpt_dir, optimizer_stage_idx)
                 remaining = len(self.optimizers) - optimizer_stage_idx - 1
                 if remaining and deadline is not None and time.time() >= deadline:
-                    raise TimeoutError(
-                        f"Deadline reached after stage {optimizer_stage_idx + 1}/{len(self.optimizers)}; "
-                        f"{remaining} stage(s) not run"
-                    )
+                    raise TimeoutError(f"Deadline reached after {stage_label}; {remaining} stage(s) not run")
 
     def _checkpoint_fingerprint(self) -> dict[str, Any]:
         """Return the light program identity a checkpoint must match to be resumed."""

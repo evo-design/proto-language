@@ -740,7 +740,7 @@ class GradientOptimizer(Optimizer):
                         best_proposals[k] = pre_update_proposals[k]
 
             # 6. At tracked steps: discretize, sync proposals→results, snapshot
-            stop = self._should_stop()
+            stop = step < self.config.num_steps and self._should_stop()  # The last step is a full finish
             if step % self.tracking_interval == 0 or step == self.config.num_steps or stop:
                 self.generator.sample()
                 self._sync_proposals_to_results()

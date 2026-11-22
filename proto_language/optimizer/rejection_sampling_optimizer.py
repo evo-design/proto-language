@@ -620,7 +620,7 @@ class RejectionSamplingOptimizer(Optimizer):
                 if self._last_saved_proposal_number != proposals_generated:
                     self._save_proposal_snapshot(proposals_generated, batch_num, batch_size - 1)
                 break
-            if self._should_stop():
+            if proposals_generated < self.num_samples and self._should_stop():  # The last batch is a full finish
                 break
 
             batch_num += 1

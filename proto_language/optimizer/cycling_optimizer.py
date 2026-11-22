@@ -431,7 +431,7 @@ class CyclingOptimizer(Optimizer):
                 self._proposal_outcomes = ["accepted"] * self.num_proposals
                 self._proposal_energy_scores = [0] * self.num_proposals
 
-            stop = self._should_stop()
+            stop = step < self.num_steps and self._should_stop()  # The last step is a full finish
             if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_progress_snapshot(
                     time_step=step,

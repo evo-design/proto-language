@@ -332,7 +332,7 @@ class MCMCOptimizer(Optimizer):
             self._select_topk_with_mcmc_acceptance(step, old_result_sequences)
 
             # Save snapshot and log at tracking interval, final step, or early stop
-            stop = self._should_stop()
+            stop = step < self.num_steps and self._should_stop()  # The last step is a full finish
             if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_progress_snapshot(
                     time_step=step,
