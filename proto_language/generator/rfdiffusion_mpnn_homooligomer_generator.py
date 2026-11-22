@@ -98,7 +98,9 @@ class RFdiffusionMPNNHomooligomerGenerator(Generator):
     """De-novo symmetric homo-oligomer generator chaining RFdiffusion3 and ProteinMPNN.
 
     Assign one tied protein segment per subunit (as many as the symmetry order). Each proposal
-    gets the tied protomer sequence and the RFdiffusion3 assembly as ``proposal.structure``.
+    gets the tied protomer sequence and the RFdiffusion3 assembly as ``proposal.structure``
+    (its chains carry RFdiffusion3's co-designed sequence, not the ProteinMPNN one, so
+    downstream structure-prediction constraints should re-fold ``proposal.sequence``).
 
     Attributes:
         batch_size (int): Number of sequences to generate per batch (always 1).
