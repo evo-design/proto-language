@@ -23,7 +23,7 @@ import numpy as np
 from proto_language.core import Constraint, Construct, Generator, Optimizer, Segment, Sequence
 from proto_language.generator import PositionWeightGenerator
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import ConfigField, PlateauStopConfig
 from proto_language.utils.sequence_matrices import (
     SequenceLogitBiasConfig,
     build_sequence_logit_bias_matrix_from_sequence,
@@ -32,7 +32,7 @@ from proto_language.utils.sequence_matrices import (
 logger = logging.getLogger(__name__)
 
 
-class CMAESOptimizerConfig(BaseOptimizerConfig):
+class CMAESOptimizerConfig(PlateauStopConfig):
     """Configuration for separable CMA-ES logit search.
 
     Attributes:
@@ -42,6 +42,8 @@ class CMAESOptimizerConfig(BaseOptimizerConfig):
         sigma0 (float): Initial global step size in logit units.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
 
     Note:
         The search dimension is ``n = L * |vocab|`` (about 4000 for a 200-residue protein),
@@ -111,6 +113,8 @@ class CMAESOptimizer(Optimizer):
         ... )
         >>> optimizer.run()
     """
+
+    _supports_early_stop = True
 
     config_class = CMAESOptimizerConfig
     config: CMAESOptimizerConfig
@@ -257,9 +261,12 @@ class CMAESOptimizer(Optimizer):
                 )
                 sigma[k] *= math.exp(c_s / d_s * (ps_norm / chi_n - 1))
 
-            if step % self.tracking_interval == 0 or step == self.config.num_steps:
+            stop = step < self.config.num_steps and self._should_stop()  # The last generation is a full finish
+            if step % self.tracking_interval == 0 or step == self.config.num_steps or stop:
                 self._snapshot(step, best, best_energies, mean.reshape(K, *shape), sigma)
                 logger.info(f"CMAESOptimizer step {step}: best energy {min(best_energies):.4f}")
+            if stop:
+                break
 
     @staticmethod
     def _initial_mean(seq: Sequence, n: int) -> np.ndarray:

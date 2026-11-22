@@ -2,13 +2,14 @@
 
 import logging
 import math
+import time
 from typing import Any
 
 import numpy as np
 import pytest
 from pydantic import BaseModel
 
-from proto_language.core import Constraint, ConstraintOutput, Construct, Segment, Sequence
+from proto_language.core import Constraint, ConstraintOutput, Construct, Program, Segment, Sequence
 from proto_language.generator import (
     PositionWeightGenerator,
     PositionWeightGeneratorConfig,
@@ -161,3 +162,21 @@ def test_filters_and_non_target_segment_per_trajectory(caplog: pytest.LogCapture
         assert result["constructs"][0]["segments"][0]["sequence"].count("W") <= 3
         assert math.isfinite(result["energy_score"])
     assert opt.energy_scores[0] == pytest.approx(0.7)
+
+
+@pytest.mark.parametrize(
+    ("config", "deadline", "reason", "last_step"),
+    [({}, -1.0, "deadline", 1), ({"sigma0": 1e-9, "plateau_patience": 1}, None, "plateau", 2)],
+)
+def test_stops_early(config: dict[str, Any], deadline: float | None, reason: str, last_step: int) -> None:
+    """A passed deadline stops after the first generation; a flat energy stops once patience runs out."""
+    gen = PositionWeightGenerator(PositionWeightGeneratorConfig(sampling_mode="argmax"))
+    opt, _ = _build(gen, num_results=1, num_steps=10, population_size=4, **config)
+    program = Program(optimizers=[opt], num_results=1, seed=0)
+    if deadline is None:
+        program.run()
+    else:
+        with pytest.raises(TimeoutError):
+            program.run(deadline=time.time() + deadline)
+
+    assert (opt.history[-1]["time_step"], opt.history[-1]["optimizer"]["stop_reason"]) == (last_step, reason)
