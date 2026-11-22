@@ -1,8 +1,11 @@
 """Structure novelty constraint: penalize Foldseek TM-score to known structures above a ceiling.
 
-Each protein proposal is folded with the configured structure predictor (``predict_structures``) and
-searched with the proto-tools ``foldseek-search`` tool, either on the public Foldseek server
-(``foldseek_config.search_mode="remote"``, default) or a local database (``"local"``).
+The ``Structure`` attached to each protein proposal is searched with the proto-tools
+``foldseek-search`` tool, either on the public Foldseek server (``foldseek_config.search_mode="remote"``,
+default) or a local database (``"local"``). Nothing is folded here: attach the structure upstream, like
+``pyrosetta-interface``, by listing a structure-predicting constraint (e.g. ``structure-plddt`` on the
+protein alone) before this one in the same stage. The whole attached structure is searched, so attach a
+single-chain fold to test one chain. A missing structure raises.
 
 - ``metric="tm_score"`` (local only; the server returns no TM-scores): 0.0 while the top
   query-normalized TM-score is at or below ``max_tm_score``, rising linearly to 1.0 at TM 1.0.
@@ -18,33 +21,26 @@ Examples:
     >>> from proto_language.constraint import ConstraintRegistry
     >>> from proto_language.core import Segment
     >>> protein = Segment(length=100, sequence_type="protein")
-    >>> c = ConstraintRegistry.create("foldseek-novelty", segments=[protein])
+    >>> fold = ConstraintRegistry.create("structure-plddt", segments=[protein], config_dict={})
+    >>> c = ConstraintRegistry.create("foldseek-novelty", segments=[protein])  # listed after ``fold``
     >>> c.config.metric  # 'evalue'
 """
 
 from typing import Any, Literal
 
-from proto_tools import Complex, FoldseekSearchConfig, FoldseekSearchInput, predict_structures, run_foldseek_search
+from proto_tools import FoldseekSearchConfig, FoldseekSearchInput, run_foldseek_search
 from pydantic import model_validator
 
-from proto_language.constraint.constraint_registry import constraint
-from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
+from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import calculate_percentage_range_deviation
-from proto_language.utils.base import ConfigField
+from proto_language.utils.base import BaseConfig, ConfigField
 
 
-class FoldseekNoveltyConfig(StructureBasedConstraintConfig):
+class FoldseekNoveltyConfig(BaseConfig):
     """Configuration for the Foldseek structure-novelty constraint.
 
-    Inherits per-tool predictor configs (``esmfold_config``, ``esmfold2_config``,
-    ``alphafold3_config``, ``boltz2_config``, ``chai1_config``, ``protenix_config``,
-    ``alphafold2_config``, ``alphafold2_binder_config``, ``opendde_config``) from
-    ``StructureBasedConstraintConfig``.
-
     Attributes:
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2']):
-            Structure predictor used to fold each proposal.
         metric (Literal['evalue', 'tm_score']): Hit statistic to score. ``evalue`` (default, works
             on the public server) is a 0/1 step best used as a filter; ``tm_score`` is graded but
             needs local search.
@@ -55,13 +51,6 @@ class FoldseekNoveltyConfig(StructureBasedConstraintConfig):
             (remote server or local) and ``local_db``.
     """
 
-    structure_tool: Literal["esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2"] = (
-        ConfigField(
-            title="Structure Prediction Tool",
-            default="esmfold",
-            description="Predictor: esmfold/esmfold2/alphafold3/boltz2/chai1/protenix/alphafold2.",
-        )
-    )
     metric: Literal["evalue", "tm_score"] = ConfigField(
         default="evalue",
         title="Metric",
@@ -99,20 +88,12 @@ class FoldseekNoveltyConfig(StructureBasedConstraintConfig):
     key="foldseek-novelty",
     label="Foldseek Structure Novelty",
     config=FoldseekNoveltyConfig,
-    description="Fold proteins and penalize Foldseek similarity (e-value or TM-score) to known structures.",
-    uses_gpu=True,
-    tools_called=[
-        "esmfold-prediction",
-        "esmfold2-prediction",
-        "alphafold3-prediction",
-        "boltz2-prediction",
-        "chai1-prediction",
-        "protenix-prediction",
-        "alphafold2-prediction",
-        "foldseek-search",
-    ],
+    description="Penalize Foldseek similarity (e-value or TM-score) of an attached structure to known structures.",
+    uses_gpu=False,
+    tools_called=["foldseek-search"],
     category="protein_structure",
     supported_sequence_types=["protein"],
+    input_labels=[InputSlot(label="Structure Carrier", requires_structure=True)],
 )
 def foldseek_novelty_constraint(
     input_sequences: list[tuple[Sequence, ...]], config: FoldseekNoveltyConfig
@@ -120,25 +101,22 @@ def foldseek_novelty_constraint(
     """Score proteins by their closest Foldseek hit (best e-value or top query TM-score).
 
     Args:
-        input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples holding one protein.
-        config (FoldseekNoveltyConfig): Metric thresholds, Foldseek search and predictor settings.
+        input_sequences (list[tuple[Sequence, ...]]): Per-proposal 1-tuples whose protein carries an
+            attached ``Structure``.
+        config (FoldseekNoveltyConfig): Metric thresholds and Foldseek search settings.
 
     Returns:
-        list[ConstraintOutput]: Score in ``[0, 1]`` (0 = novel fold). The predicted structure is
-            attached to the input. ``metadata`` carries ``best_evalue`` (None if no hits),
+        list[ConstraintOutput]: Score in ``[0, 1]`` (0 = novel fold). ``metadata`` carries ``best_evalue`` (None if no hits),
             ``top_tm_score`` (top query TM-score, None unless local), ``top_hit_id`` and ``num_hits``.
 
     Raises:
-        RuntimeError: If the structure predictor returns a different number of structures than inputs.
+        ValueError: If a proposal has no attached structure.
     """
-    complexes = [Complex(chains=[{"sequence": seq.sequence, "entity_type": "protein"}]) for (seq,) in input_sequences]
-    prediction = predict_structures(complexes, config.structure_tool, config.tool_config)
-    if len(prediction.structures) != len(input_sequences):
-        raise RuntimeError(
-            f"Foldseek novelty: expected {len(input_sequences)} predictions, got {len(prediction.structures)}."
-        )
     results: list[ConstraintOutput] = []
-    for structure in prediction.structures:
+    for (seq,) in input_sequences:
+        structure = seq.structure
+        if structure is None:
+            raise ValueError("foldseek-novelty requires the input sequence to carry an attached Structure.")
         hits = run_foldseek_search(FoldseekSearchInput(structure=structure), config.foldseek_config).hits
         best = min(hits, key=lambda hit: hit.evalue, default=None)
         tm_scores = [(hit.metrics["query_tm_score"], hit.target_id) for hit in hits if hit.metrics is not None]
@@ -155,5 +133,5 @@ def foldseek_novelty_constraint(
             "top_hit_id": top_id,
             "num_hits": len(hits),
         }
-        results.append(ConstraintOutput(score=score, metadata=metadata, structures=(structure,)))
+        results.append(ConstraintOutput(score=score, metadata=metadata))
     return results

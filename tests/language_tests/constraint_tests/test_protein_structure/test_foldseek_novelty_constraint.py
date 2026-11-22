@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 import pytest
-from proto_tools import FoldseekSearchOutput, StructurePredictionOutput
+from proto_tools import FoldseekSearchOutput
 from proto_tools.tools.structure_alignment.foldseek.foldseek_search import FoldseekHit, FoldseekHitMetrics
 
 from proto_language.constraint.protein_structure.foldseek_novelty_constraint import (
@@ -48,27 +48,18 @@ def _hit(target_id: str, query_tm: float, evalue: float = 1e-3) -> FoldseekHit:
     ],
 )
 def test_foldseek_novelty_scores_closest_hit(config, hits, expected_score):
-    """Folds the proposal, runs Foldseek with the given search mode and scores the closest hit."""
+    """Searches the attached structure with the given search mode and scores the closest hit."""
     structure = MockStructure()
-    prediction = StructurePredictionOutput(structures=[structure])
     search = FoldseekSearchOutput(ticket_id="", hits=hits, num_hits=len(hits), databases_queried=["db"], result_url="")
-    with (
-        patch(f"{_MODULE}.predict_structures", return_value=prediction),
-        patch(f"{_MODULE}.run_foldseek_search", return_value=search) as mock_search,
-    ):
-        (out,) = foldseek_novelty_constraint([(Sequence("MKTAYIAKQRQISFVK", "protein"),)], config)
+    with patch(f"{_MODULE}.run_foldseek_search", return_value=search) as mock_search:
+        (out,) = foldseek_novelty_constraint([(Sequence("MKTAYIAKQRQISFVK", "protein", structure=structure),)], config)
 
+    assert mock_search.call_args.args[0].structure is structure
     assert mock_search.call_args.args[1] is config.foldseek_config
     assert out.score == pytest.approx(expected_score)
-    assert out.structures == (structure,)
 
 
-def test_foldseek_novelty_rejects_prediction_count_mismatch():
-    """A predictor that drops a structure raises instead of misaligning hits with proposals."""
-    prediction = StructurePredictionOutput(structures=[MockStructure()])
-    seqs = [(Sequence("MKTAYIAKQRQISFVK", "protein"),), (Sequence("MKTAYIAKQRQISFVA", "protein"),)]
-    with (
-        patch(f"{_MODULE}.predict_structures", return_value=prediction),
-        pytest.raises(RuntimeError, match="expected 2 predictions, got 1"),
-    ):
-        foldseek_novelty_constraint(seqs, FoldseekNoveltyConfig())
+def test_foldseek_novelty_requires_attached_structure():
+    """A proposal without an attached structure raises instead of being folded here."""
+    with pytest.raises(ValueError, match="attached Structure"):
+        foldseek_novelty_constraint([(Sequence("MKTAYIAKQRQISFVK", "protein"),)], FoldseekNoveltyConfig())
