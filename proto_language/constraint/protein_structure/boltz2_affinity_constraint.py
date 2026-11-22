@@ -34,7 +34,10 @@ class Boltz2AffinityConstraintConfig(BaseConfig):
     Attributes:
         metric (Literal['probability', 'affinity']): ``"probability"`` scores
             ``1 - affinity_probability_binary``; ``"affinity"`` scores the predicted
-            log10 IC50 (μM) against ``target_affinity``/``affinity_tolerance``.
+            log10 IC50 (μM) against ``target_affinity``/``affinity_tolerance``. Boltz-2's authors
+            recommend the binder probability for separating binders from non-binders (hit
+            discovery) and the affinity value for ranking compounds already known to bind
+            (hit-to-lead and lead optimization).
         target_affinity (float): log10 IC50 (μM) at or below which the affinity score is 0.0
             (e.g. -1.0 = 100 nM). Used when ``metric="affinity"``.
         affinity_tolerance (float): log10 units above ``target_affinity`` at which the
