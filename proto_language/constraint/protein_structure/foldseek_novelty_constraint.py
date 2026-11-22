@@ -5,7 +5,9 @@ The ``Structure`` attached to each protein proposal is searched with the proto-t
 default) or a local database (``"local"``). Nothing is folded here: attach the structure upstream, like
 ``pyrosetta-interface``, by listing a structure-predicting constraint (e.g. ``structure-plddt`` on the
 protein alone) before this one in the same stage. The whole attached structure is searched, so attach a
-single-chain fold to test one chain. A missing structure raises.
+single-chain fold to test one chain. Filters run before scorers, so when this constraint is a
+filter the structure-predicting constraint must be a filter too (or run in an earlier stage).
+A missing structure raises.
 
 - ``metric="tm_score"`` (local only; the server returns no TM-scores): 0.0 while the top
   query-normalized TM-score is at or below ``max_tm_score``, rising linearly to 1.0 at TM 1.0.
