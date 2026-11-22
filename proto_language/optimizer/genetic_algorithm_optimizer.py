@@ -24,7 +24,7 @@ from pydantic import model_validator
 
 from proto_language.core import Constraint, Construct, Generator, GeneratorInputType, Optimizer, Segment, Sequence
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import ConfigField, PlateauStopConfig
 from proto_language.utils.pareto import (
     crowding_distance,
     energy_sort_key,
@@ -38,7 +38,7 @@ from proto_language.utils.pareto import (
 logger = logging.getLogger(__name__)
 
 
-class GeneticAlgorithmOptimizerConfig(BaseOptimizerConfig):
+class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
     """Configuration for a general genetic algorithm optimizer.
 
     Attributes:
@@ -70,6 +70,8 @@ class GeneticAlgorithmOptimizerConfig(BaseOptimizerConfig):
         preserve_parent_structure_after_crossover (bool): Keep parent structures on crossed-over children.
         tracking_interval (int): Number of generations between saved progress snapshots.
         track_proposals (bool): Whether to store proposal sequences alongside accepted results.
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
     """
 
     num_generations: int = ConfigField(
@@ -211,6 +213,7 @@ class GeneticAlgorithmOptimizer(Optimizer):
     config_class = GeneticAlgorithmOptimizerConfig
     _require_non_empty_generators = False
     config: GeneticAlgorithmOptimizerConfig
+    _supports_early_stop = True
 
     def __init__(
         self,
@@ -328,9 +331,12 @@ class GeneticAlgorithmOptimizer(Optimizer):
             child_energies = list(self.energy_scores)
             self._select_next_population(parent_sequences, parent_energies, child_sequences, child_energies)
             self._write_results_from_population()
-            if generation % self.tracking_interval == 0 or generation == self.num_steps:
+            stop = generation < self.num_steps and self._should_stop()  # The last generation is a full finish
+            if generation % self.tracking_interval == 0 or generation == self.num_steps or stop:
                 self._save_ga_snapshot(generation)
                 self._log_ga_progress(generation)
+            if stop:
+                break
 
     def _initialize_population(self) -> None:
         for segment in self.segments:
