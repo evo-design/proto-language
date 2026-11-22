@@ -168,18 +168,22 @@ class TestMCMCOptimizer:
         assert optimizer.history[-1]["optimizer"]["replica_temperatures"] == [1.0, 2.0, 5.0]
 
     def test_run_accepts_swaps_between_equal_energy_replicas(self):
-        """During run(), replicas at equal energy always swap (acceptance exp(0) = 1)."""
+        """Equal-energy replicas always swap (exp(0) = 1), including on the step that stops early."""
         _, gen, constraint, segment = _setup_mcmc_components(num_results=3, gc_target_range=(0.0, 100.0))
-        config = MCMCOptimizerConfig(num_results=3, num_steps=3, replica_temperatures=[4.0, 1.0, 2.0], seed=0)
+        config = MCMCOptimizerConfig(
+            num_results=3, num_steps=6, replica_temperatures=[4.0, 1.0, 2.0], seed=0, plateau_patience=2
+        )
         optimizer = MCMCOptimizer(
             constructs=[Construct([segment])], generators=[gen], constraints=[constraint], config=config
         )
 
         optimizer.run()
 
-        final = optimizer.history[-1]["optimizer"]
-        # Any GC is in range, so every energy is 0 and each of the 2 adjacent pairs swaps every step.
-        assert final["attempted_swap_count"] == final["accepted_swap_count"] == 6
+        final = optimizer.history[-1]
+        # Any GC is in range, so every energy is 0: the flat energy plateaus at step 3, and each of
+        # the 2 adjacent pairs swaps on steps 1-3 (the stopping step's swap runs before the stop).
+        assert (final["time_step"], final["optimizer"]["stop_reason"]) == (3, "plateau")
+        assert final["optimizer"]["attempted_swap_count"] == final["optimizer"]["accepted_swap_count"] == 6
 
     def test_score_energy(self):
         """Tests the score_energy method."""
