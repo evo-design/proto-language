@@ -167,6 +167,21 @@ class TestMCMCOptimizer:
         assert swap_steps == [3]
         assert optimizer.history[-1]["optimizer"]["replica_temperatures"] == [1.0, 2.0, 5.0]
 
+    def test_run_accepts_swaps_between_equal_energy_replicas(self):
+        """During run(), replicas at equal energy always swap (acceptance exp(0) = 1)."""
+        _, gen, constraint, segment = _setup_mcmc_components(num_results=3, gc_target_range=(0.0, 100.0))
+        config = MCMCOptimizerConfig(num_results=3, num_steps=3, replica_temperatures=[4.0, 1.0, 2.0], seed=0)
+        optimizer = MCMCOptimizer(
+            constructs=[Construct([segment])], generators=[gen], constraints=[constraint], config=config
+        )
+
+        optimizer.run()
+
+        final = optimizer.history[-1]["optimizer"]
+        assert final["replica_temperatures"] == [1.0, 2.0, 4.0]
+        # Any GC is in range, so every energy is 0 and each of the 2 adjacent pairs swaps every step.
+        assert final["swap_count"] == final["accepted_swap_count"] == 6
+
     def test_score_energy(self):
         """Tests the score_energy method."""
         optimizer, _, _, segment = _setup_mcmc_components(gc_target_range=(40.0, 60.0))
