@@ -72,7 +72,8 @@
             "term_weights": {
               "plm_nll": 1.0
             },
-            "model_checkpoint": "esmfold2-experimental-fast"
+            "model_checkpoint": "esmfold2-experimental-fast",
+            "lm_dropout": 0.5
           }
         }
       ],

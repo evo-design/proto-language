@@ -118,7 +118,8 @@ class _ESMFold2InversionBaseConfig(_ESMFold2ModelConfig):
         temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
         lm_dropout (float): Inference-time dropout over the language-model pair representation.
             Raising it diversifies trajectories across repeated runs; experimental checkpoints
-            only, 0 disables it.
+            only, 0 disables it. ``plm_nll`` alone skips the fold and ignores it; a change
+            restarts a persistent worker, so match it across constraints that share one.
     """
 
     TOOL_TERMS: ClassVar[tuple[str, ...]] = ()
@@ -536,9 +537,10 @@ def esmfold2_distogram_iptm_constraint(
 
     The proxy averages, over the ``binder_length`` sharpest binder-target pairs, how confidently
     the distogram places the pair within 22 A, mapped to ``[0, 1]``. It needs only the
-    distogram, so it is cheaper than a full structure prediction and can rank designs alongside
-    a predicted iPTM. It is meaningful only on a head reaching well past 22 A, so the config
-    rejects the production checkpoints.
+    distogram, so it is cheaper than a full structure prediction. Averaging over only
+    ``binder_length`` pairs makes shorter binders score higher, so compare designs of one length
+    and rank alongside a predicted iPTM rather than on the proxy alone. It is meaningful only on
+    a head reaching well past 22 A, so the config rejects the production checkpoints.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One binder-segment tuple per proposal.
