@@ -9,6 +9,8 @@ one ESMFold backward call per proposal.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
@@ -29,7 +31,9 @@ from proto_language.constraint.protein_structure.structure_confidence_constraint
     structure_ptm_constraint,
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    AUTO_STRUCTURE_TOOL,
     StructureBasedConstraintConfig,
+    gradient_structure_tool,
 )
 from proto_language.core import Constraint, Segment
 from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
@@ -169,7 +173,7 @@ def objective_key_for_constraint(constraint: Constraint) -> str | None:
 def unsupported_gradient_reason(constraint: Constraint) -> str | None:
     """Return targeted errors for ESMFold structure constraints outside v1 support."""
     config = config_for_constraint(constraint)
-    if config is not None and config.structure_tool == "esmfold":
+    if config is not None and gradient_structure_tool(config.structure_tool) == "esmfold":
         return (
             f"Constraint '{constraint.label}' with structure_tool='esmfold' is not differentiable in this compiler; "
             "supported ESMFold confidence gradients are structure-plddt, structure-ptm, and structure-pae."
@@ -196,6 +200,39 @@ def config_for_constraint(
     return None
 
 
+@contextmanager
+def pin_auto_structure_tool(constraints: list[Constraint]) -> Iterator[None]:
+    """Temporarily fix ``structure_tool="auto"`` ESMFold confidence constraints to the gradient predictor.
+
+    A compiled constraint is both scored and differentiated by its gradient backend, so the gradient loss
+    equals the forward score; ``"auto"`` would otherwise score some calls with a different predictor.
+    Configs are updated in place (``Constraint.function_config`` is read-only) and restored on exit, so
+    other optimizers and exports reusing the constraint still see ``"auto"``.
+
+    Args:
+        constraints (list[Constraint]): Constraints whose ``"auto"`` configs are pinned.
+    """
+    pinned: list[StructureBasedConstraintConfig | dict[str, Any]] = []
+    for constraint in constraints:
+        config = constraint.function_config
+        if objective_key_for_constraint(constraint) is None:
+            continue
+        if isinstance(config, StructureBasedConstraintConfig) and config.structure_tool == AUTO_STRUCTURE_TOOL:
+            config.structure_tool = "esmfold"  # gradient_structure_tool("auto")
+            pinned.append(config)
+        elif isinstance(config, dict) and config.get("structure_tool", AUTO_STRUCTURE_TOOL) == AUTO_STRUCTURE_TOOL:
+            config["structure_tool"] = gradient_structure_tool(AUTO_STRUCTURE_TOOL)
+            pinned.append(config)
+    try:
+        yield
+    finally:
+        for config in pinned:
+            if isinstance(config, dict):
+                config["structure_tool"] = AUTO_STRUCTURE_TOOL
+            else:
+                config.structure_tool = "auto"
+
+
 def missing_config_message(constraint: Constraint) -> str:
     """Return the standard error for constraints without parseable config."""
     return f"Constraint '{constraint.label}' must use StructureBasedConstraintConfig."
@@ -207,7 +244,7 @@ def validate_gradient_constraint(
     config: StructureBasedConstraintConfig,
 ) -> None:
     """Validate that an ESMFold confidence constraint can be differentiated."""
-    if config.structure_tool != "esmfold":
+    if gradient_structure_tool(config.structure_tool) != "esmfold":
         raise ValueError(
             f"Constraint '{constraint.label}' is not an ESMFold gradient constraint "
             f"(structure_tool={config.structure_tool!r})."

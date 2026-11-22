@@ -111,8 +111,8 @@ def test_compatibility_optimizer_filters_by_required_constraint_mode() -> None:
 
 def test_compatibility_constraint_reverses_optimizer_mode_check() -> None:
     """A discrete-only constraint pairs with every optimizer not requiring gradient mode."""
-    report = get_compatibility("constraint", "gc-content")
-    assert report.compatible_optimizers, "gc-content should pair with at least one optimizer"
+    report = get_compatibility("constraint", "max-homopolymer")
+    assert report.compatible_optimizers, "max-homopolymer should pair with at least one optimizer"
     for o_key in report.compatible_optimizers:
         o_doc = get_optimizer_doc(o_key)
         assert isinstance(o_doc.spec_metadata, OptimizerSpecMetadata)
