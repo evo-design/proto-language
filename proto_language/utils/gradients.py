@@ -1,13 +1,17 @@
-"""Gradient math utilities: mergers, norm alignment, gradient normalization.
+"""Gradient math utilities: mergers, norm alignment, gradient normalization, relaxation.
 
 Mergers expect pre-weighted gradients — the optimizer multiplies by ``Constraint.weight``
-before calling ``merge()``.
+before calling ``merge()``. ``relax_logits`` is the shared logit relaxation for
+closed-form constraint backwards.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Literal
 
 import numpy as np
+
+from proto_language.utils.scoring import softmax
 
 GradientMergerName = Literal["weighted_sum", "pcgrad", "mgda"]
 
@@ -197,3 +201,48 @@ def normalize_gradient(
         return np.asarray(gradient * np.sqrt(eff_l) / (gn + 1e-7), dtype=float)
 
     raise ValueError(f"Unknown normalize_mode: {mode}")
+
+
+# =============================================================================
+# Logit relaxation for closed-form constraint backwards
+# =============================================================================
+
+
+def relax_logits(
+    logits: np.ndarray, temperature: float, soft: float, hard: float
+) -> tuple[np.ndarray, np.ndarray, Callable[[np.ndarray], np.ndarray]]:
+    """Relax ``(L, V)`` logits the way the gradient constraints do, with its chain rule.
+
+    Follows proto-tools' ``relaxed_sequence``: ``P = softmax(logits / T)``,
+    ``U = (1 - soft) * logits + soft * P`` and ``M = (1 - hard) * U + hard * one_hot(argmax(P))``,
+    with the straight-through gradient flowing through ``P``.
+
+    Args:
+        logits (np.ndarray): ``(L, V)`` logits.
+        temperature (float): Softmax temperature ``T``.
+        soft (float): Blend from the raw logits (0) to softmax probabilities (1).
+        hard (float): Straight-through coefficient; 1 forwards a one-hot.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, Callable[[np.ndarray], np.ndarray]]: The relaxed sequence
+            ``M``, the probabilities ``P``, and a function mapping ``d(loss)/dM`` to
+            ``d(loss)/d(logits)``.
+
+    Examples:
+        >>> relaxed, probs, backward = relax_logits(np.zeros((3, 4)), temperature=1.0, soft=1.0, hard=0.0)
+        >>> relaxed[0]  # array([0.25, 0.25, 0.25, 0.25])
+        >>> backward(np.ones((3, 4)))[0]  # array([0., 0., 0., 0.]): a uniform shift cancels in the softmax
+    """
+    probs = softmax(logits / temperature)
+    relaxed = (1.0 - soft) * logits + soft * probs
+    if hard > 0.0:
+        one_hot = np.eye(probs.shape[-1])[probs.argmax(axis=-1)]
+        relaxed = (1.0 - hard) * relaxed + hard * one_hot
+
+    def backward(grad_relaxed: np.ndarray) -> np.ndarray:
+        # Raw-logit branch plus softmax Jacobian-vector product (soft and straight-through paths).
+        softmax_grad = probs * (grad_relaxed - (probs * grad_relaxed).sum(axis=-1, keepdims=True)) / temperature
+        grad: np.ndarray = (1.0 - hard) * (1.0 - soft) * grad_relaxed + ((1.0 - hard) * soft + hard) * softmax_grad
+        return grad
+
+    return relaxed, probs, backward

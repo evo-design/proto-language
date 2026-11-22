@@ -29,7 +29,7 @@ from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.core import ConstraintOutput, GradientConstraintOutput, Sequence
-from proto_language.utils import softmax
+from proto_language.utils import relax_logits
 from proto_language.utils.base import BaseConfig, ConfigField
 
 #: Entropy is reported against the 20 canonical amino acids, so a window using all of them scores 1.
@@ -81,22 +81,28 @@ def _window_means(matrix: np.ndarray, window: int) -> np.ndarray:
     return means
 
 
-def _penalty(windows: np.ndarray, min_entropy: float) -> tuple[float, np.ndarray]:
-    """Mean hinge below ``min_entropy``, and d(penalty)/d(window composition)."""
+def _penalty(windows: np.ndarray, min_entropy: float) -> tuple[float, np.ndarray, np.ndarray]:
+    """Mean hinge below ``min_entropy``, d(penalty)/d(window composition), and window entropies."""
     safe = np.clip(windows, _EPSILON, None)
     entropy = -(windows * np.log(safe)).sum(axis=-1) / _LOG_ALPHABET
     below = entropy < min_entropy
     penalty = float(np.maximum(0.0, min_entropy - entropy).mean())
     # d(entropy)/d(p) = -(log p + 1) / log(20); the hinge contributes -1 where it is active.
     gradient = np.where(below[:, None], (np.log(safe) + 1.0) / _LOG_ALPHABET, 0.0) / windows.shape[0]
-    return penalty, gradient
+    return penalty, gradient, entropy
 
 
 def _scatter(window_gradient: np.ndarray, length: int, window: int) -> np.ndarray:
-    """Spread each window's gradient back over the positions that formed it."""
-    out = np.zeros((length, window_gradient.shape[1]))
-    for start in range(window_gradient.shape[0]):
-        out[start : start + window] += window_gradient[start] / window
+    """Spread each window's gradient back over the positions that formed it.
+
+    Position ``i`` belongs to the windows starting at ``i - window + 1`` through ``i``, so its
+    gradient is a difference of the cumulative sum over window starts.
+    """
+    padded = np.concatenate([np.zeros((1, window_gradient.shape[1])), window_gradient.cumsum(axis=0)], axis=0)
+    positions = np.arange(length)
+    last_start = np.minimum(positions, window_gradient.shape[0] - 1) + 1
+    first_start = np.maximum(positions - window + 1, 0)
+    out: np.ndarray = (padded[last_start] - padded[first_start]) / window
     return out
 
 
@@ -111,11 +117,11 @@ def protein_low_complexity_gradient_backward(
 ) -> list[GradientConstraintOutput]:
     """Gradient of the windowed low-complexity penalty with respect to logits.
 
-    The relaxed sequence follows the same convention as the other gradient constraints:
-    ``P = softmax(logits / T)``, ``U = (1 - soft) * logits + soft * P``, with the straight-through
-    branch mixing in ``one_hot(argmax(P))``. Window composition is the mean of ``U`` over the
-    window, so the penalty only bites once the state sharpens -- a diffuse early state looks
-    near-uniform and carries no penalty.
+    The relaxed sequence comes from ``relax_logits``, shared with the other closed-form gradient
+    constraints: ``P = softmax(logits / T)``, ``U = (1 - soft) * logits + soft * P``, with the
+    straight-through branch mixing in ``one_hot(argmax(P))``. Window composition is the mean of
+    ``U`` over the window, so the penalty only bites once the state sharpens -- a diffuse early
+    state looks near-uniform and carries no penalty.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One single-segment tuple per proposal,
@@ -141,15 +147,9 @@ def protein_low_complexity_gradient_backward(
                 )
             )
             continue
-        probs = softmax(logits / temperature)
-        relaxed = (1.0 - soft) * logits + soft * probs
-        if hard > 0.0:
-            one_hot = np.eye(probs.shape[-1])[probs.argmax(axis=-1)]
-            relaxed = (1.0 - hard) * relaxed + hard * one_hot
-        penalty, window_gradient = _penalty(_window_means(relaxed, config.window), config.min_entropy)
-        grad_relaxed = _scatter(window_gradient, logits.shape[0], config.window)
-        softmax_grad = probs * (grad_relaxed - (probs * grad_relaxed).sum(axis=-1, keepdims=True)) / temperature
-        grad = (1.0 - hard) * (1.0 - soft) * grad_relaxed + ((1.0 - hard) * soft + hard) * softmax_grad
+        relaxed, _, backward = relax_logits(logits, temperature, soft, hard)
+        penalty, window_gradient, _ = _penalty(_window_means(relaxed, config.window), config.min_entropy)
+        grad = backward(_scatter(window_gradient, logits.shape[0], config.window))
         results.append(
             GradientConstraintOutput(gradient=(grad,), loss=penalty, metrics={"low_complexity_penalty": penalty})
         )
@@ -200,10 +200,7 @@ def protein_low_complexity_constraint(
         for position, symbol in enumerate(seq.sequence):
             if symbol in index:
                 one_hot[position, index[symbol]] = 1.0
-        windows = _window_means(one_hot, config.window)
-        penalty, _ = _penalty(windows, config.min_entropy)
-        safe = np.clip(windows, _EPSILON, None)
-        entropies = -(windows * np.log(safe)).sum(axis=-1) / _LOG_ALPHABET
+        penalty, _, entropies = _penalty(_window_means(one_hot, config.window), config.min_entropy)
         results.append(
             ConstraintOutput(
                 score=penalty,

@@ -31,7 +31,7 @@ def test_repetitive_windows_are_penalized_and_diverse_ones_are_not() -> None:
 
 
 def test_the_gradient_matches_a_finite_difference_while_the_state_is_still_soft() -> None:
-    """Checked at temperature 1, where the softmax has not saturated; see the module note."""
+    """Checked at temperature 1, where the softmax has not saturated and finite differences hold."""
     rng = np.random.default_rng(0)
     logits = rng.normal(size=(30, 20)) * 2
     logits[5:20, 3] += 10  # a low-complexity patch, so the hinge is active
