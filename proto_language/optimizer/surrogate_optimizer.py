@@ -7,10 +7,12 @@ predicts each candidate's energy with uncertainty, and only the ``evaluations_pe
 not-yet-scored candidates with the lowest lower confidence bound (``mean - beta * std``,
 exact ties broken at random) are scored with the real constraints. The surrogate is refit on
 all scored data, including the starting results. Filter-rejected candidates train it with a
-target ``INFEASIBLE_MARGIN`` above the worst finite energy, so it learns to avoid infeasible
-regions. Without any finite energy yet, a round scores a random subset. The top ``num_results``
-by real energy are kept; while fewer finite candidates exist, results include rejected
-(``inf``-energy) ones, per the worst-score contract.
+target ``INFEASIBLE_MARGIN`` finite-energy ranges above the worst finite energy, so it learns to
+avoid infeasible regions whatever the energy scale. Without any finite energy yet, a round
+scores a random subset. The top ``num_results`` by real energy are kept, with ties going to the
+current results, so a rejected (``inf``-energy) candidate never replaces a current result:
+rejected or unscored starting results stay, per the worst-score contract, until passing
+candidates displace them.
 
 Examples:
     >>> from proto_language.constraint import gc_content_constraint
@@ -51,7 +53,7 @@ ENSEMBLE_SIZE = 5
 RIDGE_ALPHA = 1.0
 """L2 regularization strength of each ridge model in the surrogate."""
 INFEASIBLE_MARGIN = 1.0
-"""Training target offset for filter-rejected candidates, above the worst finite energy."""
+"""Training target of filter-rejected candidates above the worst finite energy, in finite-energy ranges."""
 
 
 def _ensemble_predict(
@@ -186,7 +188,7 @@ class SurrogateOptimizer(Optimizer):
         self.num_rounds: int = config.num_rounds
         self.evaluations_per_round: int = config.evaluations_per_round
         # Per-segment one-hot cache keyed by sequence string, so each design is encoded once per run.
-        self._one_hot_cache: list[dict[str, np.ndarray]] = []
+        self._one_hot_cache: list[dict[str, np.ndarray]] = [{} for _ in self.segments]
 
     def run(self) -> None:
         """Run surrogate-assisted rounds, updating ``result_sequences`` with the best scored candidates."""
@@ -233,7 +235,10 @@ class SurrogateOptimizer(Optimizer):
             if not novel:
                 pass
             elif finite:
-                infeasible = max(finite) + INFEASIBLE_MARGIN
+                # Scaling by the range keeps the ranking unchanged when energies are shifted or rescaled. With
+                # a single distinct finite energy the ranking does not depend on the offset, so any value works.
+                span = max(finite) - min(finite)
+                infeasible = max(finite) + INFEASIBLE_MARGIN * (span if span > 0 else 1.0)
                 targets = np.array([e if math.isfinite(e) else infeasible for e in scored_energies])
                 features = self._features(scored_seqs + [candidates[i] for i in novel])
                 mean, std = _ensemble_predict(
@@ -283,8 +288,6 @@ class SurrogateOptimizer(Optimizer):
 
     def _features(self, designs: list[tuple[str, ...]]) -> np.ndarray:
         """One-hot encode each segment over its vocab, padded to a shared per-segment width, and concatenate."""
-        if len(self._one_hot_cache) != len(self.segments):
-            self._one_hot_cache = [{} for _ in self.segments]
         blocks = []
         for seg_idx, segment in enumerate(self.segments):
             vocab = segment.ordered_vocab()

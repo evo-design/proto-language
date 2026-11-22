@@ -107,7 +107,7 @@ def _build(seed: int = 0, num_rounds: int = 2, filtered: bool = True) -> tuple[S
 
 
 def test_rejected_candidates_train_with_infeasible_target(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Filter-rejected candidates stay in training with a target INFEASIBLE_MARGIN above the worst finite energy."""
+    """Rejected candidates train with a target INFEASIBLE_MARGIN finite-energy ranges above the worst finite energy."""
     from proto_language.optimizer import surrogate_optimizer
 
     targets: list[list[float]] = []
@@ -122,8 +122,8 @@ def test_rejected_candidates_train_with_infeasible_target(monkeypatch: pytest.Mo
     opt.run()
 
     last = targets[-1]
-    finite = [t for t in last if t <= 1.0]
-    assert any(t == max(finite) + surrogate_optimizer.INFEASIBLE_MARGIN for t in last)
+    finite = [t for t in last if t < max(last)]
+    assert max(last) == max(finite) + surrogate_optimizer.INFEASIBLE_MARGIN * (max(finite) - min(finite))
 
 
 def test_lcb_ties_are_broken_at_random(monkeypatch: pytest.MonkeyPatch) -> None:
