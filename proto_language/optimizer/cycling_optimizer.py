@@ -50,6 +50,7 @@ from proto_language.core import (
     Segment,
     Sequence,
 )
+from proto_language.generator import ProteinMPNNHomooligomerGenerator
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
 
@@ -93,7 +94,8 @@ def _create_protein_hunter_conditioning_fn(
     then uses those structures to condition inverse folding for the next iteration.
     With ``construct`` set, each proposal is folded with every construct segment as one chain
     (tied segments carry the proposal, others their result sequence) and only the target chain
-    is redesigned.
+    is redesigned; a ``proteinmpnn-homooligomer`` generator redesigns every tied chain as one
+    protomer instead.
 
     Args:
         config (CyclingOptimizerConfig): Constraint configuration controlling evaluation parameters.
@@ -110,12 +112,16 @@ def _create_protein_hunter_conditioning_fn(
 
     segments: tuple[Segment, ...] = ()
     tied: tuple[Segment, ...] = ()
-    target_chain = ""
+    redesign: list[str] = []
     if construct is not None:
         assert target_segment is not None and generator is not None  # noqa: S101 -- caller passes all three
         segments = construct.segments
         tied = generator.segments
-        target_chain = chain_label(segments.index(target_segment))
+        if isinstance(generator, ProteinMPNNHomooligomerGenerator):
+            # Tied protomers are designed jointly; the tool needs every protomer chain.
+            redesign = [chain_label(j) for j, seg in enumerate(segments) if seg in tied]
+        else:
+            redesign = [chain_label(segments.index(target_segment))]
 
     structure_tool = config.protein_hunter.structure_tool if config.protein_hunter else "boltz2"
 
@@ -158,7 +164,7 @@ def _create_protein_hunter_conditioning_fn(
         for seq, structure in zip(sequences, structures, strict=True):
             seq.structure = structure
         if segments:
-            return [InverseFoldingStructureInput(structure=s, chains_to_redesign=[target_chain]) for s in structures]
+            return [InverseFoldingStructureInput(structure=s, chains_to_redesign=redesign) for s in structures]
         return structures  # type: ignore[no-any-return]
 
     def _reset_seed_state() -> None:
@@ -234,7 +240,11 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
             Only used when ``pipeline="protein-hunter"``.
 
         fold_construct (bool): Fold the target's construct as one multi-chain complex and redesign
-            only the target chain. Requires ``pipeline``.
+            only the target chain (every tied chain with ``proteinmpnn-homooligomer``). Requires
+            ``pipeline``. Every construct segment becomes its own chain, so a construct meant as
+            one chain (e.g. binder + linker + tag) would fold as several; use it for constructs
+            whose segments are separate molecules. A ProteinMPNN ``output_chain_id`` must name
+            the target's chain label (``"A"`` for the first construct segment, ``"B"`` next, ...).
 
         verbose (bool): Whether to print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.

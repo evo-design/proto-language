@@ -14,6 +14,8 @@ from proto_language.generator import (
     LigandMPNNGeneratorConfig,
     ProteinMPNNGenerator,
     ProteinMPNNGeneratorConfig,
+    ProteinMPNNHomooligomerGenerator,
+    ProteinMPNNHomooligomerGeneratorConfig,
 )
 from proto_language.optimizer import CyclingOptimizer, CyclingOptimizerConfig
 
@@ -1180,7 +1182,7 @@ class TestCyclingOptimizerPipelineResolution:
 class TestCyclingFoldConstruct:
     """Tests for fold_construct multi-chain folding."""
 
-    def _run(self, monkeypatch, segments, tied):
+    def _run(self, monkeypatch, segments, tied, generator=None):
         import proto_tools
 
         complexes: list[Any] = []
@@ -1199,7 +1201,7 @@ class TestCyclingFoldConstruct:
 
         monkeypatch.setattr(proto_tools, "predict_structures", _fake_predict_structures)
 
-        generator = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig())
+        generator = generator or ProteinMPNNGenerator(ProteinMPNNGeneratorConfig())
         generator.assign(tied)
 
         def _fake_sample(inputs):
@@ -1236,6 +1238,15 @@ class TestCyclingFoldConstruct:
         assert [c.sequence for c in complexes[0].chains] == ["ACDEF", "ACDEF"]
         assert structure_inputs[0].chain_ids_to_redesign == ["A"]
         assert [s.sequence for s in copy_b.result_sequences] == ["WWWWW"] * 2
+
+    def test_homooligomer_generator_redesigns_every_tied_chain(self, monkeypatch):
+        """The homo-oligomer tool needs all protomer chains, not just the target's."""
+        copy_a = Segment(sequence="ACDEF", sequence_type="protein", label="a")
+        copy_b = Segment(length=5, sequence_type="protein", label="b")
+        generator = ProteinMPNNHomooligomerGenerator(ProteinMPNNHomooligomerGeneratorConfig())
+        _, structure_inputs = self._run(monkeypatch, [copy_a, copy_b], (copy_a, copy_b), generator)
+
+        assert [si.chain_ids_to_redesign for si in structure_inputs] == [["A", "B"]] * 2
 
 
 class TestCyclingProposalTracking:
