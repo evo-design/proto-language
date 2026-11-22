@@ -8,7 +8,9 @@ as a single ``+``-strand element (uppercase protein or lowercase DNA), and its
 mixed vocabulary with a zero strand-marker row. Only that single element is
 encoded: multi-element genomic context (neighbouring genes, intergenic DNA,
 minus-strand elements) is not passed to the model. The score is mean NLL (lower
-is more natural); ``score_mode="ppl"`` returns perplexity instead.
+is more natural); ``score_mode="ppl"`` returns perplexity instead. Metadata keys
+are ``glm2_``-prefixed for both backends; ``glm2_model_checkpoint`` records which
+checkpoint (gLM2 or Minerva) produced them.
 
 Examples:
     >>> from proto_language.core import Constraint, Segment
@@ -55,8 +57,9 @@ class GLM2PerplexityConfig(BaseConfig):
         model_checkpoint (Literal["tattabio/gLM2_150M", "tattabio/gLM2_650M", "gbrixi/minerva-mlm",
             "gbrixi/minerva-mlm-8k"]): gLM2 or Minerva-MLM checkpoint.
         temperature (float): Softmax temperature applied to logits. Required, no default.
-        use_ste (bool): Use straight-through estimation: a hard one-hot forward
-            pass with gradients through soft probabilities.
+        use_ste (bool): Use straight-through estimation in the gradient pass: a
+            hard one-hot forward pass with gradients through soft probabilities.
+            Discrete forward scoring always uses the hard one-hot.
         device (str): Device for model execution, for example ``"cuda"``.
         batch_size (int | None): Masked PLL variants per forward pass. ``None``
             selects the proto-tools backend default.

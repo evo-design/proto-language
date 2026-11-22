@@ -25,18 +25,25 @@ def _tool(nll: float, length: int) -> object:
     return run
 
 
+@pytest.mark.parametrize("use_ste", [True, False])
 @patch(f"{_MODULE}.run_glm2_gradient")
-def test_backward_loss_matches_forward_on_one_hot_and_slices_protein_gradient(mock_run: object) -> None:
+def test_backward_loss_matches_forward_on_one_hot_and_slices_protein_gradient(mock_run: object, use_ste: bool) -> None:
     mock_run.side_effect = _tool(1.5, 3)
     seq = Sequence("MKT", "protein")
     seq.logits = np.eye(20)[[10, 8, 16]]
-    config = GLM2PerplexityConfig(temperature=1.0, device="cpu")
+    config = GLM2PerplexityConfig(temperature=1.0, use_ste=use_ste, device="cpu")
 
     (forward,) = glm2_perplexity_constraint([(seq,)], config=config)
-    forward_candidate = mock_run.call_args[0][0].inputs[0]
+    forward_candidate, forward_config = mock_run.call_args[0]
+    forward_candidate = forward_candidate.inputs[0]
     (backward,) = glm2_perplexity_gradient_backward([(seq,)], config=config)
-    backward_candidate = mock_run.call_args[0][0].inputs[0]
+    backward_candidate, backward_config = mock_run.call_args[0]
+    backward_candidate = backward_candidate.inputs[0]
 
+    # Forward scoring is always hard one-hot so it matches the discrete score; only the
+    # backward pass follows use_ste.
+    assert forward_config.hard == 1.0
+    assert backward_config.hard == (1.0 if use_ste else 0.0)
     assert forward.score == backward.loss == 1.5
     assert forward_candidate.sequence == backward_candidate.sequence == "+MKT"
     assert forward_candidate.logits.root == backward_candidate.logits.root
@@ -59,3 +66,15 @@ def test_minerva_dna_maps_to_dna_columns_with_ppl_scaling(mock_run: object) -> N
     assert np.array(candidate.logits.root)[1, 20] == 2.0
     assert result.loss == pytest.approx(np.exp(0.5))
     np.testing.assert_allclose(result.gradient[0][0], np.arange(20.0, 24.0) * 2.0 * np.exp(0.5))
+
+
+@pytest.mark.parametrize(("sequence", "sequence_type", "invalid"), [("MKX", "protein", "'X'"), ("ACGN", "dna", "'N'")])
+@patch(f"{_MODULE}.run_glm2_gradient")
+def test_forward_rejects_symbols_outside_the_alphabet(
+    mock_run: object, sequence: str, sequence_type: str, invalid: str
+) -> None:
+    config = GLM2PerplexityConfig(temperature=1.0, device="cpu")
+
+    with pytest.raises(ValueError, match=rf"cannot score {sequence_type} symbols \[{invalid}\]"):
+        glm2_perplexity_constraint([(Sequence(sequence, sequence_type),)], config=config)
+    mock_run.assert_not_called()
