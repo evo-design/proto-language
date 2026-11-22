@@ -91,10 +91,12 @@ class MCMCOptimizerConfig(PlateauStopConfig):
 
         replica_temperatures (list[float] | None): Parallel tempering: one positive multiplier
             on the scheduled temperature per trajectory (length ``num_results``). ``None``
-            disables replica exchange. Only the coldest replica (lowest multiplier, normally
-            1.0) samples the target distribution; hotter replicas are exploration chains.
-            Results are ordered coldest-first and include the hot chains, so take index 0
-            when only target-distribution samples are wanted. Default: ``None``.
+            disables replica exchange. Each trajectory runs at ``schedule(step) x multiplier``,
+            so the replicas cool together with ``temperature_schedule``: under the default
+            exponential schedule every replica ends near ``min_temperature x multiplier``.
+            For classic parallel tempering on a fixed ladder (``max_temperature x multiplier``),
+            set ``temperature_schedule="constant"``. Results are ordered coldest-first and
+            include the hotter chains, so take index 0 for the coldest chain. Default: ``None``.
 
         swap_interval (int): Attempt replica swaps every this many steps so chains
             decorrelate between exchanges. Ignored without ``replica_temperatures``. Default: 1.
@@ -157,7 +159,7 @@ class MCMCOptimizerConfig(PlateauStopConfig):
     replica_temperatures: list[float] | None = ConfigField(
         default=None,
         title="Replica Temperatures",
-        description="Parallel-tempering temperature multipliers; only the coldest samples the target.",
+        description="Parallel-tempering multipliers on the scheduled temperature, one per trajectory.",
     )
     swap_interval: int = ConfigField(
         default=1,
@@ -205,11 +207,14 @@ class MCMCOptimizer(Optimizer):
     (lowest energy) is selected, then MH acceptance is applied to decide whether to
     accept or reject that proposal. If rejected, the trajectory keeps its previous state.
 
-    With ``replica_temperatures`` (parallel tempering), adjacent-temperature trajectories
-    exchange states every ``swap_interval`` steps. Only the coldest replica samples the
-    target distribution; the hotter ones are exploration chains. Results are ordered
-    coldest-first (index 0 is the target-distribution sample) and each snapshot records
-    ``replica_temperatures`` in result order.
+    With ``replica_temperatures`` (parallel tempering), each trajectory runs at the scheduled
+    temperature times its multiplier, and adjacent-temperature trajectories exchange states
+    every ``swap_interval`` steps. The multipliers scale the annealed temperature, so all
+    replicas cool with ``temperature_schedule`` (the default exponential schedule ends every
+    replica near ``min_temperature``); use ``temperature_schedule="constant"`` for a fixed
+    ladder. A step's swaps run before its early-stop check. Results are ordered coldest-first
+    (index 0 is the coldest chain) and each snapshot records ``replica_temperatures`` in result
+    order with ``swap_count`` and ``accepted_swap_count``.
 
     Attributes:
         num_results: Number of result sequences to optimize in parallel.
