@@ -169,10 +169,13 @@ def test_descriptor_out_of_range_raises() -> None:
         opt.run()
 
 
-@pytest.mark.parametrize(("descriptor", "match"), [("missing", "Unknown descriptor"), ("c_fraction", "is a filter")])
+@pytest.mark.parametrize(
+    ("descriptor", "match"),
+    [("missing", "Unknown descriptor"), ("c_fraction", "is a filter"), ("raw_score", "returns raw scores")],
+)
 def test_invalid_descriptor_raises(descriptor: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
-        _build([descriptor], extra=((c_fraction, 0.2),))
+        _build([descriptor], extra=((c_fraction, 0.2), (raw_score, None)))
 
 
 def test_two_descriptor_grid_with_filter() -> None:

@@ -136,7 +136,8 @@ class MAPElitesOptimizer(Optimizer):
             clear_tool_cache (int | bool | list[str]): Tool cache size limit, clear flag, or tool names.
 
         Raises:
-            ValueError: If a descriptor label is unknown or names a filter.
+            ValueError: If a descriptor label is unknown, names a filter, or names a constraint
+                that returns raw (not [0, 1]) scores, such as a perplexity constraint.
         """
         self.config = config
         super().__init__(
@@ -161,6 +162,11 @@ class MAPElitesOptimizer(Optimizer):
             if by_label[label].threshold is not None:
                 raise ValueError(
                     f"Descriptor constraint {label!r} is a filter; descriptors must be scoring constraints"
+                )
+            if getattr(by_label[label].function, "_constraint_allow_raw_scores", False):
+                # Raw scores (e.g. perplexity NLL) are not bounded to [0, 1], so they cannot be binned.
+                raise ValueError(
+                    f"Descriptor constraint {label!r} returns raw scores; descriptors must score in [0, 1]"
                 )
             self._descriptors.append(by_label[label])
         self._fitness_constraints = [
