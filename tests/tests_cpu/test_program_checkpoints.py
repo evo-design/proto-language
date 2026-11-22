@@ -224,6 +224,9 @@ def test_same_program_resumes_after_deadline(tmp_path: Path, monkeypatch: pytest
 
     program.run(checkpoint_dir=tmp_path, resume=True)
     assert program.current_stage == 2
+    # The rerun stage's history starts over instead of keeping the cut-short attempt's entries.
+    assert [h["time_step"] for h in stage_two.history] == list(range(6))
+    assert all("stop_reason" not in h["optimizer"] for h in stage_two.history)
 
 
 def test_deadline_after_final_iteration_is_a_finish(tmp_path: Path) -> None:

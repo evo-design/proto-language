@@ -768,8 +768,10 @@ class Program:
         self.restore_state(payload["state"], stage_index=stage + 1)
         self._stage_results = payload["stage_results"]
         self._restore_result_metadata(self._stage_results[stage])
-        for opt, history in zip(self.optimizers, payload["histories"], strict=False):
-            opt.history = history
+        histories = payload["histories"]
+        # Later stages rerun from their start, so drop any history a cut-short attempt left on this object.
+        for idx, opt in enumerate(self.optimizers):
+            opt.history = histories[idx] if idx < len(histories) else []
         # JSON stores non-finite energies as null; restore them as inf (rejected proposals).
         self.optimizers[stage].energy_scores = [
             float("inf") if score is None else score for score in payload["energy_scores"]
