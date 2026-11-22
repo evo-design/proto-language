@@ -622,8 +622,9 @@ class Program:
                 apps deploy when first called; CPU tools continue to run locally.
             checkpoint_dir (Path | str | None): Directory for the ``stage_{i}.json``
                 checkpoint, rewritten atomically after each completed stage (only the
-                latest is kept). A fresh (non-resume) run first deletes, with a warning,
-                any ``stage_<n>.json`` already there. None writes nothing.
+                latest is kept). A fresh (non-resume) run warns that any ``stage_<n>.json``
+                already there will be replaced when its first stage completes. None writes
+                nothing.
             resume (bool): Continue after the last checkpointed stage in
                 ``checkpoint_dir`` (starts fresh if none exists).
             deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
@@ -662,13 +663,15 @@ class Program:
             assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
             self._load_checkpoint(ckpt_dir, fingerprint)
         elif ckpt_dir is not None:
-            # A fresh run owns the directory: drop earlier runs' stages so a later resume cannot pick them up.
-            stale = sorted(_checkpoint_files(ckpt_dir).values())
-            if stale:
-                names = ", ".join(path.name for path in stale)
-                logger.warning(f"Fresh run (resume=False) deleting earlier checkpoint(s) in {ckpt_dir}: {names}")
-            for path in stale:
-                path.unlink()
+            # A fresh run owns the directory, but _write_checkpoint replaces earlier runs' files only once
+            # its first stage completes, which leaves time to abort a run started without resume=True.
+            existing = sorted(_checkpoint_files(ckpt_dir).values())
+            if existing:
+                names = ", ".join(path.name for path in existing)
+                logger.warning(
+                    f"Fresh run (resume=False): existing checkpoint(s) in {ckpt_dir} ({names}) "
+                    "will be replaced when the first stage completes"
+                )
 
         seed_str = f", seed={self.seed}" if self.seed is not None else ""
         logger.info(f"Running program: {len(self.optimizers)} stage(s), num_results={self.num_results}{seed_str}")

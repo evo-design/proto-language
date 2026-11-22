@@ -124,7 +124,7 @@ Useful public helpers:
 
 The fingerprint is taken when `run()` starts and covers the seed, `num_results`, promotion, segment labels/lengths, and per stage the optimizer class and config, generator classes and configs, and constraint labels, functions, weights, thresholds, and configs. Config fields that may change between runs of the same program without changing results (`device`, `verbose`, `prediction_timeout`) are left out. Resuming with a checkpoint whose fingerprint differs raises a `ValueError` naming each differing field, e.g. `fingerprint.stages[0].config.num_steps: checkpoint=5, program=6`.
 
-A fresh run (`resume=False`) treats `checkpoint_dir` as its own: it deletes every `stage_<n>.json` already there, logging a warning that names them, so a later resume cannot pick up another run's stages. Use a new directory per run to keep old checkpoints.
+A fresh run (`resume=False`) treats `checkpoint_dir` as its own. It logs a warning naming any `stage_<n>.json` already there, and those files are deleted when its first stage's checkpoint is written, so a run started without `resume=True` by mistake can be aborted before then without losing them. If the fresh run stops before its first checkpoint, the old files stay: a later resume of a different program raises on the fingerprint, and a resume of the same program from them is equivalent to resuming its own run, since stages are deterministic given the seed. Use a new directory per run to keep old checkpoints.
 
 A stage cut short by `run(deadline=...)` is not checkpointed, so resume reruns it; see `notes/error-handling.md` (Time Limits).
 

@@ -119,12 +119,19 @@ def test_resume_restores_infinite_energies_for_promotion(tmp_path: Path) -> None
     assert resumed.current_stage == 2
 
 
-def test_fresh_run_clears_earlier_checkpoints(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_fresh_run_replaces_earlier_checkpoints_after_first_stage(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     (tmp_path / "stage_5.json").write_text("{}")
-    with caplog.at_level(logging.WARNING, logger="proto_language.core.program"):
-        _make_program(num_stages=1).run(checkpoint_dir=tmp_path)
+    crashing = _make_program(num_stages=1)
+    crashing.optimizers[0].run = _crash  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING, logger="proto_language.core.program"), pytest.raises(RuntimeError):
+        crashing.run(checkpoint_dir=tmp_path)
+    assert any("will be replaced" in r.message and "stage_5.json" in r.message for r in caplog.records)
+    assert (tmp_path / "stage_5.json").exists()  # Nothing is deleted before a stage completes.
+
+    _make_program(num_stages=1).run(checkpoint_dir=tmp_path)
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
-    assert any("deleting earlier checkpoint(s)" in r.message and "stage_5.json" in r.message for r in caplog.records)
 
 
 @pytest.mark.parametrize(
