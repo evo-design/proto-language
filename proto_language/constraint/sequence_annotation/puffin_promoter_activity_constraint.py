@@ -36,9 +36,12 @@ class PuffinPromoterActivityConfig(BaseConfig):
 
     Attributes:
         left_context (str): Upstream DNA padding supplied to Puffin (default all ``N``). In
-            gradient mode ``N`` context only matches the forward under ``soft=1, hard=0`` (the
-            ``GradientOptimizer`` default); supply A/C/G/T context for schedules with ``hard > 0``.
-        right_context (str): Downstream DNA padding supplied to Puffin; same ``N`` caveat.
+            gradient mode the context is always relaxed with the design, so every step needs
+            ``soft=1`` or ``hard=1``: schedules that start at ``soft < 1`` with ``hard=0`` (e.g.
+            ``germinal_logit_preset``) fail at their first step. ``N`` context further needs
+            ``soft=1, hard=0`` (the ``GradientOptimizer`` default); supply A/C/G/T context for
+            schedules with ``hard > 0``.
+        right_context (str): Downstream DNA padding supplied to Puffin; same gradient-mode caveats.
         track_names (list[str]): Puffin output channels to score.
         score_interval (tuple[int, int] | None): Target-relative interval to score.
         direction (Literal['maximize', 'minimize']): Whether high or low signal is preferred.
