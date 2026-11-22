@@ -6,6 +6,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from proto_tools import (
+    ESMFold2BinderGradientConfig,
     ESMFold2BinderGradientOutput,
     ESMFold2BinderGradientResult,
     ESMFold2BinderTermGradient,
@@ -82,12 +83,15 @@ def test_backward_forwards_the_schedule_and_composes_weighted_terms() -> None:
 
 
 def test_forward_scores_the_one_hot_sequence_without_gradients() -> None:
-    config = ESMFold2InversionBinderConfig(target_sequence=_TARGET, target_hotspot_ids=["T3"])
+    config = ESMFold2InversionBinderConfig(target_sequence=_TARGET, target_hotspot_ids=["T3"], seed=5)
     with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool) as mock_run:
         (forward,) = esmfold2_inversion_binder_constraint([(_protein(),)], config)
     tool_input, tool_config = mock_run.call_args[0]
     assert (tool_config.soft, tool_config.hard, tool_config.compute_gradient) == (1.0, 1.0, False)
     assert tool_input.inputs[0].target_hotspot_ids == ["T3"]
+    assert tool_config.seed == 5
+    assert tool_config.model_checkpoint == "esmfold2-experimental-fast"
+    assert tool_config.plm_passes == ESMFold2BinderGradientConfig().plm_passes
     assert forward.score == pytest.approx(10.0)  # the tool's default terms at weight 1: 2 + 3 + 5
     assert forward.metadata["globularity"] == 5.0
 
@@ -98,11 +102,43 @@ def test_forward_scores_the_one_hot_sequence_without_gradients() -> None:
         ({"term_weights": {"critic": 1.0}}, "unknown ESMFold2 terms"),
         ({"term_weights": {"epitope": 1.0}}, "requires target_hotspot_ids"),
         ({"term_weights": {}}, "at least 1 item"),
+        ({"term_weights": {"inter_contact": -1.0}}, "finite and non-negative"),
+        ({"term_weights": {"inter_contact": float("nan")}}, "finite and non-negative"),
+        ({"term_weights": {"inter_contact": float("inf")}}, "finite and non-negative"),
+        ({"model_checkpoint": "esmfold2"}, "inter_contact term needs a distogram"),
+        ({"model_checkpoint": "esmfold2-fast"}, "inter_contact term needs a distogram"),
     ],
 )
 def test_invalid_binder_config_raises(kwargs: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         ESMFold2InversionBinderConfig(target_sequence=_TARGET, **kwargs)
+
+
+def test_production_heads_are_accepted_without_interface_terms() -> None:
+    binder = ESMFold2InversionBinderConfig(
+        target_sequence=_TARGET, model_checkpoint="esmfold2", term_weights={"intra_contact": 1.0, "globularity": 0.0}
+    )
+    chain = ESMFold2InversionConfig(model_checkpoint="esmfold2-fast")
+    assert (binder.model_checkpoint, chain.model_checkpoint) == ("esmfold2", "esmfold2-fast")
+
+
+def test_program_seed_reaches_the_tool_in_both_modes() -> None:
+    config = ESMFold2InversionBinderConfig(target_sequence=_TARGET)
+    segment = Segment(sequence=_protein().sequence, sequence_type="protein")
+    segment.proposal_sequences = [_protein()]
+    constraint = Constraint(
+        inputs=[segment],
+        function=esmfold2_inversion_binder_constraint,
+        function_config=config,
+        backward=esmfold2_inversion_binder_gradient_backward,
+        backward_config=config.model_copy(),
+    )
+    constraint._set_program_seed(7)
+    with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool) as mock_run:
+        constraint.evaluate()
+        constraint.compute_gradient()
+    assert [call.args[1].seed for call in mock_run.call_args_list] == [7, 7]
+    assert [call.args[1].compute_gradient for call in mock_run.call_args_list] == [False, True]
 
 
 def _fake_tool_with_proxy(inputs: Any, config: Any) -> ESMFold2BinderGradientOutput:
@@ -121,16 +157,23 @@ def test_forward_metadata_carries_the_distogram_iptm_proxy() -> None:
 
 
 def test_distogram_iptm_constraint_scores_one_minus_the_proxy_without_gradients() -> None:
-    config = ESMFold2DistogramIptmConfig(target_sequence=_TARGET)
+    config = ESMFold2DistogramIptmConfig(target_sequence=_TARGET, seed=11)
     with patch(f"{_MODULE}.run_esmfold2_inversion_binder_gradient", side_effect=_fake_tool_with_proxy) as mock_run:
         outputs = esmfold2_distogram_iptm_constraint(
             [(Sequence("ACDEF", "protein"),), (Sequence("WY", "protein"),)], config
         )
     tool_input, tool_config = mock_run.call_args[0]
-    assert tool_config.compute_gradient is False
+    assert (tool_config.compute_gradient, tool_config.seed) == (False, 11)
+    assert tool_config.model_checkpoint == "esmfold2-experimental-fast"
     assert [candidate.target_sequence for candidate in tool_input.inputs] == [_TARGET, _TARGET]
     assert [out.score for out in outputs] == pytest.approx([0.7, 0.7])
     assert outputs[0].metadata == {"distogram_iptm_proxy": pytest.approx(0.3)}
+
+
+@pytest.mark.parametrize("checkpoint", ["esmfold2", "esmfold2-fast"])
+def test_distogram_iptm_rejects_production_heads(checkpoint: str) -> None:
+    with pytest.raises(ValueError, match="distogram iPTM proxy needs a distogram"):
+        ESMFold2DistogramIptmConfig(target_sequence=_TARGET, model_checkpoint=checkpoint)
 
 
 # Single-chain inversion
@@ -157,14 +200,14 @@ def _fake_chain_tool(inputs: Any, config: Any) -> ESMFold2InversionGradientOutpu
 
 
 def test_single_chain_backward_forwards_the_schedule_and_composes_weighted_terms() -> None:
-    config = ESMFold2InversionConfig(term_weights={"globularity": 2.0, "plm_nll": 0.5})
+    config = ESMFold2InversionConfig(term_weights={"globularity": 2.0, "plm_nll": 0.5}, seed=3)
     with patch(f"{_MODULE}.run_esmfold2_inversion_gradient", side_effect=_fake_chain_tool) as mock_run:
         outputs = esmfold2_inversion_gradient_backward(
             [(_protein(),), (_protein("WYV"),)], config=config, temperature=0.3, soft=0.7, hard=0.2
         )
     tool_input, tool_config = mock_run.call_args[0]
     assert (tool_input.temperature, tool_config.soft, tool_config.hard) == (0.3, 0.7, 0.2)
-    assert tool_config.compute_gradient is True
+    assert (tool_config.compute_gradient, tool_config.seed) == (True, 3)
     assert [term.id for term in tool_config.gradient_terms] == ["globularity", "plm_nll"]
     expected = 2.0 * 5.0 + 0.5 * 7.0
     assert [out.loss for out in outputs] == pytest.approx([expected, expected])

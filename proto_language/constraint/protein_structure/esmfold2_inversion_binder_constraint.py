@@ -5,6 +5,11 @@ fixed target and ``esmfold2-inversion`` designs a single chain alone; both are d
 score discrete sequences with the same weighted term sum their backward differentiates.
 ``esmfold2-distogram-iptm`` scores discrete binders by the distogram interface-confidence proxy.
 
+All three fold with ``esmfold2-experimental-fast`` by default. The production heads
+(``esmfold2``, ``esmfold2-fast``) return 64 distogram bins over 2-22 angstroms, so the 22
+angstrom interface cutoff keeps 63 of 64 bins and ``inter_contact`` and the proxy decay into
+the entropy of the whole distogram; those two reject a production head.
+
 Examples:
     >>> from proto_language.core import Constraint, Segment
     >>> binder = Segment(length=60, sequence_type="protein")
@@ -16,6 +21,7 @@ Examples:
     >>> scores = c.evaluate()  # list[float], one per proposal; lower = better binder
 """
 
+import math
 from collections.abc import Callable
 from typing import Any, ClassVar, TypeVar
 
@@ -43,6 +49,10 @@ from proto_language.utils.base import BaseConfig, ConfigField
 
 _TOOL_FIELDS = ESMFold2BinderGradientConfig.model_fields
 
+#: Checkpoints whose distogram head stops at the 22 angstrom interface cutoff (64 bins over
+#: 2-22 angstroms), so interface terms read off it measure distogram entropy, not contact.
+_PRODUCTION_CHECKPOINTS = frozenset({"esmfold2", "esmfold2-fast"})
+
 #: ``(logits, alphabet)`` per candidate.
 _Matrices = list[tuple[list[list[float]], str]]
 
@@ -55,20 +65,39 @@ def _default_weights(
     return {term.id: 1.0 for term in terms}
 
 
+def _reject_production_head(checkpoint: str, scored: str) -> None:
+    """Raise if ``checkpoint``'s distogram does not reach past the 22 angstrom interface cutoff."""
+    if checkpoint in _PRODUCTION_CHECKPOINTS:
+        raise ValueError(
+            f"{scored} needs a distogram reaching past its 22 angstrom cutoff, but {checkpoint!r} "
+            "stops at 22 angstroms; use an 'esmfold2-experimental' checkpoint (128 bins to 52)"
+        )
+
+
 class _ESMFold2ModelConfig(BaseConfig):
     """ESMFold2 model settings shared by every constraint in this module.
 
     Attributes:
-        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with. Prefer an
-            ``experimental`` checkpoint for contact and interface terms: its distogram reaches
-            52 angstroms rather than 22, so a contact cutoff still masks most of the range.
+        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with. Defaults to
+            ``esmfold2-experimental-fast`` rather than the tool's ``esmfold2-fast``: its
+            distogram reaches 52 angstroms rather than 22, so contact cutoffs still mask most
+            of the range. ``inter_contact`` and the distogram iPTM proxy reject the production
+            heads.
+        seed (int | None): Seed for checkpoint loading, dropout and mask draws; a program seed
+            overrides it.
         device (str): Device used for ESMFold2 inference.
     """
 
     model_checkpoint: ESMFold2Checkpoint = ConfigField(
-        default="esmfold2",
+        default="esmfold2-experimental-fast",
         title="Model Checkpoint",
-        description="ESMFold2 variant; prefer an 'experimental' checkpoint for contact and interface terms.",
+        description="ESMFold2 variant; interface terms need an 'experimental' head (52 angstrom range).",
+    )
+    seed: int | None = ConfigField(
+        default=None,
+        ge=0,
+        title="Random Seed",
+        description="Seed for checkpoint loading, dropout and mask draws; a program seed overrides it.",
     )
     device: str = ConfigField(
         default="cuda",
@@ -81,8 +110,8 @@ class _ESMFold2InversionBaseConfig(_ESMFold2ModelConfig):
     """Settings shared by the ESMFold2 inversion constraints.
 
     Attributes:
-        term_weights (dict[str, float]): Weight per tool term to compose.
-        plm_passes (int): Mask draws for the pseudo-perplexity term.
+        term_weights (dict[str, float]): Finite, non-negative weight per tool term to compose.
+        plm_passes (int): Mask draws for the pseudo-perplexity term; defaults to the tool's.
         temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
         lm_dropout (float): Inference-time dropout over the language-model pair representation.
             Raising it diversifies trajectories across repeated runs; experimental checkpoints
@@ -94,10 +123,10 @@ class _ESMFold2InversionBaseConfig(_ESMFold2ModelConfig):
     term_weights: dict[str, float] = ConfigField(
         min_length=1,
         title="Term Weights",
-        description="Weight per tool term to compose.",
+        description="Finite, non-negative weight per tool term to compose.",
     )
     plm_passes: int = ConfigField(
-        default=1,
+        default=_TOOL_FIELDS["plm_passes"].default,
         ge=1,
         title="PLM Passes",
         description="Mask draws for the pseudo-perplexity term.",
@@ -118,10 +147,15 @@ class _ESMFold2InversionBaseConfig(_ESMFold2ModelConfig):
 
     @model_validator(mode="after")
     def validate_term_names(self) -> "_ESMFold2InversionBaseConfig":
-        """Reject terms outside the tool's catalog."""
+        """Reject terms outside the tool's catalog and weights that are negative or not finite."""
         unknown = sorted(set(self.term_weights) - set(self.TOOL_TERMS))
         if unknown:
             raise ValueError(f"unknown ESMFold2 terms {unknown}; choose from {list(self.TOOL_TERMS)}")
+        invalid = {
+            name: weight for name, weight in self.term_weights.items() if not math.isfinite(weight) or weight < 0
+        }
+        if invalid:
+            raise ValueError(f"term_weights must be finite and non-negative, got {invalid}")
         return self
 
 
@@ -132,13 +166,15 @@ class ESMFold2InversionBinderConfig(_ESMFold2InversionBaseConfig):
         target_sequence (str): Fixed target chain in canonical one-letter amino acids.
         target_hotspot_ids (list[str] | None): Target residues to contact, such as ``"L15"``.
             Required when ``term_weights`` includes ``"epitope"``.
-        term_weights (dict[str, float]): Weight per tool term to compose; keys must be in the
-            tool's catalog (``inter_contact``, ``epitope``, ``intra_contact``, ``globularity``,
-            ``plm_nll``). Defaults to the tool's default terms at weight 1.
+        term_weights (dict[str, float]): Finite, non-negative weight per tool term to compose;
+            keys must be in the tool's catalog (``inter_contact``, ``epitope``,
+            ``intra_contact``, ``globularity``, ``plm_nll``). Defaults to the tool's default
+            terms at weight 1. ``inter_contact`` requires an experimental checkpoint.
         epitope_contact_distance (float): Distance in angstroms defining a hotspot contact.
-        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with; prefer an
-            experimental head for contact and interface terms.
-        plm_passes (int): Mask draws for the pseudo-perplexity term.
+        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant, ``esmfold2-experimental-fast``
+            by default; ``inter_contact`` rejects the production heads, whose distogram stops
+            at 22 angstroms.
+        plm_passes (int): Mask draws for the pseudo-perplexity term; defaults to the tool's.
         temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
         lm_dropout (float): Inference-time pair-representation dropout; experimental only.
     """
@@ -168,10 +204,12 @@ class ESMFold2InversionBinderConfig(_ESMFold2InversionBaseConfig):
     )
 
     @model_validator(mode="after")
-    def validate_epitope(self) -> "ESMFold2InversionBinderConfig":
-        """Reject an epitope term without hotspots."""
+    def validate_binder_terms(self) -> "ESMFold2InversionBinderConfig":
+        """Reject an epitope term without hotspots and an interface term on a production head."""
         if "epitope" in self.term_weights and not self.target_hotspot_ids:
             raise ValueError("the epitope term requires target_hotspot_ids")
+        if "inter_contact" in self.term_weights:
+            _reject_production_head(self.model_checkpoint, "the inter_contact term")
         return self
 
 
@@ -179,12 +217,12 @@ class ESMFold2InversionConfig(_ESMFold2InversionBaseConfig):
     """Configuration for the single-chain ESMFold2 inversion constraint.
 
     Attributes:
-        term_weights (dict[str, float]): Weight per tool term to compose; keys must be in the
-            tool's catalog (``intra_contact``, ``globularity``, ``plm_nll``). Defaults to the
-            tool's default terms at weight 1.
-        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with; prefer an
-            experimental head for contact and interface terms.
-        plm_passes (int): Mask draws for the pseudo-perplexity term.
+        term_weights (dict[str, float]): Finite, non-negative weight per tool term to compose;
+            keys must be in the tool's catalog (``intra_contact``, ``globularity``,
+            ``plm_nll``). Defaults to the tool's default terms at weight 1.
+        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant, ``esmfold2-experimental-fast``
+            by default; the production heads are accepted, since no term reads an interface.
+        plm_passes (int): Mask draws for the pseudo-perplexity term; defaults to the tool's.
         temperature (float): Fallback softmax temperature; optimizer schedules take precedence.
         lm_dropout (float): Inference-time pair-representation dropout; experimental only.
     """
@@ -262,6 +300,7 @@ def _run_and_compose(
         "compute_gradient": compute_gradient,
         "soft": soft,
         "hard": hard,
+        "seed": config.seed,
         "device": config.device,
     }
     composed: list[tuple[float, dict[str, Any], np.ndarray | None]] = []
@@ -449,14 +488,21 @@ class ESMFold2DistogramIptmConfig(_ESMFold2ModelConfig):
 
     Attributes:
         target_sequence (str): Fixed target chain in canonical one-letter amino acids.
-        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant to fold with; prefer an
-            experimental head for contact and interface terms.
+        model_checkpoint (ESMFold2Checkpoint): ESMFold2 variant, ``esmfold2-experimental-fast``
+            by default; the production heads are rejected, since their distogram stops at the
+            proxy's 22 angstrom cutoff.
     """
 
     target_sequence: str = ConfigField(
         title="Target Sequence",
         description="Fixed target chain in canonical one-letter amino acids.",
     )
+
+    @model_validator(mode="after")
+    def validate_checkpoint(self) -> "ESMFold2DistogramIptmConfig":
+        """Reject a production head, whose range ends at the proxy's cutoff."""
+        _reject_production_head(self.model_checkpoint, "the distogram iPTM proxy")
+        return self
 
 
 @constraint(
@@ -479,7 +525,8 @@ def esmfold2_distogram_iptm_constraint(
     The proxy averages, over the ``binder_length`` sharpest binder-target pairs, how confidently
     the distogram places the pair within 22 A, mapped to ``[0, 1]``. It needs only the
     distogram, so it is cheaper than a full structure prediction and can rank designs alongside
-    a predicted iPTM.
+    a predicted iPTM. It is meaningful only on a head reaching well past 22 A, so the config
+    rejects the production checkpoints.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): One binder-segment tuple per proposal.
@@ -515,6 +562,7 @@ def esmfold2_distogram_iptm_constraint(
             compute_gradient=False,
             soft=1.0,
             hard=1.0,
+            seed=config.seed,
             device=config.device,
         ),
     )
