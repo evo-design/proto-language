@@ -46,11 +46,19 @@ class SpliceSiteConfig(BaseConfig):
             ``pangolin``. Pangolin predicts a single P(splice) per position, so
             donor and acceptor sites are both scored on that channel (tissue mean).
         donor_pos (list[int]): Zero-indexed donor position(s) in the concatenated target.
+            Each tool reads its probability at its own anchor base: SpliceAI2 scores the donor
+            at the intron's first base and the acceptor at its last base, while SpliceAI and
+            Pangolin anchors are model-specific. With ``peak_search_radius=0`` a one-base
+            anchor difference scores the wrong base, so check positions (or use a radius of
+            1-2) when switching ``splice_tool``.
         acceptor_pos (list[int]): Zero-indexed acceptor position(s) in the concatenated target.
         direction (Literal['max', 'min']): ``max`` rewards splice sites at the
             positions (presence); ``min`` penalizes them (absence).
-        reduction (Literal['mean', 'min']): Combine per-site penalties by
-            ``mean`` or by the worst site (``min``: every site must satisfy the direction).
+        reduction (Literal['mean', 'min']): Combine per-site penalties: ``mean`` averages
+            every donor and acceptor site equally; ``min`` takes the worst single site, so
+            every site must satisfy the direction. This differs from
+            ``splice-transformer-intron-boundary``, which first averages donors and acceptors
+            separately, then takes the mean (``mean``) or the weaker (``min``) of the two groups.
         peak_search_radius (int): Max-probability window (+/- positions) around each
             site; 0 scores exactly at the requested index.
         left_context (str): Optional genomic DNA placed 5' of the target. SpliceAI and
@@ -86,7 +94,7 @@ class SpliceSiteConfig(BaseConfig):
     reduction: Literal["mean", "min"] = ConfigField(
         title="Site Reduction",
         default="mean",
-        description="Combine per-site penalties: 'mean' or 'min' (worst site decides)",
+        description="Combine per-site penalties: 'mean' over all sites or 'min' (worst single site decides)",
     )
     peak_search_radius: int = ConfigField(
         title="Peak Search Radius",
@@ -219,6 +227,11 @@ def splice_site_constraint(
             raise ValueError(f"splice-site position {max_pos} is outside the target of length {len(target)}.")
 
     left, right = config.left_context, config.right_context
+    if config.splice_tool == "spliceai2" and not (left or right):
+        logger.warning(
+            "splice-site: spliceai2 without left_context/right_context predicts near-zero probabilities "
+            "on short targets; supply real genomic flanks."
+        )
     if config.splice_tool == "pangolin":
         # Pangolin scores only positions with PANGOLIN_FLANK bp on both sides; N-pad the rest.
         left = "N" * max(0, PANGOLIN_FLANK - len(left)) + left

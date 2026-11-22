@@ -67,13 +67,14 @@ def _spliceai2_out(seqs: list[str], donor: float, acceptor: float) -> SimpleName
     )
 
 
-def test_spliceai2_mean_reduction_uses_separate_channels():
+def test_spliceai2_mean_reduction_uses_separate_channels(caplog):
     config = SpliceSiteConfig(splice_tool="spliceai2", donor_pos=[2], acceptor_pos=[12])
     fake = lambda inputs, cfg: _spliceai2_out(inputs.sequences, donor=0.8, acceptor=0.4)  # noqa: E731
     with patch(f"{MODULE}.run_spliceai2_predict", side_effect=fake):
         (result,) = splice_site_constraint(_inputs(), config)
     assert result.score == pytest.approx(1 - (0.8 + 0.4) / 2)
     assert result.metadata["acceptor_probs"] == pytest.approx([0.4])
+    assert "spliceai2 without left_context/right_context" in caplog.text
 
 
 def test_spliceai2_peak_search_radius():
