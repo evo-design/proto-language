@@ -2,8 +2,8 @@
 
 Provides the ``map-elites`` optimization strategy. One or two scoring constraints are
 named as descriptors; their normalized scores are binned into a grid of cells and do
-not count toward fitness. Fitness is the summed energy of the remaining scoring
-constraints, and filters still reject; a descriptor may carry weight 0. Each iteration
+not count toward fitness. Fitness is the sum of the remaining scoring constraints'
+weighted scores, and filters still reject; a descriptor may carry weight 0. Each iteration
 mutates randomly chosen elites with the stage's generators and keeps, per cell, the
 lowest-energy candidate. The run returns up to ``num_results`` distinct elites chosen by
 farthest-point sampling over cell coordinates (starting from the best elite), so the
@@ -28,6 +28,7 @@ from typing import Any, final
 from proto_language.core import Constraint, Construct, Generator, Optimizer, Sequence
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from proto_language.utils.pareto import metadata_sequence_for_constraint
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +159,14 @@ class MAPElitesOptimizer(Optimizer):
                     f"Descriptor constraint {label!r} is a filter; descriptors must be scoring constraints"
                 )
             self._descriptors.append(by_label[label])
+        self._fitness_constraints = [
+            c for c in self.constraints if c.threshold is None and c.label not in config.descriptor_constraints
+        ]
+        if not self._fitness_constraints:
+            logger.warning(
+                "MAP-Elites has no scoring constraint outside the descriptors; every elite has fitness 0, "
+                "so each cell keeps its first design."
+            )
         self.archive: dict[Cell, Elite] = {}
 
     def run(self) -> None:
@@ -194,29 +203,36 @@ class MAPElitesOptimizer(Optimizer):
     def _score_and_insert(self) -> None:
         """Score the proposal pool and place each accepted proposal in its descriptor cell.
 
-        Descriptor scores are read from each proposal's constraint metadata, which is written
-        even when the compiler groups scorers into one backend call.
+        Descriptor and fitness scores are read from each proposal's constraint metadata,
+        which is written even when the compiler groups scorers into one backend call.
+        Fitness sums the weighted scores of the non-descriptor scoring constraints.
 
         Raises:
             ValueError: If a descriptor score falls outside [0, 1].
         """
         self.score_energy()
         bins = self.config.bins_per_descriptor
+        population = [s.proposal_sequences for s in self.segments]
+        segments = list(self.segments)
+
+        def score_of(constraint: Constraint, i: int) -> Any:
+            sequence = metadata_sequence_for_constraint(population, segments, constraint, i)
+            return sequence._constraints_metadata[constraint.label]["score"]
+
         for i, outcome in enumerate(self._proposal_outcomes):
             if outcome != "accepted":
                 continue
             cell: list[int] = []
             scores: list[float] = []
-            fitness = self.energy_scores[i]
             for constraint in self._descriptors:
-                score = constraint.inputs[0].proposal_sequences[i]._constraints_metadata[constraint.label]["score"]
+                score = score_of(constraint, i)
                 if score is None or not 0.0 <= score <= 1.0:
                     raise ValueError(f"Descriptor {constraint.label!r} score {score} is outside [0, 1]")
-                fitness -= score * constraint.weight
                 scores.append(score)
                 cell.append(min(int(score * bins), bins - 1))
-            sequences = [copy.deepcopy(s.proposal_sequences[i]) for s in self.segments]
-            self._insert(tuple(cell), sequences, fitness, scores)
+            fitness = sum(score_of(c, i) * c.weight for c in self._fitness_constraints)
+            sequences = [copy.deepcopy(pool[i]) for pool in population]
+            self._insert(tuple(cell), sequences, float(fitness), scores)
 
     def _insert(self, cell: Cell, sequences: list[Sequence], fitness: float, descriptor_scores: list[float]) -> None:
         """Place a candidate in ``cell`` if the cell is empty or its elite has higher energy.

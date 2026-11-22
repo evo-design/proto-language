@@ -126,6 +126,11 @@ def test_unknown_descriptor_raises() -> None:
         _build(["missing"])
 
 
+def test_all_scorers_as_descriptors_warns(caplog: pytest.LogCaptureFixture) -> None:
+    _build(["gc", "a"])
+    assert "no scoring constraint outside the descriptors" in caplog.text
+
+
 def test_descriptors_survive_compiler_grouping(monkeypatch: pytest.MonkeyPatch) -> None:
     compiler = importlib.import_module("proto_language.optimizer.constraint_compiler")
 
@@ -146,3 +151,12 @@ def test_zero_weight_descriptor_bins_without_entering_fitness() -> None:
     assert len(opt.archive) > 1
     for (seq,), energy, _ in opt.archive.values():
         assert energy == pytest.approx(seq.sequence.count("A") / len(seq.sequence))
+
+
+def test_fitness_sums_non_descriptor_scores_exactly() -> None:
+    opt = _build(["gc"], num_iterations=1)
+    opt._prepare_run()
+    opt.segments[0].proposal_sequences = [Sequence("AACTTTTTTTTT", sequence_type="dna")]
+    opt._score_and_insert()
+    # (1/12 + 2/12) - 1/12 != 2/12 in floats, so energy minus descriptor terms would miss this.
+    assert opt.archive[(0,)][1] == 2 / 12
