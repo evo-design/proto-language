@@ -47,7 +47,7 @@ Examples:
 
 from collections.abc import Sequence as SequenceABC
 from logging import getLogger
-from typing import Any, Literal, get_args
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 from proto_tools import (
@@ -481,20 +481,9 @@ class ProteinProteinIpsaeConfig(StructureBasedConstraintConfig):
         description="Complex predictor that emits a per-residue PAE matrix; auto uses esmfold2.",
     )
 
-    @field_validator("structure_tool", mode="before")
-    @classmethod
-    def _explain_protein_only_tool(cls, value: Any) -> Any:
-        """Say why a predictor without an aligned PAE matrix is refused.
-
-        Overrides the base validator, whose message is about nucleic-acid complexes.
-        """
-        if value in _NO_ALIGNED_PAE_TOOLS:
-            allowed = get_args(cls.model_fields["structure_tool"].annotation)
-            raise ValueError(
-                f"{value!r} cannot score protein-protein ipSAE: {_NO_ALIGNED_PAE_TOOLS[value]}. "
-                f"Use one of: {', '.join(allowed)}."
-            )
-        return value
+    _refused_tool_reasons: ClassVar[dict[str, str]] = {
+        tool: f"cannot score protein-protein ipSAE: {reason}" for tool, reason in _NO_ALIGNED_PAE_TOOLS.items()
+    }
 
 
 def _directional_ipsae(

@@ -163,40 +163,38 @@ def test_structure_preparation_users_declare_its_tools():
 
 
 def test_structure_tool_choices_are_in_tools_called():
-    """Constraints that fold with any offered predictor list each one's prediction tool.
+    """Every constraint with a ``structure_tool`` lists the tools each offered choice can call.
 
-    Covers the DNA constraints that narrow ``structure_tool`` and the structure-similarity
-    constraints, which pass the chosen tool straight to ``predict_structures``. The confidence
-    constraints (which drop tools lacking a metric) and the AF2-binder-only geometry constraints
-    declare a deliberate subset and are not checked here. ``run_info.json`` records the versions
-    of exactly these tools, so a missing entry drops a predictor the run used.
+    Configs narrow ``structure_tool`` to the predictors a constraint can run, so the choices are the
+    contract: ``auto`` can resolve to ESMFold2 or (for ligand chains) Boltz-2, a predictor to its
+    ``-prediction`` tool, and the AF2 binder backend to its de novo or template-redesign gradient tool.
     """
     from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
 
     from proto_language.constraint.protein_structure.structure_constraint_config import (
         AUTO_DEFAULT_TOOL,
-        StructureBasedConstraintConfig,
-    )
-    from proto_language.constraint.protein_structure.structure_similarity_constraint import (
-        StructureSimilarityConfig,
+        AUTO_LIGAND_TOOL,
     )
 
-    base = StructureBasedConstraintConfig.model_fields["structure_tool"].annotation
+    af2_binder_tools = {"alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"}
+    # The distogram loss compares against a binder template, so only the redesign tool can run.
+    only_redesign = {"structure-distogram-cce"}
     checked, missing = [], {}
     for spec in ConstraintRegistry.list_all():
         field = spec.config_model.model_fields.get("structure_tool")
         if field is None:
             continue
-        narrowed_dna = "dna" in (spec.supported_sequence_types or []) and field.annotation != base
-        if not (narrowed_dna or issubclass(spec.config_model, StructureSimilarityConfig)):
-            continue
         checked.append(spec.key)
-        tools = {AUTO_DEFAULT_TOOL if tool == "auto" else tool for tool in get_args(field.annotation)}
-        expected = {f"{tool}-prediction" for tool in tools if tool in SP_TOOL_MAP}
+        expected: set[str] = set()
+        for choice in get_args(field.annotation):
+            predictors = [AUTO_DEFAULT_TOOL, AUTO_LIGAND_TOOL] if choice == "auto" else [choice]
+            expected |= {f"{tool}-prediction" for tool in predictors if tool in SP_TOOL_MAP}
+            if choice == "alphafold2_binder":
+                expected |= {"alphafold2-binder-redesign-gradient"} if spec.key in only_redesign else af2_binder_tools
         if expected - set(spec.tools_called):
             missing[spec.key] = sorted(expected - set(spec.tools_called))
-    assert {"protein-dna-ipsae", "structure-rmsd", "structure-tmscore"} <= set(checked)
-    assert not missing, f"tools_called omits offered predictors: {missing}"
+    assert {"protein-dna-ipsae", "structure-rmsd", "structure-plddt", "structure-contact"} <= set(checked)
+    assert not missing, f"tools_called omits tools an offered structure_tool can call: {missing}"
 
 
 def test_constraint_categories_are_snake_case():
