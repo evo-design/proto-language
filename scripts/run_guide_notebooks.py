@@ -18,7 +18,7 @@ Typical usage::
     python scripts/run_guide_notebooks.py
 
     # Execute + clean one notebook
-    python scripts/run_guide_notebooks.py --only building-constraints
+    python scripts/run_guide_notebooks.py --only using-constraints
 
     # Clean only, without executing (fast; for notebooks that need a GPU/cloud)
     python scripts/run_guide_notebooks.py --clear-only
@@ -228,7 +228,7 @@ def main() -> int:
     ap.add_argument(
         "--only",
         default=None,
-        help="Substring filter on notebook stem (e.g. 'building-constraints')",
+        help="Substring filter on notebook stem (e.g. 'using-constraints')",
     )
     ap.add_argument(
         "--timeout",

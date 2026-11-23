@@ -35,7 +35,6 @@ from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.dna_binding_structure_helper import resolve_structure_paths
 from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
 from proto_language.core import ConstraintOutput, Sequence
-from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import ConfigField
 
 logger = logging.getLogger(__name__)
@@ -62,13 +61,14 @@ class _BaseDNAMotifSpecificityConfig(StructureBasedConstraintConfig):
             DNA chains exist (forward strand is typically 0).
         scoring_mode (Literal['cross_entropy', 'sliding_logprob']): Motif scoring mode
             (fixed-index cross-entropy or sliding-window log-prob).
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde']): Structure-prediction tool (must be DNA-capable).
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3']): Structure-prediction tool (must be DNA-capable).
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
     """
@@ -103,7 +103,7 @@ class _BaseDNAMotifSpecificityConfig(StructureBasedConstraintConfig):
         default="sliding_logprob",
         description="Motif scoring: fixed-index cross_entropy or sliding-window log-prob.",
     )
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde"] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
@@ -178,7 +178,7 @@ class NAMPNNMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         dna_chain_label (int): Canonical DNA chain label for motif indexing (fwd strand typically 0).
         scoring_mode (Literal['cross_entropy', 'sliding_logprob']): Fixed-index cross-entropy or sliding log-prob.
         na_mpnn_config (NAMPNNSpecificityConfig): Tool config for na-mpnn-specificity predictions.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde']): Structure-prediction tool (must be DNA-capable).
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3']): Structure-prediction tool (must be DNA-capable).
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -188,6 +188,7 @@ class NAMPNNMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
     na_mpnn_config: NAMPNNSpecificityConfig = ConfigField(
@@ -212,7 +213,7 @@ class DeepPBSMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         dna_chain_label (int): Canonical DNA chain label for motif indexing (fwd strand typically 0).
         scoring_mode (Literal['cross_entropy', 'sliding_logprob']): Fixed-index cross-entropy or sliding log-prob.
         deeppbs_config (DeepPBSSpecificityConfig): Tool config for deeppbs-specificity predictions.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde']): Structure-prediction tool (must be DNA-capable).
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3']): Structure-prediction tool (must be DNA-capable).
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -222,6 +223,7 @@ class DeepPBSMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
     deeppbs_config: DeepPBSSpecificityConfig = ConfigField(
@@ -330,14 +332,11 @@ def _evaluate_motif_specificity(
     config: _BaseDNAMotifSpecificityConfig,
     run_specificity: Callable[[list[str]], Any],
     source_method: str,
-    soft_fail_on_tool_error: bool = False,
 ) -> list[ConstraintOutput]:
     """Shared implementation for NA-MPNN and DeepPBS motif specificity constraints.
 
-    Structure resolution and the prediction-count check raise (batch-level
-    failures). Only the specificity tool call is soft-failable: when
-    ``soft_fail_on_tool_error`` is set, a tool crash degrades every candidate to
-    the worst score with an explanatory metadata key instead of raising.
+    Structure resolution, the specificity tool call, and the prediction-count
+    check are batch-level, so their failures raise.
     """
     if not input_sequences:
         return []
@@ -348,19 +347,7 @@ def _evaluate_motif_specificity(
         tool_config=config.tool_config,
     )
 
-    try:
-        tool_output = run_specificity(pdb_paths)
-    except Exception as exc:
-        if not soft_fail_on_tool_error:
-            raise
-        logger.warning("%s motif specificity tool call failed; assigning worst score: %s", source_method, exc)
-        return [
-            ConstraintOutput(
-                score=MAX_ENERGY, metadata={"source_method": source_method, f"{source_method}_error": str(exc)}
-            )
-            for _ in input_sequences
-        ]
-
+    tool_output = run_specificity(pdb_paths)
     results = list(tool_output.results)
     if len(results) != len(input_sequences):
         raise RuntimeError("Specificity tool returned a mismatched number of predictions.")
@@ -503,9 +490,8 @@ def deeppbs_motif_specificity_constraint(
 ) -> list[ConstraintOutput]:
     """Specificity score from DeepPBS predicted base-preference matrices.
 
-    Same scoring as the NA-MPNN constraint, but with DeepPBS predictions. If the
-    DeepPBS tool call fails, every candidate receives the worst score with an
-    explanatory metadata key rather than crashing (structure prediction still raises).
+    Same scoring as the NA-MPNN constraint, but with DeepPBS predictions. A failed
+    DeepPBS call raises, as for NA-MPNN.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-candidate tuples (protein +
@@ -525,5 +511,4 @@ def deeppbs_motif_specificity_constraint(
         config=config,
         run_specificity=_run,
         source_method="deeppbs",
-        soft_fail_on_tool_error=True,
     )
