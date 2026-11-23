@@ -97,7 +97,7 @@ def test_config_consistency(config_model: type):
 def list_of_all_tools_called() -> list[tuple[str, str]]:
     """List ``(component_key, tool_key)`` for every ``tools_called`` entry."""
     specs = [*ConstraintRegistry.list_all(), *GeneratorRegistry.list_all(), *OptimizerRegistry.list_all()]
-    return [(spec.key, tool_key) for spec in specs for tool_key in getattr(spec, "tools_called", None) or []]
+    return [(spec.key, tool_key) for spec in specs for tool_key in spec.tools_called]
 
 
 @pytest.mark.parametrize("component_key, tool_key", list_of_all_tools_called())
@@ -113,6 +113,23 @@ def test_tools_called_are_registered(component_key: str, tool_key: str):
     assert tool_key in valid_tool_keys, (
         f"{component_key} declares tools_called={tool_key!r}, which is not a ToolRegistry key."
     )
+
+
+def test_structure_preparation_users_declare_its_tools():
+    """Components that run ``prepare_structures_for_proposals`` list the packers it can call."""
+    from proto_language.constraint.protein_structure import structure_preparation
+
+    users = []
+    for spec in [*ConstraintRegistry.list_all(), *GeneratorRegistry.list_all()]:
+        impl = getattr(spec, "function", None) or getattr(spec, "generator_class", None)
+        module = inspect.getmodule(impl)
+        if (
+            getattr(module, "prepare_structures_for_proposals", None)
+            is structure_preparation.prepare_structures_for_proposals
+        ):
+            users.append(spec.key)
+            assert {"fampnn-pack", "ligandmpnn-sample"} <= set(spec.tools_called), spec.key
+    assert {"metal3d-probability", "mpnn-mutation"} <= set(users)
 
 
 def test_constraint_categories_are_snake_case():

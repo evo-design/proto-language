@@ -336,6 +336,8 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
     label="Cycling Optimizer",
     config=CyclingOptimizerConfig,
     description="Alternates a conditioning step with a generation step each cycle to drive feedback loops such as Protein Hunter (structure prediction -> inverse folding), keeping proposals that pass the filter constraints.",
+    # The protein-hunter pipeline folds each cycle with its structure_tool (CyclingStructureTool).
+    tools_called=["boltz2-prediction", "chai1-prediction", "alphafold3-prediction"],
     targets_single_segment=True,
 )
 @final

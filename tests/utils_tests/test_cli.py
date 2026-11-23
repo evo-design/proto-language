@@ -153,6 +153,14 @@ def test_docs_default_groups_shared_category(capsys: pytest.CaptureFixture[str])
     assert "[structure_prediction]" not in out
 
 
+def test_optimizer_docs_list_the_tools_it_calls(capsys: pytest.CaptureFixture[str]) -> None:
+    """Optimizers that call tools themselves (cycling folds each cycle) surface them like components."""
+    code, out, _ = _run(capsys, "optimizer", "docs", "cycling")
+    assert code == 0
+    assert "### Tools (3, all `structure_prediction`)" in out
+    assert "boltz2-prediction" in out
+
+
 def test_docs_no_tools_suppresses_section(capsys: pytest.CaptureFixture[str]) -> None:
     """``--no-tools`` drops the per-tool summary section entirely."""
     code, out, _ = _run(capsys, "constraint", "docs", "mpnn-perplexity", "--no-tools")

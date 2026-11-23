@@ -24,12 +24,17 @@ class OptimizerSpec(BaseSpec):
         description (str): Short description of the optimizer.
         uses_gpu (bool): Whether this component requires GPU resources.
         config_model (type[BaseModel]): Pydantic model class for the component configuration.
+        tools_called (list[str]): Tool keys the optimizer itself calls, besides its constraints' and generators'.
         targets_single_segment (bool): Whether this optimizer operates on a single segment at a time.
         compatible_generators (list[str] | None): Generator keys this optimizer accepts. None means any generator.
         required_constraint_mode (Literal["discrete", "gradient"] | None): If set, all constraints must support this mode.
         optimizer_class (type[Optimizer]): Optimizer subclass implementing the optimization logic.
     """
 
+    tools_called: list[str] = Field(
+        title="Tools Called",
+        description="Tool keys the optimizer itself calls (e.g. 'boltz2-prediction'), beyond its components'",
+    )
     targets_single_segment: bool = Field(
         default=False,
         title="Targets Single Segment",
@@ -139,6 +144,7 @@ class OptimizerRegistry(BaseRegistry[OptimizerSpec]):
         config: type[BaseModel],
         description: str,
         uses_gpu: bool = False,
+        tools_called: list[str] | None = None,
         targets_single_segment: bool = False,
         compatible_generators: list[str] | None = None,
         required_constraint_mode: Literal["discrete", "gradient"] | None = None,
@@ -154,6 +160,8 @@ class OptimizerRegistry(BaseRegistry[OptimizerSpec]):
             config (type[BaseModel]): Pydantic model class for configuration validation
             description (str): Readable description
             uses_gpu (bool): If True, optimizer requires GPU for computation
+            tools_called (list[str] | None): Tool keys the optimizer itself calls, besides those of
+                its constraints and generators (e.g. a structure predictor in its own loop).
             targets_single_segment (bool): If True, optimizer operates on a single target segment
             compatible_generators (list[str] | None): Generator keys this optimizer accepts.
                 None means any generator.
@@ -187,6 +195,7 @@ class OptimizerRegistry(BaseRegistry[OptimizerSpec]):
                 config_model=config,
                 optimizer_class=optimizer_class,
                 uses_gpu=uses_gpu,
+                tools_called=tools_called or [],
                 targets_single_segment=targets_single_segment,
                 compatible_generators=compatible_generators,
                 required_constraint_mode=required_constraint_mode,

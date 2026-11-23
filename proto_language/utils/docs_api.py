@@ -139,6 +139,10 @@ class OptimizerSpecMetadata(BaseModel):
         default=None,
         description="Constraint mode every paired constraint must support; None accepts either.",
     )
+    tools_called: list[str] = Field(
+        default_factory=list,
+        description="proto-tools keys the optimizer itself calls, besides its constraints' and generators'.",
+    )
 
 
 SpecMetadata = ConstraintSpecMetadata | GeneratorSpecMetadata | OptimizerSpecMetadata
@@ -348,6 +352,7 @@ def get_optimizer_doc(identifier: str) -> ComponentDoc:
             targets_single_segment=spec.targets_single_segment,
             compatible_generators=list(spec.compatible_generators) if spec.compatible_generators else None,
             required_constraint_mode=spec.required_constraint_mode,
+            tools_called=list(spec.tools_called),
         ),
     )
 
