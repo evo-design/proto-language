@@ -94,6 +94,7 @@ def test_specificity_wrong_sequence_type():
 # --- Scoring ---
 
 
+@pytest.mark.slow
 @pytest.mark.uses_env
 def test_splice_transformer_tissue_specificity():
     """Test that tissue specificity can be computed correctly."""
@@ -138,6 +139,7 @@ def test_splice_transformer_all_tissues():
     assert 0.0 <= results[0].score <= 1.0, "Score must be between 0 and 1, inclusive"
 
 
+@pytest.mark.slow
 @pytest.mark.uses_env
 def test_splice_transformer_intron_boundary_cpu():
     """Test that intron boundary computation can be computed correctly."""
@@ -183,6 +185,7 @@ def test_splice_transformer_intron_boundary_gpu():
 # --- Metadata propagation ---
 
 
+@pytest.mark.slow
 @pytest.mark.uses_env
 def test_boundary_metadata_propagation():
     """Metadata should be carried on each ConstraintOutput."""
@@ -205,6 +208,7 @@ def test_boundary_metadata_propagation():
     assert "total_splice_score" in results[0].metadata
 
 
+@pytest.mark.slow
 @pytest.mark.uses_env
 def test_specificity_metadata_propagation():
     """Metadata should be carried on each ConstraintOutput."""
