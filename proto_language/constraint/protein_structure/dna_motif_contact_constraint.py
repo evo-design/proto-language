@@ -140,7 +140,7 @@ class DNAMotifContactCountConfig(StructureBasedConstraintConfig):
             decide whether a protein residue and a DNA motif position are in contact.
         dna_atom_scope (Literal["base", "any", "backbone"]): Which DNA atoms are eligible for
             motif contacts: base atoms only, any atom, or backbone atoms only.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde']): Structure-prediction tool.
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3']): Structure-prediction tool.
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -150,6 +150,7 @@ class DNAMotifContactCountConfig(StructureBasedConstraintConfig):
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
     dna_indices: list[int] = ConfigField(
@@ -191,7 +192,7 @@ class DNAMotifContactCountConfig(StructureBasedConstraintConfig):
         default="base",
         description="Which DNA atoms are considered for motif contacts.",
     )
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde"] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",

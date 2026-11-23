@@ -552,3 +552,29 @@ def test_genetic_algorithm_constrained_dominance_changes_survivors() -> None:
 
     assert survivors(False) == ["good", "ok"]
     assert survivors(True) == ["bad", "ok"]
+
+
+@pytest.mark.parametrize(
+    ("unique_results", "first_results", "final_results"),
+    [(False, ["AAAA", "AAAA", "AAAA"], ["AAAA", "AAAA", "AAAA"]), (True, ["AAAA", "CCCC"], ["AAAA"])],
+)
+def test_genetic_algorithm_unique_results_returns_distinct_population_members(
+    unique_results: bool, first_results: list[str], final_results: list[str]
+) -> None:
+    """Results skip population duplicates, returning fewer when too few distinct members exist."""
+    segment = Segment(sequence="AAAA", sequence_type="dna", label="dna")
+    segment.result_sequences = [Sequence(s, "dna") for s in ["AAAA", "AAAA", "CCCC", "GGGG"]]
+    constraint = Constraint(inputs=[segment], function=target_a_constraint, function_config=TargetAConfig())
+    config = GeneticAlgorithmOptimizerConfig(
+        num_generations=1, population_size=4, num_results=3, crossover_rate=0.0, unique_results=unique_results, seed=0
+    )
+    optimizer = GeneticAlgorithmOptimizer(
+        constructs=[Construct([segment])], generators=[], constraints=[constraint], config=config
+    )
+
+    Program(optimizers=[optimizer], num_results=3, compute=nullcontext()).run()
+
+    initial = [result["constructs"][0]["segments"][0]["sequence"] for result in optimizer.history[0]["results"]]
+    assert initial == first_results
+    assert [sequence.sequence for sequence in segment.result_sequences] == final_results
+    assert len(optimizer.energy_scores) == len(final_results)

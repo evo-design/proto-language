@@ -2,8 +2,8 @@
 
 This module provides standardized configuration classes for constraints that
 use structure prediction tools (ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1,
-Protenix, OpenDDE, the general AlphaFold2 multimer predictor, and the AlphaFold2
-binder-design backend).
+Protenix, OpenDDE, RF3, the general AlphaFold2 multimer predictor, and the
+AlphaFold2 binder-design backend).
 """
 
 from collections.abc import Mapping
@@ -18,6 +18,7 @@ from proto_tools import (
     ESMFoldConfig,
     OpenDDEConfig,
     ProtenixConfig,
+    RF3Config,
 )
 from proto_tools.utils import AminoAcid
 from pydantic import PrivateAttr, field_validator, model_validator
@@ -365,6 +366,7 @@ PredictorConfig = (
     | Chai1Config
     | ProtenixConfig
     | OpenDDEConfig
+    | RF3Config
     | AlphaFold2Config
 )
 StructureToolConfig = PredictorConfig | AlphaFold2BinderStructureConfig
@@ -398,7 +400,7 @@ class StructureBasedConstraintConfig(BaseConfig):
     the structure_tool field with a narrower Literal type.
 
     Attributes:
-        structure_tool (Literal['auto', 'esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2', 'alphafold2_binder']): Tool to use for structure prediction. Supported options:
+        structure_tool (Literal['auto', 'esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3', 'alphafold2', 'alphafold2_binder']): Tool to use for structure prediction. Supported options:
             - "esmfold": ESMFold (Meta AI)
             - "esmfold2": ESMFold2 (Biohub) — all-atom, complex-capable
             - "alphafold3": AlphaFold 3 (Google DeepMind)
@@ -406,6 +408,7 @@ class StructureBasedConstraintConfig(BaseConfig):
             - "chai1": Chai-1 (Chai Discovery)
             - "protenix": Protenix (ByteDance)
             - "opendde": OpenDDE
+            - "rf3": RoseTTAFold3 (IPD)
             - "alphafold2": AlphaFold2 general multimer structure predictor (forward-only)
             - "alphafold2_binder": AlphaFold2 binder-design backend (target + binder)
             - "auto": chosen from the chains being predicted: Boltz2 when any chain is a
@@ -434,6 +437,9 @@ class StructureBasedConstraintConfig(BaseConfig):
         opendde_config (OpenDDEConfig): Configuration for OpenDDE structure prediction.
             Used when ``structure_tool == "opendde"``.
 
+        rf3_config (RF3Config): Configuration for RF3 structure prediction.
+            Used when ``structure_tool == "rf3"``.
+
         alphafold2_config (AlphaFold2Config): Configuration for the general AlphaFold2
             multimer structure predictor. Used when ``structure_tool == "alphafold2"``.
 
@@ -456,6 +462,7 @@ class StructureBasedConstraintConfig(BaseConfig):
         "chai1",
         "protenix",
         "opendde",
+        "rf3",
         "alphafold2",
         "alphafold2_binder",
     ] = ConfigField(
@@ -498,6 +505,11 @@ class StructureBasedConstraintConfig(BaseConfig):
         default_factory=OpenDDEConfig,
         title="OpenDDE Configuration",
         description="Configuration for OpenDDE structure prediction.",
+    )
+    rf3_config: RF3Config = ConfigField(
+        default_factory=RF3Config,
+        title="RF3 Configuration",
+        description="Configuration for RF3 structure prediction.",
     )
     alphafold2_config: AlphaFold2Config = ConfigField(
         default_factory=AlphaFold2Config,
@@ -547,6 +559,7 @@ class StructureBasedConstraintConfig(BaseConfig):
             "chai1": self.chai1_config,
             "protenix": self.protenix_config,
             "opendde": self.opendde_config,
+            "rf3": self.rf3_config,
             "alphafold2": self.alphafold2_config,
             "alphafold2_binder": self.alphafold2_binder_config,
         }

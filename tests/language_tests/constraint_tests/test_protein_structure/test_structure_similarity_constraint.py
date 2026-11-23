@@ -6,7 +6,7 @@ from typing import NamedTuple
 from unittest.mock import patch
 
 import pytest
-from proto_tools import AlphaFold3Config, Boltz2Config, Chai1Config
+from proto_tools import AlphaFold3Config, BFactorType, Boltz2Config, Chai1Config, TMalignMetrics, TMalignOutput
 from proto_tools.utils.standalone_helpers_source.standalone_helpers import resolve_weights_dir
 from pydantic import ValidationError
 
@@ -127,7 +127,8 @@ class TestESMFoldRMSDConstraint:
         assert _imperfect_match("rmsd", "esmfold") > 0.0
 
     def test_unconfident_match(self):
-        assert _unconfident_match("rmsd", "esmfold") == 1.0
+        with pytest.raises(ValueError, match="below min_target_plddt"):
+            _unconfident_match("rmsd", "esmfold")
 
     def test_pdb_file_target(self):
         """Test loading from PDB file. Underlying implementation logic is same.
@@ -275,7 +276,8 @@ class TestESMFoldTMscoreConstraint:
 
     @pytest.mark.uses_gpu
     def test_unconfident_match(self):
-        assert _unconfident_match("tmscore", "esmfold") == 1.0
+        with pytest.raises(ValueError, match="below min_target_plddt"):
+            _unconfident_match("tmscore", "esmfold")
 
     @pytest.mark.uses_gpu
     def test_plddt_threshold_filtering(self):
@@ -299,7 +301,7 @@ class TestESMFoldTMscoreConstraint:
         config_strict = StructureTMScoreConfig(
             target_chains=[CRO_SEQ],
             structure_tool="esmfold",
-            plddt_threshold=0.999,  # ESMFold normalizes by 100, so pLDDT is 0-1.
+            plddt_threshold=0.999,  # 0-1 scale for every predictor.
         )
         score_strict = structure_tmscore_constraint(
             [(Sequence(CRO_SEQ, "protein"),)],
@@ -435,7 +437,7 @@ class TestESMFold2SimilarityBridge:
     """ESMFold2 folds similarity targets with a native ``plddt`` key.
 
     ``_prepare_target_structure`` must bridge ``plddt`` → ``avg_plddt`` or
-    structure-rmsd / -tmscore silently return MAX_ENERGY for every proposal.
+    structure-rmsd / -tmscore reject the target as having no pLDDT.
     """
 
     def test_rmsd_esmfold2_target_uses_plddt(self):
@@ -448,7 +450,6 @@ class TestESMFold2SimilarityBridge:
             patch(f"{sim}.run_pymol_rmsd_alignment", return_value=SimpleNamespace(rmsd=1.0)),
         ):
             [result] = structure_rmsd_constraint([(Sequence(CRO_SEQ, "protein"),)], config)
-        assert result.metadata.get("reason") != "unconfident_target"
         assert "rmsd_val" in result.metadata
 
 
@@ -462,13 +463,75 @@ class TestMinTargetPlddtNormalization:
 
     SIM = "proto_language.constraint.protein_structure.structure_similarity_constraint"
 
-    def test_low_confidence_0_100_target_rejected(self):
-        """A 0-100 target pLDDT of 40.0 (norm 0.4) is below 0.6 and must be rejected."""
-        config = StructureRMSDConfig(target_chains=[CRO_SEQ], structure_tool="alphafold3", min_target_plddt=0.6)
+    @pytest.mark.parametrize(
+        ("constraint_fn", "config_cls"),
+        [(structure_rmsd_constraint, StructureRMSDConfig), (structure_tmscore_constraint, StructureTMScoreConfig)],
+    )
+    def test_low_confidence_0_100_target_rejected(self, constraint_fn, config_cls):
+        """A 0-100 target pLDDT of 40.0 (norm 0.4) is below 0.6: target preparation fails and raises."""
+        config = config_cls(target_chains=[CRO_SEQ], structure_tool="alphafold3", min_target_plddt=0.6)
         folded = MockResult(structures=[MockStructure(metrics={"avg_plddt": 40.0})])
+        with patch(f"{self.SIM}.predict_structures", return_value=folded):
+            with pytest.raises(ValueError, match=r"mean pLDDT 0\.400 .* below min_target_plddt=0\.6"):
+                constraint_fn([(Sequence(CRO_SEQ, "protein"),)], config)
+
+    def test_target_without_plddt_metric(self):
+        """A target fold with no pLDDT raises when the gate is on and is scored when it is off."""
+        folded = MockResult(structures=[MockStructure(metrics={})])
+        proposal = [(Sequence(CRO_SEQ, "protein"),)]
         with (
             patch(f"{self.SIM}.predict_structures", return_value=folded),
             patch(f"{self.SIM}.run_pymol_rmsd_alignment", return_value=SimpleNamespace(rmsd=1.0)),
         ):
-            [result] = structure_rmsd_constraint([(Sequence(CRO_SEQ, "protein"),)], config)
-        assert result.metadata.get("reason") == "unconfident_target"
+            gated = StructureRMSDConfig(target_chains=[CRO_SEQ], structure_tool="alphafold3", min_target_plddt=0.6)
+            with pytest.raises(ValueError, match="no avg_plddt metric"):
+                structure_rmsd_constraint(proposal, gated)
+            ungated = StructureRMSDConfig(target_chains=[CRO_SEQ], structure_tool="alphafold3", min_target_plddt=0.0)
+            [result] = structure_rmsd_constraint(proposal, ungated)
+        assert result.metadata["rmsd_val"] == 1.0
+
+
+class TestPlddtThresholdScale:
+    """``plddt_threshold`` is on the 0-1 scale whatever B-factor scale the predictor writes.
+
+    ESMFold writes 0-1 pLDDT B-factors (``NORMALIZED_PLDDT``); AlphaFold3, Boltz-2 and
+    others write 0-100 (``PLDDT``). Comparing the threshold to raw B-factors made one
+    value mean different cutoffs per predictor.
+    """
+
+    SIM = "proto_language.constraint.protein_structure.structure_similarity_constraint"
+
+    def _tmalign_query_residues(self, proposal: MockStructure, plddt_threshold: float) -> list[int]:
+        """Run structure-tmscore on a mocked fold; return residue numbers passed to TM-align."""
+        config = StructureTMScoreConfig(
+            target_structure="FAKE", structure_tool="esmfold", plddt_threshold=plddt_threshold
+        )
+        tmalign_out = TMalignOutput(metrics=TMalignMetrics(tm_score_chain_1=0.5, tm_score_chain_2=0.5))
+        with (
+            patch(f"{self.SIM}._prepare_target_structure", return_value=MockStructure().structure_pdb),
+            patch(f"{self.SIM}.predict_structures", return_value=MockResult(structures=[proposal])),
+            patch(f"{self.SIM}.run_tmalign", return_value=tmalign_out) as mock_tmalign,
+        ):
+            structure_tmscore_constraint([(Sequence("AAAA", "protein"),)], config)
+        query_pdb = mock_tmalign.call_args.args[0].query_structure.structure_pdb
+        return [int(line[22:26]) for line in query_pdb.splitlines() if line.startswith("ATOM")]
+
+    @pytest.mark.parametrize(
+        ("b_factor_type", "scale"),
+        [(BFactorType.NORMALIZED_PLDDT, 1.0), (BFactorType.PLDDT, 100.0)],
+    )
+    def test_same_residues_kept_for_both_scales(self, b_factor_type, scale):
+        """At 0.7, residues with pLDDT 0.5 and 0.6 are dropped on either B-factor scale."""
+        proposal = MockStructure.with_plddt([v * scale for v in (0.5, 0.92, 0.92, 0.6)], b_factor_type=b_factor_type)
+        assert self._tmalign_query_residues(proposal, plddt_threshold=0.7) == [2, 3]
+
+    def test_non_plddt_bfactors_raise(self):
+        """A fold whose B-factors are not tagged as pLDDT cannot be filtered and must raise."""
+        proposal = MockStructure.with_plddt([0.9, 0.9], b_factor_type=BFactorType.UNSPECIFIED)
+        with pytest.raises(ValueError, match="needs per-residue pLDDT"):
+            self._tmalign_query_residues(proposal, plddt_threshold=0.7)
+
+    def test_0_100_threshold_rejected(self):
+        """A 0-100 value (the old documented scale) fails config validation instead of dropping every residue."""
+        with pytest.raises(ValidationError, match="plddt_threshold"):
+            StructureTMScoreConfig(target_structure="FAKE", structure_tool="esmfold", plddt_threshold=50.0)

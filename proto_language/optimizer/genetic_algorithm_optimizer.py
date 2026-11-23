@@ -68,6 +68,9 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
             Optional zero-based positions excluded from crossover, keyed by segment label.
         crossover_allow_empty_region (bool): Whether two-point crossover may draw identical cut points.
         preserve_parent_structure_after_crossover (bool): Keep parent structures on crossed-over children.
+        unique_results (bool): Return at most one copy of each population member (compared by its sequence
+            in every segment), so fewer than ``num_results`` when the population has too few distinct ones.
+            The population itself is unchanged.
         tracking_interval (int): Number of generations between saved progress snapshots.
         track_proposals (bool): Whether to store proposal sequences alongside accepted results.
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
@@ -178,6 +181,11 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
         default=False,
         title="Preserve Crossover Structure",
         description="Keep parent structures on crossed-over children so downstream generators can use them.",
+    )
+    unique_results: bool = ConfigField(
+        default=False,
+        title="Unique Results",
+        description="Keep one copy of each candidate (all segments compared) in the results; may return fewer.",
     )
 
     @model_validator(mode="after")
@@ -819,7 +827,11 @@ class GeneticAlgorithmOptimizer(Optimizer):
             ranked = sorted(
                 range(len(self._population_energies)), key=lambda idx: energy_sort_key(self._population_energies[idx])
             )
-        selected = ranked[: self.num_results]
+        if self.config.unique_results:
+            population = [segment.proposal_sequences for segment in self.segments]
+            selected = self._first_distinct(population, ranked, self.num_results)
+        else:
+            selected = ranked[: self.num_results]
         for segment in self.segments:
             segment.result_sequences = [copy.deepcopy(segment.proposal_sequences[idx]) for idx in selected]
         self.energy_scores = [float(self._population_energies[idx]) for idx in selected]
