@@ -37,7 +37,7 @@ The `Optimizer` ABC requires two abstract methods: `__init__` and `run`.
 - **`__init__`**: Takes `constructs`, `generators`, `constraints`, plus config. Stores `self.config = config` before calling `super().__init__()`, which runs `_validate_optimizer()`.
 - **`run`**: Executes the optimization loop. Modifies segments' `result_sequences` and `proposal_sequences`.
 
-**Note**: Subclass `__init__` signatures take `config` as a single parameter and unpack it into the ABC's individual parameters via `super().__init__()`. Pass `seed=config.seed`. `Optimizer.seed` is a property backed by `config.seed`; `Program(seed=…)` derives child seeds that overwrite each optimizer's `config.seed` at init. Pass one seed per proto-tools call and never derive per-item seeds; proto-tools seeds a `stochastic=True` tool once per execution (see `proto-tools/notes/seeding.md`).
+**Note**: Subclass `__init__` signatures take `config` as a single parameter and unpack it into the ABC's individual parameters via `super().__init__()`. Pass `seed=config.seed`. `Optimizer.seed` is a property backed by `config.seed`; `Program(seed=…)` derives child seeds that overwrite each optimizer's `config.seed` at init. Pass one seed per proto-tools call and never derive per-item seeds; proto-tools seeds a `stochastic=True` tool once per execution (see `notes/seeding.md` and `proto-tools/notes/seeding.md`).
 
 ## Dual-Pool Architecture
 
