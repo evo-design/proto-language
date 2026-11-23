@@ -3,8 +3,10 @@
 from typing import get_args
 
 import pytest
+from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
 from pydantic import BaseModel, ValidationError
 
+from proto_language.constraint import ConstraintRegistry
 from proto_language.constraint.protein_structure.af3_chain_pair_prot_dna_iptm_constraint import (
     AF3ChainPairProtDNAIPTMConfig,
 )
@@ -23,6 +25,7 @@ from proto_language.constraint.protein_structure.dna_motif_specificity_constrain
 )
 from proto_language.constraint.protein_structure.dna_phosphate_contact_constraint import DNAPhosphateContactConfig
 from proto_language.constraint.protein_structure.ipsae_constraint import ProteinDNAIpsaeConfig
+from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
 
 
 def test_protein_only_predictor_rejected_with_a_reason() -> None:
@@ -31,10 +34,52 @@ def test_protein_only_predictor_rejected_with_a_reason() -> None:
         ProteinDNAIpsaeConfig(structure_tool="esmfold")
 
 
-@pytest.mark.parametrize("tool", ["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde"])
+@pytest.mark.parametrize("tool", ["esmfold2", "alphafold3", "boltz2", "protenix", "opendde"])
 def test_nucleic_acid_capable_predictors_accepted(tool: str) -> None:
     """ESMFold2 models nucleic acids, so narrowing must not drop it (it is also what 'auto' picks)."""
     assert ProteinDNAIpsaeConfig(structure_tool=tool).structure_tool == tool
+
+
+def test_chai1_rejected_because_its_wrapper_omits_dna() -> None:
+    """Chai-1 the model folds DNA, but the proto-tools wrapper does not, so offering it would fail every fold."""
+    assert "dna" not in SP_TOOL_MAP["chai1"]["input"].SUPPORTED_ENTITY_TYPES
+    with pytest.raises(ValidationError, match="wrapper omits DNA and RNA"):
+        ProteinDNAIpsaeConfig(structure_tool="chai1")
+
+
+def _dna_constraint_configs() -> list[type[BaseModel]]:
+    """Configs of registered DNA constraints that narrow ``structure_tool`` to nucleic-acid predictors.
+
+    The generic ``structure-*`` constraints keep the full predictor list, since they also score
+    protein-only inputs, so only configs that redeclare ``structure_tool`` are collected.
+    """
+    base = StructureBasedConstraintConfig.model_fields["structure_tool"].annotation
+    configs = {
+        spec.config_model
+        for spec in ConstraintRegistry.list_all()
+        if "dna" in (spec.supported_sequence_types or [])
+        and "structure_tool" in spec.config_model.model_fields
+        and spec.config_model.model_fields["structure_tool"].annotation != base
+    }
+    return sorted(configs, key=lambda config: config.__name__)
+
+
+_DNA_CONSTRAINT_CONFIGS = _dna_constraint_configs()
+
+
+def test_dna_constraint_configs_are_collected() -> None:
+    """The registry scan finds the narrowed DNA configs, so the predictor check below is not vacuous."""
+    assert ProteinDNAIpsaeConfig in _DNA_CONSTRAINT_CONFIGS
+    assert len(_DNA_CONSTRAINT_CONFIGS) >= 10
+
+
+@pytest.mark.parametrize("config_class", _DNA_CONSTRAINT_CONFIGS)
+def test_every_offered_predictor_folds_dna(config_class: type[BaseModel]) -> None:
+    """Each offered predictor's proto-tools input accepts DNA chains, so no choice fails at fold time."""
+    tools = get_args(config_class.model_fields["structure_tool"].annotation)
+    assert tools
+    no_dna = [tool for tool in tools if "dna" not in SP_TOOL_MAP[tool]["input"].SUPPORTED_ENTITY_TYPES]
+    assert not no_dna, f"{config_class.__name__} offers predictors whose input rejects DNA: {no_dna}"
 
 
 @pytest.mark.parametrize(

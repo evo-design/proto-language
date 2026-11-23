@@ -83,12 +83,12 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
             ``"mean"`` averages across all protein-DNA pairs.
         include_reverse_complement (bool): If True, add the reverse-complement
             DNA strand when the input has only one DNA sequence.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix']): Predictor for the protein-DNA complex; must be DNA-capable. Default "alphafold3".
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix']): Predictor for the protein-DNA complex; must be DNA-capable. Default "alphafold3".
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
-        chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
+        chai1_config (Chai1Config): Inherited; unused (the Chai-1 wrapper does not fold DNA).
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
@@ -96,7 +96,7 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
         rf3_config (RF3Config): Inherited; unused (RF3 emits no chain_pair_iptm).
     """
 
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix"] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Predictor for the protein-DNA complex; needs nucleic acids and per-chain-pair ipTM.",

@@ -305,7 +305,8 @@ class Program:
                 ToolPool() (symmetric across GPU and CPU-only hosts).
             seed (int | None): Random seed for fully reproducible optimization. When set,
                 derives unique optimizer config seeds, overriding optimizer-level
-                seeds. Same seed + same input = same output.
+                seeds. The same seed and inputs give the same output up to GPU numerical
+                noise and how batches are split across devices (``notes/seeding.md``).
             promotion (StagePromotionConfig | None): Prune each stage's result pool
                 before handing it to the next stage, which re-expands it to its
                 num_results by cycling copies. None (default) hands off the full pool.
