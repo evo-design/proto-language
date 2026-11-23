@@ -1176,6 +1176,7 @@ class Program:
             ├── optimization.<fmt>     one row per (timepoint, result) — from history
             ├── sequences.fasta
             ├── run_info.json          code and tool versions (see ``proto_language.utils.run_info``)
+            ├── program.json           the program definition: every component's key and full config
             ├── assets/
             │   ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}    seq.structure
             │   ├── res{i}_con{c}_seg{s}_logits.npy             seq.logits via np.save
@@ -1208,6 +1209,10 @@ class Program:
             project=project,
         )
         (out / "run_info.json").write_text(json.dumps(self._collect_run_info(), indent=2) + "\n")
+        from proto_language.utils.program_json import serialize_program
+
+        program_json = serialize_program(self, strict=False)
+        (out / "program.json").write_text(json.dumps(program_json, indent=2) + "\n")
         return out
 
     def to_dataframe(

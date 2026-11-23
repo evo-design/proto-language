@@ -29,6 +29,7 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizerConfig,
 )
 from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
+from proto_language.utils.program_json import serialize_program
 from proto_language.utils.run_info import collect_run_info
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
@@ -238,6 +239,17 @@ def test_export_records_run_info(tmp_path: Path) -> None:
     expected = collect_run_info(["random-nucleotide-sample"])  # the generator's tools_called
 
     assert json.loads((program.export(tmp_path / "out") / "run_info.json").read_text()) == expected
+
+
+def test_export_records_the_program_definition(tmp_path: Path) -> None:
+    program = _make_program()
+    program.run()
+    out = program.export(tmp_path / "out")
+
+    data = json.loads((out / "program.json").read_text())
+    assert data == serialize_program(program, strict=False)
+    assert data["seed"] == 7
+    assert [stage["constraints"][0]["key"] for stage in data["optimization_stages"]] == ["gc-content", "gc-content"]
 
 
 @pytest.mark.parametrize(("kind", "last_time_step"), [("mcmc", 1), ("ga", 1), ("rejection-sampling", 4)])
