@@ -1,4 +1,10 @@
-"""consistency."""
+"""Consistency checks for proto-language components and their links to proto-tools.
+
+Tool configs, inputs, and outputs are checked by proto-tools' own suite
+(``tests/style_consistency_tests/test_tool_config_consistency.py`` and
+``test_tool_input_output_consistency.py``), which runs on every proto-tools PR; the submodule
+check pins proto-tools main, so they are not re-checked here.
+"""
 
 import importlib
 import inspect
@@ -8,9 +14,8 @@ import types
 from typing import Union, get_args, get_origin
 
 import pytest
-from proto_tools import BaseToolInput, BaseToolOutput, ToolRegistry
+from proto_tools import ToolRegistry
 from proto_tools.utils import BaseConfig as ToolsBaseConfig
-from proto_tools.utils.tool_io import OUTPUT_METADATA_FIELDS
 
 from proto_language.constraint import ConstraintRegistry
 from proto_language.generator import GeneratorRegistry
@@ -25,14 +30,13 @@ MAX_FIELD_DESCRIPTION_LENGTH = 100
 
 
 def list_of_all_config_models() -> list[type]:
-    """List of all config models of registered components."""
+    """List of all config models of registered proto-language components."""
     return [
         spec.config_model
         for spec in [
             *ConstraintRegistry.list_all(),
             *GeneratorRegistry.list_all(),
             *OptimizerRegistry.list_all(),
-            *ToolRegistry.list_all(),
         ]
     ]
 
@@ -43,10 +47,8 @@ def test_config_consistency(config_model: type):
 
     for consistency across tooling.
     """
-    # Check if config_model is subclass of BaseConfig (language or tools)
-    assert issubclass(config_model, (LanguageBaseConfig, ToolsBaseConfig)), (
-        f"Config model {config_model} is not a subclass of BaseConfig"
-    )
+    # Check if config_model is subclass of the proto-language BaseConfig
+    assert issubclass(config_model, LanguageBaseConfig), f"Config model {config_model} is not a subclass of BaseConfig"
 
     # Pull the docstring for the config model
     docstring = config_model.__doc__
@@ -86,7 +88,9 @@ def test_config_consistency(config_model: type):
 
     # DOCUMENTATION CHECK: Ensure that all fields are mentioned in the docstring
     # Exclude inherited BaseConfig fields (documented once in BaseConfig)
-    # and don't need to be re-documented in every subclass.
+    # and don't need to be re-documented in every subclass. The proto-tools
+    # BaseConfig names (verbose, device, timeout, seed) are excluded too:
+    # several component configs redeclare those field names.
     standard_base_config_fields = frozenset(LanguageBaseConfig.model_fields) | frozenset(ToolsBaseConfig.model_fields)
     missing_fields = _find_missing_fields_in_docstring(docstring, config_model.model_fields.keys())
     missing_fields = [f for f in missing_fields if f not in standard_base_config_fields]
@@ -220,83 +224,6 @@ def test_registry_decorators_importable_from_subpackages(package: str, registry:
     registry_module = importlib.import_module(f"proto_language.{package}.{package}_registry")
     assert getattr(subpackage, package) == registry.register
     assert getattr(registry_module, package) == registry.register
-
-
-def list_tool_inputs_and_outputs() -> list[tuple[str, str]]:
-    """List of all tool inputs and outputs."""
-    return [(tool.input_model, tool.output_model) for tool in ToolRegistry.list_all()]
-
-
-@pytest.mark.parametrize(
-    "tool_input, tool_output",
-    list_tool_inputs_and_outputs(),
-)
-def test_tool_input_and_output_consistency(tool_input: type, tool_output: type):
-    """Test if tool inputs and outputs are defined consistently throughout the codebase.
-
-    for consistency across tooling.
-    """
-    # Ensure tool input inherits from BaseToolInput
-    assert issubclass(tool_input, BaseToolInput), f"Tool input {tool_input} is not a subclass of BaseToolInput"
-    # Ensure tool output inherits from BaseToolOutput
-    assert issubclass(tool_output, BaseToolOutput), f"Tool output {tool_output} is not a subclass of BaseToolOutput"
-
-    # Ensure docstring exists and is not empty for both tool input and output
-    input_docstring = tool_input.__doc__
-    assert input_docstring is not None, f"Tool input {tool_input.__name__} is missing docstring. "
-    assert len(input_docstring) > 0, f"Tool input {tool_input.__name__} docstring is empty. "
-    output_docstring = tool_output.__doc__
-    assert output_docstring is not None, f"Tool output {tool_output.__name__} is missing docstring. "
-    assert len(output_docstring) > 0, f"Tool output {tool_output.__name__} docstring is empty. "
-
-    # Iterate through input fields and ensure they are defined consistently
-    for field_name, field_info in tool_input.model_fields.items():
-        title = field_info.title
-        assert title is not None, f"Tool input {tool_input.__name__}.{field_name} is missing title."
-        assert len(title) <= MAX_FIELD_TITLE_LENGTH, (
-            f"Tool input {tool_input.__name__}.{field_name} title is too long "
-            f"({len(title)} chars, must be ≤ {MAX_FIELD_TITLE_LENGTH})."
-        )
-        description_error = _field_description_is_valid(field_info.description)
-        assert description_error == "", (
-            f"Tool input {tool_input.__name__} has field {field_name} {description_error}. "
-            "Ensure: Field(..., title='Label', description='Brief explanation')"
-        )
-
-    # Iterate through output fields and ensure they are defined consistently
-    for field_name, field_info in tool_output.model_fields.items():
-        title = field_info.title
-        assert title is not None, f"Tool output {tool_output.__name__}.{field_name} is missing title."
-        assert len(title) <= MAX_FIELD_TITLE_LENGTH, (
-            f"Tool output {tool_output.__name__}.{field_name} title is too long "
-            f"({len(title)} chars, must be ≤ {MAX_FIELD_TITLE_LENGTH})."
-        )
-        description_error = _field_description_is_valid(field_info.description)
-        assert description_error == "", (
-            f"Tool output {tool_output.__name__} has field {field_name} {description_error}. "
-            "Ensure: Field(..., title='Label', description='Brief explanation')"
-        )
-
-    # DOCUMENTATION CHECK: Ensure that all fields are mentioned in the docstring
-    missing_fields = _find_missing_fields_in_docstring(input_docstring, tool_input.model_fields.keys())
-    assert len(missing_fields) == 0, (
-        f"Tool input {tool_input.__name__} is missing the following fields in the docstring: {missing_fields}. "
-        "Ensure: Field(..., description='Brief explanation')"
-    )
-    missing_fields = _find_missing_fields_in_docstring(output_docstring, tool_output.model_fields.keys())
-    # Remove the standardized output fields the @tool decorator populates
-    missing_fields = [field for field in missing_fields if field not in OUTPUT_METADATA_FIELDS]
-    assert len(missing_fields) == 0, (
-        f"Tool output {tool_output.__name__} is missing the following fields in the docstring: {missing_fields}. "
-        "Ensure: Field(..., description='Brief explanation')"
-    )
-
-    # Ensure tool output is concrete (all abstract methods implemented)
-    assert not inspect.isabstract(tool_output), (
-        f"Tool output {tool_output.__name__} is abstract. "
-        f"Missing implementations for abstract methods: "
-        f"{sorted(tool_output.__abstractmethods__)}"
-    )
 
 
 def _field_description_is_valid(description: str) -> str:
