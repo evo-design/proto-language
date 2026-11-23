@@ -334,28 +334,27 @@ from proto_tools import run_{tool}, {Tool}Input, {Tool}Config
 
 @constraint(tools_called=["{tool}"], ...)
 def my_tool_constraint(input_sequences, config):
-    tool_input = ToolInput(sequences=[seq.sequence for (seq,) in input_sequences])
-    tool_config = ToolConfig(param=config.tool_param)
-    result = run_tool(inputs=tool_input, config=tool_config)
+    tool_input = {Tool}Input(sequences=[seq.sequence for (seq,) in input_sequences])
+    tool_config = {Tool}Config(param=config.tool_param)
+    # One call for the whole batch. Let a batch-level failure (crash, OOM, timeout, malformed
+    # output) raise: it invalidates every proposal, and worst scores would read as a real result
+    # (notes/error-handling.md).
+    output = run_{tool}(tool_input, tool_config)
+    if len(output.results) != len(input_sequences):
+        raise ValueError(f"{tool} returned {len(output.results)} results for {len(input_sequences)} inputs.")
 
-    # Handle failure: surface the error via each result's metadata, then propagate.
-    if not result.success:
-        error_msg = result.errors[0] if result.errors else "Unknown error"
-        return [
-            ConstraintOutput(
-                score=MAX_ENERGY,
-                metadata={"tool_error": True, "tool_error_message": error_msg},
-            )
-            for _ in input_sequences
-        ]
-
-    # Success path
     results = []
-    for (seq,), tool_result in zip(input_sequences, result.per_sequence_results):
-        score = _compute_score(tool_result.value, config)
+    for (seq,), item in zip(input_sequences, output.results, strict=True):
+        if item.value is None:
+            # Proposal-local failure only: soft-fail with a named reason, same metadata shape.
+            results.append(ConstraintOutput(
+                score=MAX_ENERGY,
+                metadata={"tool_metric": None, "my_tool_error": "no value returned for this proposal"},
+            ))
+            continue
         results.append(ConstraintOutput(
-            score=score,
-            metadata={"tool_metric": tool_result.value, "tool_error": False},
+            score=_compute_score(item.value, config),
+            metadata={"tool_metric": item.value},
         ))
     return results
 ```
