@@ -21,7 +21,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from proto_language.constraint.constraint_registry import ConstraintRegistry
-from proto_language.core import Constraint, Generator, Optimizer, Program, Segment
+from proto_language.core import Constraint, Construct, Generator, Optimizer, Program, Segment
 from proto_language.generator.generator_registry import GeneratorRegistry
 from proto_language.optimizer.optimizer_registry import OptimizerRegistry
 from proto_language.utils.serialization import make_json_safe
@@ -40,11 +40,10 @@ def serialize_program(program: Program, *, strict: bool = True) -> dict[str, Any
         dict[str, Any]: JSON-safe program definition, including ``seed``.
 
     Raises:
-        ValueError: If ``strict`` and a component is not registered.
-        TypeError: If a generator has no config model to serialize.
+        ValueError: If ``strict`` and a component is not registered or a generator has no config model.
     """
     segment_ids = {
-        id(segment): f"construct{c}-segment{s}"
+        id(segment): _segment_id(c, s)
         for c, construct in enumerate(program.constructs)
         for s, segment in enumerate(construct.segments)
     }
@@ -100,11 +99,16 @@ def _drop_nested_credentials(value: Any, data: Any) -> None:
                 _drop_nested_credentials(item, data[str(key)])
 
 
-def _construct(construct: Any, index: int) -> dict[str, Any]:
+def _segment_id(construct_index: int, segment_index: int) -> str:
+    """Return the id a segment is written and referenced by."""
+    return f"construct{construct_index}-segment{segment_index}"
+
+
+def _construct(construct: Construct, index: int) -> dict[str, Any]:
     """Serialize one construct and its segments."""
     result: dict[str, Any] = {
         "type": construct.sequence_type.upper(),
-        "segments": [_segment(segment, f"construct{index}-segment{s}") for s, segment in enumerate(construct.segments)],
+        "segments": [_segment(segment, _segment_id(index, s)) for s, segment in enumerate(construct.segments)],
     }
     if construct.label:
         result["label"] = construct.label
@@ -132,22 +136,20 @@ def _stage(optimizer: Optimizer, segment_ids: dict[int, str], strict: bool) -> d
     }
 
 
-def _unregistered(kind: str, component: object, function: Any, strict: bool) -> dict[str, Any]:
-    """Describe a component without a registry key, or raise when ``strict``."""
+def _unregistered(kind: str, component: object, function: Any, strict: bool) -> str:
+    """Return the dotted name of a component without a registry key, or raise when ``strict``."""
     if strict:
         raise ValueError(f"{kind} {component!r} is not registered, so it has no key to serialize.")
     target = function if function is not None else type(component)
-    return {"key": None, "function": f"{target.__module__}.{target.__qualname__}"}
+    return f"{target.__module__}.{target.__qualname__}"
 
 
 def _optimizer(optimizer: Optimizer, segment_ids: dict[int, str], strict: bool) -> dict[str, Any]:
     """Serialize an optimizer's method key, config, and target segment."""
     key = OptimizerRegistry.find_key(optimizer)
+    result: dict[str, Any] = {"method": key}
     if key is None:
-        identity = _unregistered("Optimizer", optimizer, None, strict)
-        result: dict[str, Any] = {"method": None, "function": identity["function"]}
-    else:
-        result = {"method": key}
+        result["function"] = _unregistered("Optimizer", optimizer, None, strict)
     result["config"] = config_json(optimizer.config)
     target_segment = getattr(optimizer, "target_segment", None)
     single_segment = key is not None and OptimizerRegistry.get(key).targets_single_segment
@@ -159,25 +161,30 @@ def _optimizer(optimizer: Optimizer, segment_ids: dict[int, str], strict: bool) 
 def _generator(generator: Generator, segment_ids: dict[int, str], strict: bool) -> dict[str, Any]:
     """Serialize a generator's key, target segments, and config."""
     key = GeneratorRegistry.find_key(generator)
-    result: dict[str, Any] = {"key": key} if key is not None else _unregistered("Generator", generator, None, strict)
+    result: dict[str, Any] = {"key": key}
+    if key is None:
+        result["function"] = _unregistered("Generator", generator, None, strict)
     result["targets"] = (
         [segment_ids[id(segment)] for segment in generator.segments if id(segment) in segment_ids]
         if generator.is_assigned
         else []
     )
     config = getattr(generator, "config", None)
-    if not isinstance(config, BaseModel):
-        raise TypeError(f"Generator {key or type(generator).__name__!r} has no config model to serialize.")
-    result["config"] = config_json(config)
+    if isinstance(config, BaseModel):
+        result["config"] = config_json(config)
+    elif strict:
+        raise ValueError(f"Generator {key or type(generator).__name__!r} has no config model to serialize.")
+    else:
+        result["config"] = None
     return result
 
 
 def _constraint(constraint: Constraint, segment_ids: dict[int, str], strict: bool) -> dict[str, Any]:
     """Serialize a constraint's key, targets, configs, and label/threshold/weight."""
     key = ConstraintRegistry.find_key(constraint)
-    result: dict[str, Any] = (
-        {"key": key} if key is not None else _unregistered("Constraint", constraint, constraint.function, strict)
-    )
+    result: dict[str, Any] = {"key": key}
+    if key is None:
+        result["function"] = _unregistered("Constraint", constraint, constraint.function, strict)
     result["targets"] = [segment_ids[id(segment)] for segment in constraint.inputs if id(segment) in segment_ids]
     result["config"] = config_json(constraint.function_config)
     if constraint.backward_config is not None:

@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from proto_language.constraint import ConstraintRegistry
 from proto_language.generator import GeneratorRegistry
 from proto_language.optimizer import OptimizerRegistry
+from proto_language.utils.program_json import config_json
 
 EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
 EXAMPLE_JSONS = sorted((EXAMPLES_DIR / "jsons").glob("*.json"))
@@ -48,14 +49,15 @@ def _json_components() -> list[Any]:
 
 @pytest.mark.parametrize(("kind", "key", "config"), _json_components())
 def test_example_json_component_validates(kind: str, key: str, config: dict[str, Any]) -> None:
-    """Each JSON component key is registered and its config validates against the registry model."""
+    """Each JSON component key is registered, its config validates, and it dumps to JSON for ``program.json``."""
     spec = REGISTRIES[kind].get(key)
     config_models = [spec.config_model]
     if kind == "constraint" and spec.backward is not None:
         # ConstraintRegistry.create validates the same dict for the backward callable.
         config_models.append(spec.backward_config_model or spec.config_model)
     for config_model in config_models:
-        config_model.model_validate(config)  # ValidationError names the model and the bad fields
+        model = config_model.model_validate(config)  # ValidationError names the model and the bad fields
+        json.dumps(config_json(model))
 
 
 def _resolve(node: ast.expr, names: dict[str, Any]) -> Any:

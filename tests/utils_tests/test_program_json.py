@@ -1,7 +1,6 @@
 """tests/utils_tests/test_program_json.py."""
 
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,9 +12,6 @@ from proto_language.core import Constraint, ConstraintOutput, Construct, Program
 from proto_language.generator import GeneratorRegistry
 from proto_language.optimizer import OptimizerRegistry
 from proto_language.utils.program_json import config_json, serialize_program
-
-EXAMPLE_JSONS = sorted((Path(__file__).resolve().parents[2] / "examples" / "jsons").glob("*.json"))
-_REGISTRIES = {"constraint": ConstraintRegistry, "generator": GeneratorRegistry, "optimizer": OptimizerRegistry}
 
 
 def _program(*constraints: Constraint, fixed: Segment, variable: Segment) -> Program:
@@ -121,21 +117,3 @@ def test_unregistered_component_raises_when_strict_and_is_named_otherwise():
     assert first["function"].endswith("test_program_json._unregistered_scorer")
     assert first["config"] == {"k": 1}
     assert second["key"] == "gc-content", "a function-built constraint of a registered function keeps its key"
-
-
-def _example_components() -> list[Any]:
-    params = []
-    for path in EXAMPLE_JSONS:
-        for s, stage in enumerate(json.loads(path.read_text())["optimization_stages"]):
-            entries = [("constraint", e["key"], e.get("config", {})) for e in stage["constraints"]]
-            entries += [("generator", e["key"], e.get("config", {})) for e in stage["generators"]]
-            entries.append(("optimizer", stage["optimizer"]["method"], stage["optimizer"]["config"]))
-            params += [pytest.param(*entry, id=f"{path.stem}-s{s}-{i}-{entry[1]}") for i, entry in enumerate(entries)]
-    return params
-
-
-@pytest.mark.parametrize(("kind", "key", "config"), _example_components())
-def test_example_component_configs_dump_as_json(kind: str, key: str, config: dict[str, Any]):
-    """Every config the example programs use serializes to JSON, so an export cannot fail on it."""
-    model = _REGISTRIES[kind].get(key).config_model(**config)
-    json.dumps(config_json(model))
