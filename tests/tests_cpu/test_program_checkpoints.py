@@ -681,6 +681,6 @@ def test_checkpoint_interval_refused_with_reason_for_unsupported_optimizer() -> 
 
 
 def test_checkpoint_interval_refused_when_a_generator_cannot_resume(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(RandomNucleotideGenerator, "_mid_stage_checkpoint_refusal", lambda self: "global RNG")
+    monkeypatch.setattr(RandomNucleotideGenerator, "_mid_stage_checkpoint_refusal", property(lambda self: "global RNG"))
     with pytest.raises(ValueError, match="MCMCOptimizer checkpoint_interval=2 is not supported: global RNG"):
         _mid_stage_program("mcmc", 2).run()

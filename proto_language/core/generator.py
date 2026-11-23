@@ -313,11 +313,13 @@ class Generator(ABC):
         """Continue the per-call seed stream from a ``_seed_stream_state`` capture."""
         self._rng = random_state_from_json(state)
 
+    @property
     def _mid_stage_checkpoint_refusal(self) -> str | None:
         """Why this generator's run state cannot be checkpointed mid-stage, or None if it can.
 
         The base state is the seed stream. Override when a generator keeps other state
-        across ``sample()`` calls that a resumed run could not restore.
+        across ``sample()`` calls that a resumed run could not restore. A property, unlike
+        ``Optimizer._mid_stage_checkpoint_refusal``, because the answer can depend on config.
         """
         return None
 

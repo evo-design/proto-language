@@ -187,5 +187,5 @@ def test_global_rng_mode_refuses_mid_stage_checkpoints(temp_pdb_file, rng_mode: 
             device="cpu",
         )
     )
-    reason = generator._mid_stage_checkpoint_refusal()
+    reason = generator._mid_stage_checkpoint_refusal
     assert (reason is not None and "global RNG" in reason) is refused

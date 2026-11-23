@@ -1008,7 +1008,7 @@ class Optimizer(ABC):
         if interval is None:
             return
         reasons = [self._mid_stage_checkpoint_refusal] if self._mid_stage_checkpoint_refusal else []
-        reasons += [r for g in self.generators if (r := g._mid_stage_checkpoint_refusal()) is not None]
+        reasons += [r for g in self.generators if (r := g._mid_stage_checkpoint_refusal) is not None]
         if reasons:
             raise ValueError(
                 f"{self.__class__.__name__} checkpoint_interval={interval} is not supported: {'; '.join(reasons)}. "
