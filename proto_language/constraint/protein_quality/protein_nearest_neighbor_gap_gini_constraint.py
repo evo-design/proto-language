@@ -102,7 +102,9 @@ def protein_nearest_neighbor_gap_gini_constraint(
     Returns:
         list[ConstraintOutput]: One output per proposal. A score of 0.0 passes
             and 1.0 fails. Metadata contains the nearest target ID, nearest hit
-            sequence, and computed gap Gini.
+            sequence, and computed gap Gini. If the pairwise alignment fails or
+            has no overlap after trimming, the proposal fails with
+            ``gap_gini=None`` and a ``gap_gini_error`` message.
 
     Raises:
         RuntimeError: If MMseqs2 reports failure.
@@ -173,9 +175,14 @@ def protein_nearest_neighbor_gap_gini_constraint(
             outputs[original_idx] = ConstraintOutput(score=MAX_ENERGY, metadata=result_metadata)
             continue
 
-        gap_gini = _compute_pairwise_gap_gini(
+        gap_gini, gap_gini_error = _compute_pairwise_gap_gini(
             proteins[protein_idx], nearest_hit, config.trim_alignment, config.mafft_config
         )
+        if gap_gini is None:
+            # Proposal-local failure: fail this proposal regardless of max_gap_gini.
+            result_metadata["gap_gini_error"] = gap_gini_error
+            outputs[original_idx] = ConstraintOutput(score=MAX_ENERGY, metadata=result_metadata)
+            continue
         result_metadata["gap_gini"] = gap_gini
         outputs[original_idx] = ConstraintOutput(
             score=MIN_ENERGY if gap_gini <= config.max_gap_gini else MAX_ENERGY,
@@ -194,8 +201,19 @@ def protein_nearest_neighbor_gap_gini_constraint(
 
 def _compute_pairwise_gap_gini(
     query: str, reference: str, should_trim_alignment: bool, mafft_config: MafftConfig
-) -> float:
-    """Align two proteins with MAFFT and compute gap Gini."""
+) -> tuple[float | None, str | None]:
+    """Align two proteins with MAFFT and compute gap Gini.
+
+    Args:
+        query (str): Proposal protein sequence.
+        reference (str): Nearest reference protein sequence.
+        should_trim_alignment (bool): Whether to trim the alignment before scoring.
+        mafft_config (MafftConfig): MAFFT pairwise alignment configuration.
+
+    Returns:
+        tuple[float | None, str | None]: ``(gap_gini, None)`` on success, or
+            ``(None, error)`` when the alignment fails or has no overlap.
+    """
     try:
         align_result = run_mafft_align(MafftInput(sequences=[query, reference]), mafft_config)
     except Exception as e:
@@ -206,16 +224,16 @@ def _compute_pairwise_gap_gini(
             e,
             exc_info=True,
         )
-        return 1.0
+        return None, f"MAFFT alignment failed: {e}"
 
     if not align_result.msa or len(align_result.msa) < 2:
         logger.warning(
             "Pairwise MAFFT alignment returned fewer than two aligned sequences for nearest-neighbor gap Gini "
-            "(query_len=%d, reference_len=%d); returning worst score.",
+            "(query_len=%d, reference_len=%d); failing the proposal.",
             len(query),
             len(reference),
         )
-        return 1.0
+        return None, "MAFFT returned fewer than two aligned sequences"
 
     al1, al2 = align_result.msa[0], align_result.msa[1]
     if should_trim_alignment:
@@ -223,9 +241,9 @@ def _compute_pairwise_gap_gini(
         if al1 is None:
             logger.warning(
                 "Pairwise MAFFT alignment had no overlapping residues after trimming for nearest-neighbor gap Gini "
-                "(query_len=%d, reference_len=%d); returning worst score.",
+                "(query_len=%d, reference_len=%d); failing the proposal.",
                 len(query),
                 len(reference),
             )
-            return 1.0
-    return gap_gini_single(al1, al2)
+            return None, "no overlapping residues after trimming"
+    return gap_gini_single(al1, al2), None
