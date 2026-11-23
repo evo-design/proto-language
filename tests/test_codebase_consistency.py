@@ -162,6 +162,43 @@ def test_structure_preparation_users_declare_its_tools():
     assert {"metal3d-probability", "mpnn-mutation"} <= set(users)
 
 
+def test_structure_tool_choices_are_in_tools_called():
+    """Constraints that fold with any offered predictor list each one's prediction tool.
+
+    Covers the DNA constraints that narrow ``structure_tool`` and the structure-similarity
+    constraints, which pass the chosen tool straight to ``predict_structures``. The confidence
+    constraints (which drop tools lacking a metric) and the AF2-binder-only geometry constraints
+    declare a deliberate subset and are not checked here. ``run_info.json`` records the versions
+    of exactly these tools, so a missing entry drops a predictor the run used.
+    """
+    from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
+
+    from proto_language.constraint.protein_structure.structure_constraint_config import (
+        AUTO_DEFAULT_TOOL,
+        StructureBasedConstraintConfig,
+    )
+    from proto_language.constraint.protein_structure.structure_similarity_constraint import (
+        StructureSimilarityConfig,
+    )
+
+    base = StructureBasedConstraintConfig.model_fields["structure_tool"].annotation
+    checked, missing = [], {}
+    for spec in ConstraintRegistry.list_all():
+        field = spec.config_model.model_fields.get("structure_tool")
+        if field is None:
+            continue
+        narrowed_dna = "dna" in (spec.supported_sequence_types or []) and field.annotation != base
+        if not (narrowed_dna or issubclass(spec.config_model, StructureSimilarityConfig)):
+            continue
+        checked.append(spec.key)
+        tools = {AUTO_DEFAULT_TOOL if tool == "auto" else tool for tool in get_args(field.annotation)}
+        expected = {f"{tool}-prediction" for tool in tools if tool in SP_TOOL_MAP}
+        if expected - set(spec.tools_called):
+            missing[spec.key] = sorted(expected - set(spec.tools_called))
+    assert {"protein-dna-ipsae", "structure-rmsd", "structure-tmscore"} <= set(checked)
+    assert not missing, f"tools_called omits offered predictors: {missing}"
+
+
 def test_constraint_categories_are_snake_case():
     """Registered constraint categories must be snake_case (``^[a-z_]+$``), no whitespace."""
     offenders = [

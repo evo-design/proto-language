@@ -217,9 +217,12 @@ def _build_complex_chains(proteins: list[Sequence], dna_forward: str, include_re
     description="Prefer high target ipTM and lower off-target ipTM using AF3",
     uses_gpu=True,
     tools_called=[
+        "esmfold2-prediction",
         "alphafold3-prediction",
         "boltz2-prediction",
         "protenix-prediction",
+        "opendde-prediction",
+        "rf3-prediction",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "dna"],

@@ -326,7 +326,14 @@ def _analyze_base_contacts(
         "Does not require Rosetta relaxation."
     ),
     uses_gpu=True,
-    tools_called=["alphafold3-prediction", "boltz2-prediction"],
+    tools_called=[
+        "esmfold2-prediction",
+        "alphafold3-prediction",
+        "boltz2-prediction",
+        "protenix-prediction",
+        "opendde-prediction",
+        "rf3-prediction",
+    ],
     category="protein_structure",
     supported_sequence_types=["protein", "dna"],
     input_labels=None,

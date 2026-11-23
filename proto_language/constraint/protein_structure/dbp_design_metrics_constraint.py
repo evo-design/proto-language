@@ -1191,9 +1191,12 @@ def _extract_candidate_mpnn_score(candidate: tuple[Sequence, ...]) -> float | No
     description="Score protein-DNA designs with dbp_design metrics and configurable failure behavior",
     uses_gpu=True,
     tools_called=[
+        "esmfold2-prediction",
         "alphafold3-prediction",
         "boltz2-prediction",
         "protenix-prediction",
+        "opendde-prediction",
+        "rf3-prediction",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "dna"],

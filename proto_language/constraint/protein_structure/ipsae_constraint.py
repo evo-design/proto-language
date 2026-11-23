@@ -268,9 +268,11 @@ def _ipsae_score(ipsae: float, desired_ipsae: float) -> float:
     ),
     uses_gpu=True,
     tools_called=[
+        "esmfold2-prediction",
         "alphafold3-prediction",
         "boltz2-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "ipsae-scoring",
     ],
     category="protein_structure",
