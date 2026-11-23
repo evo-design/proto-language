@@ -41,6 +41,7 @@ from proto_language.constraint.protein_structure import (
     ESMFold2DistogramIptmConfig,
     ESMFold2InversionBinderConfig,
     ESMFold2InversionConfig,
+    FoldseekNoveltyConfig,
     Metal3DProbabilityConfig,
     NAMPNNMotifSpecificityConfig,
     PDockQ2ConstraintConfig,
@@ -64,6 +65,7 @@ from proto_language.constraint.protein_structure import (
     esmfold2_inversion_binder_gradient_backward,
     esmfold2_inversion_constraint,
     esmfold2_inversion_gradient_backward,
+    foldseek_novelty_constraint,
     gyration_radius_constraint,
     metal3d_probability_constraint,
     na_mpnn_motif_specificity_constraint,
@@ -129,7 +131,11 @@ from proto_language.constraint.rna_splicing import (
 )
 
 # Sequence alignment constraints
-from proto_language.constraint.sequence_alignment import gap_gini_constraint
+from proto_language.constraint.sequence_alignment import (
+    BlastNoveltyConfig,
+    blast_novelty_constraint,
+    gap_gini_constraint,
+)
 
 # Sequence annotation constraints
 from proto_language.constraint.sequence_annotation import (
@@ -271,6 +277,8 @@ __all__ = [
     "Metal3DProbabilityConfig",
     "metal3d_probability_constraint",
     "gyration_radius_constraint",
+    "FoldseekNoveltyConfig",
+    "foldseek_novelty_constraint",
     "structure_rmsd_constraint",
     "structure_tmscore_constraint",
     "structure_ensemble_rmsd_constraint",
@@ -318,6 +326,8 @@ __all__ = [
     "protein_profile_hmm_constraint",
     # Sequence alignment
     "gap_gini_constraint",
+    "BlastNoveltyConfig",
+    "blast_novelty_constraint",
     # Sequence annotation
     "BorzoiChromatinAccessibilityMorseConfig",
     "borzoi_chromatin_accessibility_morse_constraint",
