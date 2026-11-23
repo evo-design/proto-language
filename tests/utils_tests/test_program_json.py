@@ -139,3 +139,96 @@ def test_example_component_configs_dump_as_json(kind: str, key: str, config: dic
     """Every config the example programs use serializes to JSON, so an export cannot fail on it."""
     model = _REGISTRIES[kind].get(key).config_model(**config)
     json.dumps(config_json(model))
+
+
+# ── parse_program ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("path", EXAMPLE_JSONS, ids=lambda p: p.stem)
+def test_example_programs_parse_and_round_trip(path: Path):
+    """Each example builds; serializing and re-parsing is stable and loses no setting.
+
+    Configs are compared as validated models, since validators canonicalize shorthand inputs
+    (a structure path becomes its contents, a chain list becomes a selection).
+    """
+    from proto_language.utils.program_json import parse_program
+
+    source = json.loads(path.read_text())
+    first = serialize_program(parse_program(source).program)
+    second = serialize_program(parse_program(json.loads(json.dumps(first))).program)
+    assert first == second
+
+    for stage_in, stage_out in zip(source["optimization_stages"], first["optimization_stages"], strict=True):
+        method = stage_in["optimizer"]["method"]
+        model = OptimizerRegistry.get(method).config_model
+        stated = model(**stage_in["optimizer"]["config"]).model_dump()
+        written = model(**stage_out["optimizer"]["config"]).model_dump()
+        # Constructing the optimizer (and the Program) resolves settings left unset, such as num_results,
+        # seed, and proposal_batch_size, so program.json records the effective value; stated ones must survive.
+        assert {k: v for k, v in stated.items() if v is not None} == {
+            k: written[k] for k, v in stated.items() if v is not None
+        }, method
+        assert written["num_results"] == stated["num_results"] or stated["num_results"] is None
+        for kind, key_in in (("generators", "generator"), ("constraints", "constraint")):
+            for entry_in, entry_out in zip(stage_in[kind], stage_out[kind], strict=True):
+                model = _REGISTRIES[key_in].get(entry_in["key"]).config_model
+                stated = model(**entry_in.get("config", {})).model_dump(mode="json")
+                assert stated == model(**entry_out["config"]).model_dump(mode="json"), entry_in["key"]
+                if kind == "constraints":
+                    assert entry_out.get("threshold") == entry_in.get("threshold")
+                    stated_weight = entry_in.get("weight")
+                    assert entry_out.get("weight", 1.0) == (1.0 if stated_weight is None else stated_weight)
+
+
+def _toy() -> dict[str, Any]:
+    return json.loads((Path(__file__).resolve().parents[2] / "examples" / "jsons" / "toy.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda d: d.update(constructs=[]), "Missing or empty required field: constructs"),
+        (lambda d: d["constructs"][0].update(type="peptide"), "Invalid construct type: peptide"),
+        (
+            lambda d: d["constructs"][0]["segments"].append(dict(d["constructs"][0]["segments"][0])),
+            "Duplicate segment id",
+        ),
+        (
+            lambda d: d["optimization_stages"][0]["constraints"][0].update(targets=["nope"]),
+            "Target segment 'nope' not found",
+        ),
+        (lambda d: d["optimization_stages"][0]["generators"][0].update(targets=[]), "must target at least one segment"),
+        (lambda d: d["optimization_stages"][0]["optimizer"].update(method="annealing"), "Unknown optimization method"),
+        (lambda d: d["optimization_stages"][0].pop("constraints"), "must include 'constraints' array"),
+    ],
+    ids=[
+        "no-constructs",
+        "bad-type",
+        "duplicate-id",
+        "unknown-target",
+        "no-targets",
+        "unknown-method",
+        "no-constraints",
+    ],
+)
+def test_parse_program_rejects_malformed_programs(mutate: Any, message: str):
+    """Each structural problem raises with a message naming it (the unmutated toy program parses)."""
+    from proto_language.utils.program_json import parse_program
+
+    assert parse_program(_toy()).program.num_results == 1, "control: the toy program is valid"
+    data = _toy()
+    mutate(data)
+    with pytest.raises(ValueError, match=message):
+        parse_program(data)
+
+
+def test_parse_program_warns_when_a_generator_ties_segments():
+    """A generator targeting two segments makes them share one sequence, which the parser flags."""
+    from proto_language.utils.program_json import parse_program
+
+    data = _toy()
+    segment = data["constructs"][0]["segments"][0]
+    data["constructs"][0]["segments"].append({**segment, "id": "second", "label": "second segment"})
+    data["optimization_stages"][0]["generators"][0]["targets"].append("second")
+    (warning,) = parse_program(data).warnings
+    assert "ties 2 segments" in warning

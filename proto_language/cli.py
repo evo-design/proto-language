@@ -1,4 +1,4 @@
-"""Command-line entry point for proto-language discovery and component docs.
+"""Command-line entry point for proto-language discovery, component docs, and JSON programs.
 
 Reachable as the ``proto-language`` shell command after ``pip install``, or as
 ``python -m proto_language`` without one. Verbs mirror proto-tools where the
@@ -7,6 +7,10 @@ shape matches and split by registry kind where it does not.
 Defaults to human-readable text output; most verbs that return structured
 data accept ``--json`` for machine-readable output via Pydantic
 ``model_dump_json()`` (the ``schema`` verb always emits JSON Schema).
+
+``program validate <file>`` builds a program from its JSON (the ``examples/jsons`` format,
+``proto_language.utils.program_json``) without running it; ``program run <file>`` builds, runs,
+and exports it.
 """
 
 from __future__ import annotations
@@ -522,6 +526,92 @@ def _add_kind_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser
     p_compat.set_defaults(func=_cmd_compatible, kind=kind)
 
 
+def _load_program_json(path: str) -> dict[str, Any]:
+    """Read a program JSON file, which must hold one object."""
+    with open(path) as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: a program JSON must be an object, got {type(data).__name__}")
+    return data
+
+
+def _program_summary(path: str, parsed: Any) -> dict[str, Any]:
+    """Describe a parsed program: its constructs and, per stage, the components by key."""
+    from proto_language.utils.program_json import serialize_program
+
+    data = serialize_program(parsed.program, strict=False)
+    return {
+        "path": path,
+        "valid": True,
+        "num_results": data["num_results"],
+        "seed": data["seed"],
+        "constructs": [
+            {"type": c["type"], "label": c.get("label"), "segments": len(c["segments"])} for c in data["constructs"]
+        ],
+        "stages": [
+            {
+                "optimizer": stage["optimizer"]["method"],
+                "generators": [g["key"] for g in stage["generators"]],
+                "constraints": [c["key"] for c in stage["constraints"]],
+            }
+            for stage in data["optimization_stages"]
+        ],
+        "warnings": parsed.warnings,
+    }
+
+
+def _cmd_program_validate(args: argparse.Namespace) -> int:
+    """Build a program from JSON without running it; exits 2 with the first error."""
+    from proto_language.utils.program_json import parse_program
+
+    summary = _program_summary(args.path, parse_program(_load_program_json(args.path)))
+    if args.json:
+        print(json.dumps(summary, indent=2))
+        return 0
+    print(f"{args.path}: valid ({len(summary['constructs'])} construct(s), {len(summary['stages'])} stage(s))")
+    for index, stage in enumerate(summary["stages"]):
+        print(f"  stage {index}: {stage['optimizer']}")
+        print(f"    generators:  {', '.join(stage['generators']) or '-'}")
+        print(f"    constraints: {', '.join(stage['constraints']) or '-'}")
+    for warning in summary["warnings"]:
+        print(f"  warning: {warning}")
+    return 0
+
+
+def _cmd_program_run(args: argparse.Namespace) -> int:
+    """Build, run, and export a program from JSON; prints the export directory."""
+    from proto_language.utils.program_json import parse_program
+
+    data = _load_program_json(args.path)
+    parsed = parse_program(data)
+    for warning in parsed.warnings:
+        logger.warning(warning)
+    parsed.program.run(device=args.device, checkpoint_dir=args.checkpoint_dir, resume=args.resume)
+    out = parsed.program.export(args.out, format=args.format, project=data.get("name"))
+    print(out)
+    return 0
+
+
+def _add_program_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Wire ``program validate`` and ``program run``."""
+    program = sub.add_parser("program", help="Validate or run a program JSON (examples/jsons format).")
+    verbs = program.add_subparsers(dest="verb", required=True)
+
+    p_validate = verbs.add_parser("validate", help="Build the program from JSON without running it.")
+    p_validate.add_argument("path", help="Program JSON file.")
+    p_validate.add_argument("--json", action="store_true", help="Emit the summary as JSON.")
+    p_validate.set_defaults(func=_cmd_program_validate)
+
+    p_run = verbs.add_parser("run", help="Build, run, and export the program.")
+    p_run.add_argument("path", help="Program JSON file.")
+    p_run.add_argument("--out", default=None, help="Export directory (default: <name>__<timestamp> under CWD).")
+    p_run.add_argument("--format", default="csv", choices=["csv", "tsv", "json", "xlsx"], help="Table format.")
+    p_run.add_argument("--checkpoint-dir", default=None, help="Write a checkpoint after each stage here.")
+    p_run.add_argument("--resume", action="store_true", help="Continue from the checkpoint in --checkpoint-dir.")
+    p_run.add_argument("--device", default=None, choices=["modal"], help="Send GPU tool calls to Modal.")
+    p_run.set_defaults(func=_cmd_program_run)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="proto-language",
@@ -554,6 +644,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_types.add_argument("--json", action="store_true")
     p_types.set_defaults(func=_cmd_types)
 
+    _add_program_subparsers(sub)
     return parser
 
 
