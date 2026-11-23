@@ -2,7 +2,7 @@
 
 import copy
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Generic, TypeVar
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
@@ -138,9 +138,6 @@ class PlateauStopConfig(BaseOptimizerConfig):
     )
 
 
-SpecType = TypeVar("SpecType", bound="BaseSpec")
-
-
 class BaseSpec(BaseModel):
     """Base specification for registered components.
 
@@ -195,7 +192,7 @@ class BaseSpec(BaseModel):
         return inject_field_docs(config_model.model_json_schema(), config_model)
 
 
-class BaseRegistry(ABC, Generic[SpecType]):
+class BaseRegistry[SpecType: BaseSpec](ABC):
     """Base registry for decorator-based component registration.
 
     Provides discovery, schema generation, and factory methods for proto-language
