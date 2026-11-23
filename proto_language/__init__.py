@@ -210,12 +210,16 @@ from proto_language.core import (
     SequenceType,
 )
 from proto_language.generator import (
+    CalibyGenerator,
+    CalibyGeneratorConfig,
     CodonFMGenerator,
     CodonFMGeneratorConfig,
     ESM2Generator,
     ESM2GeneratorConfig,
     ESM3Generator,
     ESM3GeneratorConfig,
+    ESMIF1Generator,
+    ESMIF1GeneratorConfig,
     Evo1Generator,
     Evo1GeneratorConfig,
     Evo2Generator,
@@ -522,6 +526,10 @@ __all__ = [
     # Inverse folding generators
     "ProteinMPNNGenerator",
     "ProteinMPNNGeneratorConfig",
+    "CalibyGenerator",
+    "CalibyGeneratorConfig",
+    "ESMIF1Generator",
+    "ESMIF1GeneratorConfig",
     "FAMPNNGenerator",
     "FAMPNNGeneratorConfig",
     "LigandMPNNGenerator",

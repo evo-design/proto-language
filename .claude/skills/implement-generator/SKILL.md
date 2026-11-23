@@ -157,6 +157,7 @@ Generators do NOT implement batching loops. The tool layer owns all batching log
 2. Generator config stores `batch_size` — passed through to tool config unchanged
 3. Never write a batching loop in a generator — the tool handles chunking internally
 4. Inverse folding special case (e.g., ProteinMPNN): When one structure generates N sequences, `batch_size` controls sequences per forward pass. When N structures each generate 1 sequence, `batch_size` is forced to 1 by the generator.
+   Name a knob after what the tool batches: Caliby's tool `batch_size` counts conformers, so `CalibyGenerator` exposes it as `conformer_batch_size` and leaves `Generator.batch_size` at 1.
 
 ## Documentation
 
