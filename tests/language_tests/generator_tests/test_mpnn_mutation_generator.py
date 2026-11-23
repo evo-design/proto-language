@@ -171,3 +171,18 @@ def test_scoring_fixed_positions_are_ordinals_for_offset_numbering(temp_pdb_file
     assert scaffold.get_chain_positions("A") == [101, 102, 103, 104, 105]
     assert generator._scoring_fixed_positions(struct_input, "A").chains == {"A": [1, 3, 5]}
     assert generator._mutable_sequence_indices("A", struct_input) == [1, 3]
+
+
+@pytest.mark.parametrize(("rng_mode", "refused"), [("global", True), ("derived_seed", False)])
+def test_global_rng_mode_refuses_mid_stage_checkpoints(temp_pdb_file, rng_mode: str, refused: bool):
+    """NumPy's global RNG is not the generator's to checkpoint, so a mid-stage resume could not replay it."""
+    generator = MPNNMutationGenerator(
+        MPNNMutationGeneratorConfig(
+            structure_inputs=InverseFoldingStructureInput(structure=temp_pdb_file, chains_to_redesign=["A"]),
+            rng_mode=rng_mode,
+            rng_seed=1 if rng_mode == "global" else None,
+            device="cpu",
+        )
+    )
+    reason = generator._mid_stage_checkpoint_refusal()
+    assert (reason is not None and "global RNG" in reason) is refused

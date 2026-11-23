@@ -276,6 +276,14 @@ class MPNNMutationGenerator(Generator):
         super()._set_program_seed(seed)
         self._global_rng_seeded = False
 
+    def _mid_stage_checkpoint_refusal(self) -> str | None:
+        """Refuse mid-stage checkpoints in ``rng_mode='global'``, whose NumPy global RNG it does not own."""
+        if self.rng_mode == "global":
+            return (
+                "MPNNMutationGenerator rng_mode='global' draws from NumPy's global RNG, which a resume cannot restore"
+            )
+        return None
+
     def _sample(self, structure_inputs: list[InverseFoldingStructureInput] | None = None) -> None:
         """Mutate proposal sequences in-place using MPNN score logits."""
         self._validate_generator()
