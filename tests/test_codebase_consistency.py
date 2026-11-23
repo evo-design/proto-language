@@ -115,6 +115,33 @@ def test_tools_called_are_registered(component_key: str, tool_key: str):
     )
 
 
+def test_gradient_optimizer_declares_its_backends_gradient_tools():
+    """The gradient optimizer's ``tools_called`` is exactly the gradient tools its compiled backends call.
+
+    The list is written by hand on the decorator, so this catches a backend added to
+    ``constraint_compiler`` (or ``utils.alphafold2_binder``) without updating it.
+    """
+    import importlib
+    import pkgutil
+
+    # import_module, not ``import ... as``: ``proto_language.optimizer`` is shadowed by the decorator.
+    compiler_pkg = importlib.import_module("proto_language.optimizer.constraint_compiler")
+    modules = [importlib.import_module("proto_language.utils.alphafold2_binder")]
+    modules += [
+        importlib.import_module(f"{compiler_pkg.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(compiler_pkg.__path__)
+    ]
+    tool_key_by_function = {id(spec.function): spec.key for spec in ToolRegistry.list_all()}
+    called = {
+        tool_key_by_function[id(value)]
+        for module in modules
+        for value in vars(module).values()
+        if callable(value) and tool_key_by_function.get(id(value), "").endswith("-gradient")
+    }
+    assert called, "no gradient tools found in the compiled backends"
+    assert set(OptimizerRegistry.get("gradient").tools_called) == called
+
+
 def test_structure_preparation_users_declare_its_tools():
     """Components that run ``prepare_structures_for_proposals`` list the packers it can call."""
     from proto_language.constraint.protein_structure import structure_preparation

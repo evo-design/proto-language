@@ -36,7 +36,7 @@ import copy
 import logging
 import random
 from collections.abc import Callable
-from typing import Any, Literal, final
+from typing import Any, Literal, final, get_args
 
 from proto_tools.utils.tool_io import MissingAssetError
 from pydantic import model_validator
@@ -345,7 +345,7 @@ class CyclingOptimizerConfig(PlateauStopConfig):
     config=CyclingOptimizerConfig,
     description="Alternates a conditioning step with a generation step each cycle to drive feedback loops such as Protein Hunter (structure prediction -> inverse folding), keeping proposals that pass the filter constraints.",
     # The protein-hunter pipeline folds each cycle with its structure_tool (CyclingStructureTool).
-    tools_called=["boltz2-prediction", "chai1-prediction", "alphafold3-prediction"],
+    tools_called=[f"{tool}-prediction" for tool in get_args(CyclingStructureTool)],
     targets_single_segment=True,
 )
 @final
