@@ -157,6 +157,13 @@ An export records the process that exports, so an export after a resume that war
 
 ## Program Definition
 
+The same format is how programs are written as JSON (`examples/jsons/`):
+
+- `parse_program` (`proto_language/utils/program_json.py`) builds a `Program` from it, validating every component config through its registry, and returns any warnings, such as a generator that ties several segments to one sequence. Top-level `name`, `description`, and `version` keys are ignored.
+- `proto-language program validate <file>` builds a program without running it and lists its stages. An invalid program exits 2 with the error.
+- `proto-language program run <file> [--out DIR] [--checkpoint-dir DIR [--resume]] [--device modal]` builds, runs, and exports it. The JSON `name` names the default export folder.
+- Parsing and serializing are inverses up to canonicalization. Validators turn shorthand into its canonical form (a structure path or URL into its contents), and building the optimizers fills settings left unset (`num_results`, each stage's derived `seed`), so `program.json` records the effective values.
+
 `Program.export` also writes `program.json`, the program as it was configured, in the `constructs` / `optimization_stages` format the proto-language API parses and `examples/jsons/` uses (`serialize_program` in `proto_language/utils/program_json.py`):
 
 - Segments are named `construct{i}-segment{j}`; generators, constraints, and single-segment optimizers reference them by that id.
