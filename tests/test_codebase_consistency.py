@@ -1,6 +1,8 @@
 """consistency."""
 
+import importlib
 import inspect
+import pkgutil
 import re
 import types
 from typing import Union, get_args, get_origin
@@ -123,6 +125,56 @@ def test_constraint_categories_are_snake_case():
         if spec.category is not None and not re.fullmatch(r"[a-z_]+", spec.category)
     ]
     assert not offenders, f"non-snake_case constraint categories: {offenders}"
+
+
+COMPONENT_REGISTRIES = {
+    "constraint": ConstraintRegistry,
+    "generator": GeneratorRegistry,
+    "optimizer": OptimizerRegistry,
+}
+
+
+def list_component_submodules() -> list[str]:
+    """List dotted names of the direct children of each component subpackage."""
+    return [
+        f"proto_language.{package}.{info.name}"
+        for package in COMPONENT_REGISTRIES
+        for info in pkgutil.iter_modules(importlib.import_module(f"proto_language.{package}").__path__)
+    ]
+
+
+@pytest.mark.parametrize("module_name", list_component_submodules())
+def test_component_submodules_reachable_by_attribute(module_name: str):
+    """Attribute access from ``proto_language`` must reach every component submodule.
+
+    A top-level name that shadows a subpackage (e.g. re-exporting the ``constraint``
+    decorator as ``proto_language.constraint``) breaks this and
+    ``import proto_language.constraint.<module> as m``.
+    """
+    obj = importlib.import_module("proto_language")
+    for part in module_name.split(".")[1:]:
+        obj = getattr(obj, part)
+    assert obj is importlib.import_module(module_name)
+
+
+def test_component_submodules_importable_with_alias():
+    """``import proto_language.<package>.<module> as m`` binds the submodule."""
+    import proto_language.constraint.sequence_composition as constraint_module
+    import proto_language.generator.esm2_generator as generator_module
+    import proto_language.optimizer.mcmc_optimizer as optimizer_module
+
+    assert constraint_module is importlib.import_module("proto_language.constraint.sequence_composition")
+    assert generator_module is importlib.import_module("proto_language.generator.esm2_generator")
+    assert optimizer_module is importlib.import_module("proto_language.optimizer.mcmc_optimizer")
+
+
+@pytest.mark.parametrize("package, registry", COMPONENT_REGISTRIES.items())
+def test_registry_decorators_importable_from_subpackages(package: str, registry: type):
+    """The documented decorator import paths resolve to the registry's ``register``."""
+    subpackage = importlib.import_module(f"proto_language.{package}")
+    registry_module = importlib.import_module(f"proto_language.{package}.{package}_registry")
+    assert getattr(subpackage, package) == registry.register
+    assert getattr(registry_module, package) == registry.register
 
 
 def list_tool_inputs_and_outputs() -> list[tuple[str, str]]:
