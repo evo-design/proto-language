@@ -80,7 +80,9 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
     Inherits tool selection and per-tool configuration from
     ``StructureBasedConstraintConfig`` (``structure_tool``, ``esmfold_config``,
     ``esmfold2_config``, ``alphafold3_config``, ``boltz2_config``, ``chai1_config``,
-    ``protenix_config``, ``alphafold2_config``, ``alphafold2_binder_config``).
+    ``protenix_config``, ``alphafold2_config``). ``structure_tool="alphafold2_binder"``
+    is rejected: the AF2 binder backend designs against a fixed target and cannot
+    fold proposals or targets here.
 
     Attributes:
         target_chains (tuple[str, ...] | Complex | None):
@@ -144,6 +146,16 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
         provided = sum(s is not None for s in sources)
         if provided != 1:
             raise ValueError("Exactly one of 'target_chains' or 'target_structure' must be provided.")
+        return self
+
+    @model_validator(mode="after")
+    def reject_binder_backend(self) -> "StructureSimilarityConfig":
+        """Reject the AF2 binder backend, which ``predict_structures`` cannot run."""
+        if self.structure_tool == "alphafold2_binder":
+            raise ValueError(
+                "structure_tool='alphafold2_binder' cannot fold structures for similarity scoring; "
+                "use 'alphafold2' or another predictor."
+            )
         return self
 
 

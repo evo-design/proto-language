@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from proto_tools import AlphaFold3Config, Boltz2Config, Chai1Config
 from proto_tools.utils.standalone_helpers_source.standalone_helpers import resolve_weights_dir
+from pydantic import ValidationError
 
 from proto_language.constraint import (
     structure_rmsd_constraint,
@@ -181,6 +182,16 @@ class TestESMFoldRMSDConstraint:
 
 class TestStructureRMSDToolRouting:
     """Tests for RMSD alignment tool routing that do not run structure predictors."""
+
+    @pytest.mark.parametrize("config_cls", [StructureRMSDConfig, StructureTMScoreConfig])
+    def test_alphafold2_binder_backend_rejected(self, config_cls):
+        """``predict_structures`` has no alphafold2_binder backend, so the config refuses it up front."""
+        with pytest.raises(ValidationError, match="cannot fold structures for similarity scoring"):
+            config_cls(
+                target_chains=[CRO_SEQ],
+                structure_tool="alphafold2_binder",
+                alphafold2_binder_config={"target_pdb": "tests/dummy_data/test_structure_similarity.pdb"},
+            )
 
     def test_pymol_alignment_method_schema_is_dropdown_enum(self):
         schema = StructureRMSDConfig.model_json_schema()
