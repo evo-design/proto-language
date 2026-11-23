@@ -12,6 +12,7 @@ from proto_tools import (
     ESMIF1SampleConfig,
     LigandMPNNSampleConfig,
     ProteinMPNNSampleConfig,
+    RFD4DesignConfig,
     RFdiffusion3Config,
     Structure,
 )
@@ -72,11 +73,16 @@ def _patch_tools(
     n_backbones: int | None = None,
     keep_fixed: bool = True,
 ) -> None:
-    """Fake RFdiffusion3 (copies of ``backbone``) and every inverse-folding tool (distinct designs)."""
+    """Fake RFdiffusion3/RFD4 (copies of ``backbone``) and every inverse-folding tool (distinct designs)."""
 
     def fake_rfd(*, inputs, config):
         captured["rfd"] = (inputs, config)
         n = n_backbones if n_backbones is not None else config.n_batches * config.diffusion_batch_size
+        return SimpleNamespace(designed_structures=[[SimpleNamespace(structure=backbone) for _ in range(n)]])
+
+    def fake_rfd4(*, inputs, config):
+        captured["rfd4"] = (inputs, config)
+        n = n_backbones if n_backbones is not None else config.num_replicates
         return SimpleNamespace(designed_structures=[[SimpleNamespace(structure=backbone) for _ in range(n)]])
 
     def fake_if(tool_key: str):
@@ -94,6 +100,7 @@ def _patch_tools(
 
     module = import_module("proto_language.generator.rfdiffusion_mpnn_monomer_generator")
     monkeypatch.setattr(module, "run_rfdiffusion3", fake_rfd)
+    monkeypatch.setattr(module, "run_rfd4_design", fake_rfd4)
     for function_name, tool_key in _IF_TOOLS.values():
         monkeypatch.setattr(module, function_name, fake_if(tool_key))
 
@@ -263,3 +270,50 @@ def test_a_design_that_drops_the_motif_raises(monkeypatch: pytest.MonkeyPatch) -
     gen.assign(_segment(8))
     with pytest.raises(RuntimeError, match="caliby did not keep the fixed motif residues"):
         gen.sample()
+
+
+def test_rfd4_backbone_gets_the_motif_coordinates_and_sequence(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    _patch_tools(monkeypatch, captured, Structure(structure=_chain_pdb("GGWYKGGG")))
+    gen = _motif_generator(
+        backbone_model="rfd4", proteinmpnn_config=ProteinMPNNSampleConfig(num_sequences_per_structure=2)
+    )
+    gen._set_program_seed(0)
+    segment = _segment(8, num_proposals=3)
+    gen.assign(segment)
+    gen.sample()
+
+    assert "rfd" not in captured
+    rfd4_inputs, rfd4_config = captured["rfd4"]
+    (spec,) = rfd4_inputs.design_specs
+    assert spec.contig == _CONTIG
+    assert spec.fixed_coordinates == ["sel('A/*/[13-15]')"]
+    assert spec.known_sequence == ["sel('A/*/[13-15]')"]
+    assert rfd4_config.num_replicates == 2  # ceil(3 proposals / 2 sequences per backbone)
+    assert rfd4_config.seed is not None
+    assert "rfd4-design" in gen._spec.tools_called
+    assert captured["if"][1].inputs[0].fixed_positions.chains == {"A": sorted(_MOTIF)}
+    assert [p.sequence[2:5] for p in segment.proposal_sequences] == ["WYK"] * 3
+
+
+def test_rfd4_config_is_defaulted_only_for_rfd4() -> None:
+    motif = _chain_pdb(_MOTIF_SOURCE, first=11)
+    assert RFdiffusionMPNNMotifScaffoldGeneratorConfig(motif_structure=motif, contig=_CONTIG).rfd4_config is None
+    config = RFdiffusionMPNNMotifScaffoldGeneratorConfig(motif_structure=motif, contig=_CONTIG, backbone_model="rfd4")
+    assert isinstance(config.rfd4_config, RFD4DesignConfig)
+    assert "backbone_model" not in RFdiffusionMPNNMonomerGeneratorConfig.model_fields
+
+
+def test_rfd4_refuses_ligandmpnn_at_config_time() -> None:
+    """ligandmpnn-sample cannot read rfd4-design's NaN B-factors, so the pairing fails on construction."""
+    with pytest.raises(ValueError, match="NaN B-factors"):
+        RFdiffusionMPNNMotifScaffoldGeneratorConfig(
+            motif_structure=_chain_pdb(_MOTIF_SOURCE, first=11),
+            contig=_CONTIG,
+            backbone_model="rfd4",
+            inverse_folding="ligandmpnn",
+        )
+    # LigandMPNN stays available with RFdiffusion3 backbones.
+    RFdiffusionMPNNMotifScaffoldGeneratorConfig(
+        motif_structure=_chain_pdb(_MOTIF_SOURCE, first=11), contig=_CONTIG, inverse_folding="ligandmpnn"
+    )

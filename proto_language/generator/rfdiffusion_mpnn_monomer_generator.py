@@ -1,16 +1,17 @@
 """De novo monomer design and motif scaffolding by chaining RFdiffusion3 and an inverse-folding model.
 
-Two generators share one pipeline. Each ``sample()`` call diffuses single-chain backbones
-with RFdiffusion3, then designs each backbone's sequence with the selected inverse-folding model
+Two generators share one pipeline. Each ``sample()`` call diffuses single-chain backbones,
+then designs each backbone's sequence with the selected inverse-folding model
 (``inverse_folding``) and writes the sequence and backbone onto the assigned segment's
 proposals:
 
 - ``rfdiffusion-mpnn-monomer`` (``RFdiffusionMPNNMonomerGenerator``) diffuses unconditional
-  backbones of the segment's length (RFdiffusion3 ``length``).
+  RFdiffusion3 backbones of the segment's length (RFdiffusion3 ``length``).
 - ``rfdiffusion-mpnn-motif-scaffold`` (``RFdiffusionMPNNMotifScaffoldGenerator``) keeps the
-  motif residues a contig names from an input structure (fixed coordinates and sequence,
-  RFdiffusion3's defaults for contig residues), diffuses the designed segments around them,
-  and holds the motif residues fixed while the inverse-folding model designs the rest.
+  motif residues a contig names from an input structure (fixed coordinates and sequence),
+  diffuses the designed segments around them, and holds the motif residues fixed while the
+  inverse-folding model designs the rest. ``backbone_model="rfd4"`` diffuses the scaffold
+  with RFD4-Proteina instead of RFdiffusion3.
 
 The inverse-folding model is ``"proteinmpnn"`` (the default), ``"ligandmpnn"``,
 ``"esm-if1"`` (``esm-if1-sample``, whose default weights are ProteinDPO) or ``"caliby"``
@@ -50,6 +51,9 @@ from proto_tools import (
     InverseFoldingStructureInput,
     LigandMPNNSampleConfig,
     ProteinMPNNSampleConfig,
+    RFD4DesignConfig,
+    RFD4DesignSpec,
+    RFD4Input,
     RFdiffusion3Config,
     RFdiffusion3DesignSpec,
     RFdiffusion3Input,
@@ -58,6 +62,7 @@ from proto_tools import (
     run_esm_if1_sample,
     run_ligandmpnn_sample,
     run_proteinmpnn_sample,
+    run_rfd4_design,
     run_rfdiffusion3,
 )
 from proto_tools.entities.structures import ChainSelection, ResidueSelection
@@ -73,6 +78,7 @@ _MOTIF_SEGMENT = re.compile(r"^([A-Za-z])(\d+)(?:-(\d+))?$")
 _DESIGNED_SEGMENT = re.compile(r"^(\d+)(?:-(\d+))?$")
 
 InverseFoldingModel = Literal["proteinmpnn", "ligandmpnn", "esm-if1", "caliby"]
+BackboneModel = Literal["rfdiffusion3", "rfd4"]
 InverseFoldingToolConfig = ProteinMPNNSampleConfig | LigandMPNNSampleConfig | ESMIF1SampleConfig | CalibySampleConfig
 
 
@@ -173,6 +179,13 @@ class RFdiffusionMPNNMotifScaffoldGeneratorConfig(RFdiffusionMPNNMonomerGenerato
         motif_structure (Structure | str): Structure holding the motif residues (file path,
             PDB/CIF content, or ``Structure``). Contig ranges use its residue numbers.
         contig (str): Comma-separated single-chain contig, e.g. ``"20,A36-55,25"``.
+        backbone_model (BackboneModel): Which model diffuses the scaffold:
+            ``"rfdiffusion3"`` (default) or ``"rfd4"`` (RFD4-Proteina, given the motif's
+            coordinates and sequence; its co-designed sequence is redesigned). ``"rfd4"``
+            refuses ``inverse_folding="ligandmpnn"``, which cannot read its NaN B-factors.
+        rfd4_config (RFD4DesignConfig | None): Advanced RFD4 settings; used when
+            ``backbone_model="rfd4"`` (``num_replicates`` and ``seed`` are managed by the
+            generator).
         inverse_folding (InverseFoldingModel): Sequence-design model: ``"proteinmpnn"``
             (default), ``"ligandmpnn"``, ``"esm-if1"`` or ``"caliby"``.
         rfdiffusion3_config (RFdiffusion3Config): Advanced RFdiffusion3 backbone settings
@@ -195,6 +208,16 @@ class RFdiffusionMPNNMotifScaffoldGeneratorConfig(RFdiffusionMPNNMonomerGenerato
         title="Contig",
         description="Single-chain contig of motif ranges and fixed designed lengths, e.g. '20,A36-55,25'.",
     )
+    backbone_model: BackboneModel = ConfigField(
+        default="rfdiffusion3",
+        title="Backbone Model",
+        description="Backbone-generation model: 'rfdiffusion3' or 'rfd4' (RFD4-Proteina).",
+    )
+    rfd4_config: RFD4DesignConfig | None = ConfigField(
+        default=None,
+        title="RFD4 Config",
+        description="Advanced RFD4-Proteina settings; used when backbone_model='rfd4'.",
+    )
 
     @field_validator("contig", mode="after")
     @classmethod
@@ -202,6 +225,21 @@ class RFdiffusionMPNNMotifScaffoldGeneratorConfig(RFdiffusionMPNNMonomerGenerato
         """Normalize whitespace and require fixed-length segments and at least one motif range."""
         _parse_contig(v)
         return ",".join(token.strip() for token in v.split(","))
+
+    @model_validator(mode="after")
+    def _default_rfd4_config(self) -> "RFdiffusionMPNNMotifScaffoldGeneratorConfig":
+        """Default the RFD4 config when ``backbone_model="rfd4"``, and refuse LigandMPNN with it."""
+        if self.backbone_model != "rfd4":
+            return self
+        if self.inverse_folding == "ligandmpnn":
+            raise ValueError(
+                "inverse_folding='ligandmpnn' cannot redesign backbone_model='rfd4' backbones: rfd4-design "
+                "writes NaN B-factors for designed residues, which ligandmpnn-sample cannot write back to PDB. "
+                "Use 'proteinmpnn', 'esm-if1' or 'caliby' with RFD4, or backbone_model='rfdiffusion3'."
+            )
+        if self.rfd4_config is None:
+            self.rfd4_config = RFD4DesignConfig()
+        return self
 
 
 def _parse_contig(contig: str) -> list[tuple[str | None, int, int]]:
@@ -244,10 +282,10 @@ def _parse_contig(contig: str) -> list[tuple[str | None, int, int]]:
 
 
 class _RFdiffusionMPNNMonomerBase(Generator):
-    """Shared RFdiffusion3 -> inverse-folding pipeline for single-chain designs.
+    """Shared backbone -> inverse-folding pipeline for single-chain designs.
 
     Subclasses choose the RFdiffusion3 spec and the positions held fixed through
-    ``_design_spec`` and ``_motif``.
+    ``_design_spec`` and ``_motif``, and may swap the backbone model by overriding ``_diffuse``.
 
     Attributes:
         batch_size (int): Number of sequences to generate per batch (always 1; the backbone
@@ -478,12 +516,13 @@ class RFdiffusionMPNNMonomerGenerator(_RFdiffusionMPNNMonomerBase):
 
 @generator(
     key="rfdiffusion-mpnn-motif-scaffold",
-    label="RFdiffusion3 + Inverse Folding Motif Scaffolding",
+    label="RFdiffusion + Inverse Folding Motif Scaffolding",
     config=RFdiffusionMPNNMotifScaffoldGeneratorConfig,
-    description="Motif scaffolding: RFdiffusion3 backbones around a fixed motif + motif-fixed inverse folding",
+    description="Motif scaffolding: RFdiffusion3/RFD4 backbones around a fixed motif + motif-fixed inverse folding",
     uses_gpu=True,
     tools_called=[
         "rfdiffusion3-design",
+        "rfd4-design",
         "proteinmpnn-sample",
         "ligandmpnn-sample",
         "esm-if1-sample",
@@ -493,11 +532,14 @@ class RFdiffusionMPNNMonomerGenerator(_RFdiffusionMPNNMonomerBase):
 )
 @final
 class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
-    """Motif-scaffolding generator chaining motif-conditioned RFdiffusion3 and inverse folding.
+    """Motif-scaffolding generator chaining a motif-conditioned backbone model and inverse folding.
 
-    RFdiffusion3 keeps the contig's motif residues at their input coordinates and residue
-    identities and diffuses the designed segments; the selected inverse-folding model then
-    designs every other position with the motif positions fixed. The motif's 1-indexed positions in the
+    The backbone model keeps the contig's motif residues at their input coordinates and
+    residue identities and diffuses the designed segments: RFdiffusion3 does so for contig
+    residues by default, and with ``backbone_model="rfd4"`` the generator gives RFD4-Proteina
+    the motif's coordinates (``fixed_coordinates``) and sequence (``known_sequence``), which
+    an RFD4 contig alone does not. The selected inverse-folding model then designs every
+    other position with the motif positions fixed. The motif's 1-indexed positions in the
     designed chain follow from the contig and are recorded in the proposal's generator
     metadata (``motif_positions``). The contig's total length must equal the segment length.
 
@@ -508,7 +550,7 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
         >>> from proto_language.core import Segment
         >>> gen = RFdiffusionMPNNMotifScaffoldGenerator(
         ...     RFdiffusionMPNNMotifScaffoldGeneratorConfig(
-        ...         motif_structure="motif.pdb", contig="20,A36-55,25", inverse_folding="ligandmpnn"
+        ...         motif_structure="motif.pdb", contig="20,A36-55,25", backbone_model="rfd4"
         ...     )
         ... )
         >>> gen.assign(Segment(length=65, sequence_type="protein"))  # 20 + 20 motif + 25
@@ -524,6 +566,8 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
         """
         super().__init__(config)
         self.contig = config.contig
+        self.backbone_model = config.backbone_model
+        self.rfd4_config = config.rfd4_config
         # A staged upload, path, or content string arrives as str; materialize once.
         motif_structure = config.motif_structure
         self.motif_structure = (
@@ -592,6 +636,48 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
             RFdiffusion3DesignSpec: The input structure and contig.
         """
         return RFdiffusion3DesignSpec(input_structure=self.motif_structure, contig=self.contig)
+
+    def _rfd4_spec(self) -> RFD4DesignSpec:
+        """Return the RFD4 spec that keeps the motif's coordinates and sequence.
+
+        An RFD4 contig only places the motif residues in the chain; ``fixed_coordinates``
+        gives the model their coordinates and ``known_sequence`` their identities. The
+        selections use the motif structure's author numbering, which proto-tools translates
+        to the label numbering RFD4 resolves.
+
+        Returns:
+            RFD4DesignSpec: The motif structure, contig, and motif conditions.
+        """
+        selections = [
+            f"sel('{chain_id}/*/[{start}-{end}]')"
+            for chain_id, start, end in _parse_contig(self.contig)
+            if chain_id is not None
+        ]
+        return RFD4DesignSpec(
+            input_structure=self.motif_structure,
+            contig=self.contig,
+            fixed_coordinates=selections,
+            known_sequence=selections,
+        )
+
+    def _diffuse(self, length: int, num_backbones: int) -> list[Structure]:
+        """Diffuse motif scaffolds with the selected backbone model.
+
+        Args:
+            length (int): Length of the designed chain (the segment length).
+            num_backbones (int): Number of backbones wanted.
+
+        Returns:
+            list[Structure]: At most ``num_backbones`` backbones.
+        """
+        if self.backbone_model != "rfd4":
+            return super()._diffuse(length, num_backbones)
+        assert self.rfd4_config is not None  # noqa: S101 -- guaranteed by _default_rfd4_config
+        rfd4_output = run_rfd4_design(
+            inputs=RFD4Input(design_specs=[self._rfd4_spec()]),
+            config=self.rfd4_config.model_copy(update={"num_replicates": num_backbones, "seed": self._next_seed()}),
+        )
+        return [design.structure for design in list(rfd4_output.designed_structures[0])[:num_backbones]]
 
     def _motif(self) -> dict[int, str]:
         """Return the motif residues by their designed-chain position.

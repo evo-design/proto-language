@@ -3,13 +3,13 @@
 Without ``--motif-structure`` the ``rfdiffusion-mpnn-monomer`` generator diffuses
 unconditional RFdiffusion3 backbones of ``--length`` residues. With ``--motif-structure`` and
 ``--contig`` the ``rfdiffusion-mpnn-motif-scaffold`` generator keeps the contig's motif residues
-(input coordinates and residue identities) and diffuses the rest with RFdiffusion3; the
-segment length is the contig's total length. Either way
+(input coordinates and residue identities) and diffuses the rest with ``--backbone-model``
+(RFdiffusion3 or RFD4-Proteina); the segment length is the contig's total length. Either way
 the ``--inverse-folding`` model (ProteinMPNN, LigandMPNN, ESM-IF1/ProteinDPO or Caliby) designs
 each backbone's sequence (motif positions fixed), an ESMFold2 pLDDT constraint scores the
 designed sequence, and a ``RejectionSamplingOptimizer`` keeps the most confident designs.
 
-This example calls RFdiffusion3, an inverse-folding model and ESMFold2, so it requires
+This example calls a backbone model, an inverse-folding model and ESMFold2, so it requires
 GPU access to actually run; it is illustrative and is not executed in CI.
 
 Example:
@@ -29,6 +29,7 @@ from proto_tools import (
     ESMIF1SampleConfig,
     LigandMPNNSampleConfig,
     ProteinMPNNSampleConfig,
+    RFD4DesignConfig,
     RFdiffusion3Config,
 )
 
@@ -53,6 +54,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--contig", default=None, help="Motif contig with fixed lengths, e.g. '25,A36-55,25'.")
     parser.add_argument(
         "--inverse-folding", choices=["proteinmpnn", "ligandmpnn", "esm-if1", "caliby"], default="proteinmpnn"
+    )
+    parser.add_argument(
+        "--backbone-model",
+        choices=["rfdiffusion3", "rfd4"],
+        default="rfdiffusion3",
+        help="Motif scaffolding only; rfd4 does not pair with ligandmpnn.",
     )
     parser.add_argument("--num-samples", type=int, default=8, help="Total designs to generate and score.")
     parser.add_argument("--num-results", type=int, default=2, help="Top designs to keep (highest pLDDT).")
@@ -85,6 +92,8 @@ def main() -> None:
             RFdiffusionMPNNMotifScaffoldGeneratorConfig(
                 motif_structure=str(args.motif_structure),
                 contig=args.contig,
+                backbone_model=args.backbone_model,
+                rfd4_config=RFD4DesignConfig(device=args.device) if args.backbone_model == "rfd4" else None,
                 **shared,
             )
         )
@@ -95,7 +104,7 @@ def main() -> None:
     protein = Segment(length=length, sequence_type="protein", label="protein")
     generator.assign(protein)
 
-    # Re-fold the designed sequence (not the RFdiffusion3 backbone) and score its confidence.
+    # Re-fold the designed sequence (not the diffused backbone) and score its confidence.
     plddt_constraint = Constraint(
         inputs=[protein],
         function=structure_plddt_constraint,
