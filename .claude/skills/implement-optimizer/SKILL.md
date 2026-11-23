@@ -162,7 +162,8 @@ Copy this and check off as you go:
 - [ ] `_update_results()` implements correct selection logic
 - [ ] Export chain updated: `optimizer/__init__.py`
 - [ ] Tests cover: init, config validation, run, score improvement, history, filter constraints
-- [ ] Tests pass: `pytest tests/language_tests/optimizer_tests/ --cpu-only -x`
+- [ ] Tests pass without tool envs: `pytest tests/language_tests/optimizer_tests/ --cpu-only --no-envs -x`
+- [ ] Repo-wide checks pass (CI runs them; the component's test folder does not): `pytest tests/test_codebase_consistency.py tests/test_schema_metadata.py tests/test_docstring_consistency.py --cpu-only` and `python .github/scripts/validate_exports.py`
 - [ ] Lint passes: `ruff check proto_language/optimizer/`
 - [ ] Type check passes: `mypy proto_language/optimizer/`
 

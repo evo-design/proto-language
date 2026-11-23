@@ -229,5 +229,6 @@ Optimizers should usually cover:
 - [ ] Generator tests assert assignment, proposal mutation, and batch/proposal behavior.
 - [ ] Optimizer tests assert validation, run loop, filtering, and history where relevant.
 - [ ] Narrow tests pass with `pytest ... --cpu-only -x`.
+- [ ] Repo-wide gates pass: `pytest tests/test_codebase_consistency.py tests/test_schema_metadata.py tests/test_docstring_consistency.py --cpu-only` and `python .github/scripts/validate_exports.py`.
 - [ ] `ruff check proto_language tests` and `ruff format --check` pass for relevant files.
 - [ ] `mypy proto_language/` passes when typed source changed.
