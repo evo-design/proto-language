@@ -73,6 +73,8 @@ cd ~/proto-language
 ./examples/scripts/human_systems_claude/slurm/submit_all.sh --range 0-10
 ```
 
+Four programs are listed under `excluded_programs` in `manifest.json` instead of `programs`, so they are not submitted: each contains a protein longer than 2400 residues (MTOR, NIPBL, BRCA2, PRKDC), and `lib/base_program.py` folds every protein with ESMFold, which proto-tools caps at 2400 residues. `generate_all.py` does not know about this exclusion, so remove these entries from `programs` again after regenerating the manifest.
+
 ## Multiple Design Runs
 
 Each program run creates a timestamped subdirectory in the outputs folder:
