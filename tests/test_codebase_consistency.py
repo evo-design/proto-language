@@ -171,7 +171,8 @@ def test_structure_tool_choices_are_in_tools_called():
 
     Configs narrow ``structure_tool`` to the predictors a constraint can run, so the choices are the
     contract: ``auto`` can resolve to ESMFold2 or (for ligand chains) Boltz-2, a predictor to its
-    ``-prediction`` tool, and the AF2 binder backend to its de novo or template-redesign gradient tool.
+    ``-prediction`` tool, the AF2 binder backend to its de novo or template-redesign gradient tool, and
+    each AF2 single-chain design backend to its own gradient tool.
     """
     from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
 
@@ -181,6 +182,10 @@ def test_structure_tool_choices_are_in_tools_called():
     )
 
     af2_binder_tools = {"alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"}
+    af2_design_tools = {
+        "alphafold2_hallucination": "alphafold2-hallucination-gradient",
+        "alphafold2_fixbb": "alphafold2-fixbb-gradient",
+    }
     # The distogram loss compares against a binder template, so only the redesign tool can run.
     only_redesign = {"structure-distogram-cce"}
     checked, missing = [], {}
@@ -195,6 +200,8 @@ def test_structure_tool_choices_are_in_tools_called():
             expected |= {f"{tool}-prediction" for tool in predictors if tool in SP_TOOL_MAP}
             if choice == "alphafold2_binder":
                 expected |= {"alphafold2-binder-redesign-gradient"} if spec.key in only_redesign else af2_binder_tools
+            if choice in af2_design_tools:
+                expected.add(af2_design_tools[choice])
         if expected - set(spec.tools_called):
             missing[spec.key] = sorted(expected - set(spec.tools_called))
     assert {"protein-dna-ipsae", "structure-rmsd", "structure-plddt", "structure-contact"} <= set(checked)

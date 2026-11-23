@@ -100,7 +100,8 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
     ``esmfold2_config``, ``alphafold3_config``, ``boltz2_config``, ``chai1_config``,
     ``protenix_config``, ``rf3_config``, ``alphafold2_config``). ``structure_tool="alphafold2_binder"``
     is rejected: the AF2 binder backend designs against a fixed target and cannot
-    fold proposals or targets here.
+    fold proposals or targets here. The AF2 design backends (``alphafold2_hallucination_config``,
+    ``alphafold2_fixbb_config``) are rejected for the same reason.
 
     Attributes:
         target_chains (tuple[str, ...] | Complex | None):
@@ -128,7 +129,11 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
         "alphafold2_binder": (
             "cannot fold structures for similarity scoring: the AF2 binder backend designs against a fixed "
             "target and cannot fold proposals or targets; use 'alphafold2' or another predictor"
-        )
+        ),
+        **dict.fromkeys(
+            ("alphafold2_hallucination", "alphafold2_fixbb"),
+            "is a design backend and cannot fold targets for similarity scoring; use 'alphafold2' or another predictor",
+        ),
     }
 
     structure_tool: Literal[
@@ -194,7 +199,8 @@ class StructureRMSDConfig(StructureSimilarityConfig):
     ``min_target_plddt``) from ``StructureSimilarityConfig`` and tool selection
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
-    ``alphafold2_binder_config``, ``opendde_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
+    ``alphafold2_binder_config``, ``alphafold2_hallucination_config``, ``alphafold2_fixbb_config``,
+    ``opendde_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         inflection_point_angstroms (float):
@@ -246,7 +252,8 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
     ``min_target_plddt``) from ``StructureSimilarityConfig`` and tool selection
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
-    ``alphafold2_binder_config``, ``opendde_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
+    ``alphafold2_binder_config``, ``alphafold2_hallucination_config``, ``alphafold2_fixbb_config``,
+    ``opendde_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         plddt_threshold (float | None):

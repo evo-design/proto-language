@@ -30,6 +30,8 @@ from proto_language.constraint.protein_structure import (
     AF3ChainPairProtDNAIPTMConfig,
     AF3OffTargetIPTMSpecificityConfig,
     AlphaFold2BinderStructureConfig,
+    AlphaFold2DesignStructureConfig,
+    AlphaFold2FixBBStructureConfig,
     Boltz2AffinityConstraintConfig,
     ConsensusSpecificityConfig,
     DBPDesignMetricsConfig,
@@ -248,6 +250,8 @@ __all__ = [
     "dinucleotide_composition_constraint",
     # Protein structure
     "AlphaFold2BinderStructureConfig",
+    "AlphaFold2DesignStructureConfig",
+    "AlphaFold2FixBBStructureConfig",
     "StructureBasedConstraintConfig",
     "PyRosettaInterfaceConfig",
     "AF3ChainPairProtDNAIPTMConfig",

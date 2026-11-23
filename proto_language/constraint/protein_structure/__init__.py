@@ -87,6 +87,8 @@ from proto_language.constraint.protein_structure.structure_confidence_constraint
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     AlphaFold2BinderStructureConfig,
+    AlphaFold2DesignStructureConfig,
+    AlphaFold2FixBBStructureConfig,
     StructureBasedConstraintConfig,
 )
 from proto_language.constraint.protein_structure.structure_developability_constraint import (
@@ -122,6 +124,8 @@ from proto_language.constraint.protein_structure.structure_similarity_constraint
 __all__ = [
     "StructureBasedConstraintConfig",
     "AlphaFold2BinderStructureConfig",
+    "AlphaFold2DesignStructureConfig",
+    "AlphaFold2FixBBStructureConfig",
     "gyration_radius_constraint",
     "FoldseekNoveltyConfig",
     "foldseek_novelty_constraint",

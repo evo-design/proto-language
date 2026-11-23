@@ -1381,12 +1381,12 @@ _AF2_BINDER_ONLY_KEYS = [
 @pytest.mark.parametrize("key", _AF2_BINDER_ONLY_KEYS)
 @pytest.mark.parametrize("structure_tool", ["auto", "esmfold2", "boltz2", "alphafold2"])
 def test_af2_binder_only_constraints_refuse_other_tools_at_config_time(key: str, structure_tool: str):
-    """Only the AF2 binder backend computes these losses and interface metrics, so others fail on construction."""
+    """Only the AF2 backends compute these losses and interface metrics, so predictors fail on construction."""
     from pydantic import ValidationError
 
     from proto_language.constraint import ConstraintRegistry
 
-    with pytest.raises(ValidationError, match="only the AF2 binder backend"):
+    with pytest.raises(ValidationError, match=r"only the AF2 (binder backend|design backends)"):
         ConstraintRegistry.get(key).config_model(structure_tool=structure_tool)
 
 
@@ -1429,3 +1429,88 @@ def test_ipTM_constraints_accept_predictors_that_report_iptm(key: str, structure
     from proto_language.constraint import ConstraintRegistry
 
     assert ConstraintRegistry.get(key).config_model(structure_tool=structure_tool).structure_tool == structure_tool
+
+
+@pytest.mark.parametrize(
+    ("key", "structure_tool", "reason"),
+    [
+        ("structure-radius-gyration", "alphafold2_fixbb", "reference backbone already fixes it"),
+        ("structure-termini-distance", "alphafold2_fixbb", "reference backbone already fixes it"),
+        ("structure-beta-strand", "alphafold2_fixbb", "reference backbone already fixes it"),
+        ("structure-distogram-cce", "alphafold2_hallucination", "has no reference structure"),
+        ("structure-ipae", "alphafold2_hallucination", "no interface to score"),
+        ("structure-interface-contact", "alphafold2_fixbb", "no interface to score"),
+        ("structure-iptm", "alphafold2_hallucination", "designs a single chain"),
+        ("structure-rmsd", "alphafold2_fixbb", "design backend"),
+    ],
+)
+def test_af2_design_backends_are_refused_where_their_protocol_lacks_the_quantity(
+    key: str, structure_tool: str, reason: str
+):
+    """A design backend whose protocol lacks a constraint's quantity is refused on construction, with the reason."""
+    from pydantic import ValidationError
+
+    from proto_language.constraint import ConstraintRegistry
+
+    with pytest.raises(ValidationError, match=reason):
+        ConstraintRegistry.get(key).config_model(structure_tool=structure_tool)
+
+
+@pytest.mark.parametrize(
+    ("key", "structure_tool"),
+    [
+        ("structure-plddt", "alphafold2_hallucination"),
+        ("structure-ptm", "alphafold2_fixbb"),
+        ("structure-contact", "alphafold2_fixbb"),
+        ("structure-helix", "alphafold2_hallucination"),
+        ("structure-radius-gyration", "alphafold2_hallucination"),
+        ("structure-distogram-cce", "alphafold2_fixbb"),
+    ],
+)
+def test_af2_design_backends_are_accepted_where_their_protocol_has_the_quantity(key: str, structure_tool: str):
+    """Control for the refusals above: each backend is offered wherever its tool computes the quantity."""
+    from proto_language.constraint import ConstraintRegistry
+
+    fixbb = {"reference_pdb": PDL1_PDB.read_text(), "reference_chain": "B"}
+    config = ConstraintRegistry.get(key).config_model(structure_tool=structure_tool, alphafold2_fixbb_config=fixbb)
+    assert config.structure_tool == structure_tool
+
+
+def test_af2_fixbb_needs_a_reference_with_its_chain_at_config_time():
+    """A fixbb config without a reference, or naming a chain the reference lacks, fails on construction."""
+    from pydantic import ValidationError
+
+    from proto_language import StructureBasedConstraintConfig
+
+    with pytest.raises(ValidationError, match="reference_pdb must be a non-empty"):
+        StructureBasedConstraintConfig(structure_tool="alphafold2_fixbb")
+    with pytest.raises(ValidationError, match=r"reference_chain='Z' is not a chain"):
+        StructureBasedConstraintConfig(
+            structure_tool="alphafold2_fixbb",
+            alphafold2_fixbb_config={"reference_pdb": PDL1_PDB.read_text(), "reference_chain": "Z"},
+        )
+
+
+def test_structure_ptm_scores_af2_hallucination_from_a_forward_call():
+    """structure-ptm reads the design tool's pTM metric from a metric-only (pLDDT) call."""
+    from proto_language import StructureBasedConstraintConfig
+
+    structure = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb")
+    output = SimpleNamespace(
+        results=[
+            SimpleNamespace(
+                terms=[SimpleNamespace(term_value=0.9, gradient=None)], metrics={"ptm": 0.6}, structure=structure
+            )
+        ]
+    )
+    with patch("proto_language.utils.alphafold2_design.run_alphafold2_hallucination_gradient") as tool:
+        tool.return_value = output
+        [result] = structure_ptm_constraint(
+            [(Sequence(sequence="MKTAYIAKQR", sequence_type="protein"),)],
+            StructureBasedConstraintConfig(structure_tool="alphafold2_hallucination"),
+        )
+    _tool_input, tool_config = tool.call_args.args
+    assert [term.id for term in tool_config.gradient_terms] == ["plddt"]
+    assert tool_config.compute_gradient is False
+    assert result.score == pytest.approx(0.4)
+    assert result.metadata["structure_tool"] == "alphafold2_hallucination"
