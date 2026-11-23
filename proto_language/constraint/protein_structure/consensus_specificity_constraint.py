@@ -12,8 +12,8 @@ over natural / scrambled HTH operators. The consensus statistic is
 where a higher ``C`` means the design discriminates its target more strongly than
 typical natural operators. The score squashes ``C`` to ``[0, 1]`` (lower is better)
 via ``0.5 - 0.5 * tanh(C / 2)`` so a large positive consensus drives the score
-toward 0. DeepPBS failures degrade gracefully to ``z_DeepPBS = 0`` rather than
-crashing.
+toward 0. A failed NA-MPNN or DeepPBS batch call raises rather than scoring on
+one model alone.
 
 Examples:
     >>> # cfg = ConsensusSpecificityConfig(
@@ -128,7 +128,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         reference_path (str): Path to the JSON reference margin mean/std distribution.
         na_mpnn_config (NAMPNNSpecificityConfig): Tool config for na-mpnn-specificity predictions.
         deeppbs_config (DeepPBSSpecificityConfig): Tool config for deeppbs-specificity predictions.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde']): Structure-prediction tool; defaults to a DNA-capable predictor.
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3']): Structure-prediction tool; defaults to a DNA-capable predictor.
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -138,6 +138,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
     target_motif: str = ConfigField(
@@ -179,7 +180,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         default_factory=DeepPBSSpecificityConfig,
         description="Tool config for deeppbs-specificity predictions.",
     )
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde"] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
@@ -280,7 +281,7 @@ def consensus_operator_specificity_constraint(
     NA-MPNN and DeepPBS readout models, computes each model's dyad-aware
     sliding-window specificity margin (target vs. best off-target), z-normalizes
     each margin against the shipped reference distribution, and combines them as
-    ``C = z_NA-MPNN + z_DeepPBS``. DeepPBS failures degrade to ``z_DeepPBS = 0``.
+    ``C = z_NA-MPNN + z_DeepPBS``.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-candidate tuples (protein +
@@ -291,7 +292,12 @@ def consensus_operator_specificity_constraint(
         list[ConstraintOutput]: One result per candidate; lower score is better.
             Score is ``0.5 - 0.5 * tanh(C / 2)`` so a large positive consensus
             (strong discrimination) maps toward 0.0. Metadata carries each model's
-            margin, z-score, and the consensus ``C``.
+            margin, z-score, and the consensus ``C``, plus ``deeppbs_used_fallback`` (and
+            ``deeppbs_fallback_reason``) when DeepPBS's ``allow_fallback`` returned a uniform PPM.
+
+    Raises:
+        RuntimeError: If NA-MPNN or DeepPBS returns a mismatched number of
+            predictions; tool crashes propagate unchanged.
     """
     if not input_sequences:
         return []
@@ -311,17 +317,10 @@ def consensus_operator_specificity_constraint(
     if len(na_results) != len(pdb_paths):
         raise RuntimeError("NA-MPNN specificity returned a mismatched number of predictions.")
 
-    deeppbs_results: list[Any] | None = None
-    deeppbs_error: str | None = None
-    try:
-        pbs_output = run_deeppbs_specificity(DeepPBSSpecificityInput(pdb_paths=pdb_paths), config.deeppbs_config)
-        candidate_results = list(pbs_output.results)
-        if len(candidate_results) != len(pdb_paths):
-            raise RuntimeError("DeepPBS specificity returned a mismatched number of predictions.")
-        deeppbs_results = candidate_results
-    except Exception as exc:  # DeepPBS failures degrade to z_deeppbs=0, not crash
-        deeppbs_error = str(exc)
-        logger.warning("consensus-operator-specificity: DeepPBS failed; using z_deeppbs=0 for this candidate: %s", exc)
+    pbs_output = run_deeppbs_specificity(DeepPBSSpecificityInput(pdb_paths=pdb_paths), config.deeppbs_config)
+    deeppbs_results = list(pbs_output.results)
+    if len(deeppbs_results) != len(pdb_paths):
+        raise RuntimeError("DeepPBS specificity returned a mismatched number of predictions.")
 
     outputs: list[ConstraintOutput] = []
     for idx, pdb_path in enumerate(pdb_paths):
@@ -329,12 +328,9 @@ def consensus_operator_specificity_constraint(
         na_advantage = na_margin["advantage"]
         z_na = z_score(na_advantage, na_ref["mean"], na_ref["std"]) if np.isfinite(na_advantage) else 0.0
 
-        pbs_advantage = float("nan")
-        z_pbs = 0.0
-        if deeppbs_results is not None:
-            pbs_margin = _margin_for_result(deeppbs_results[idx], config)
-            pbs_advantage = pbs_margin["advantage"]
-            z_pbs = z_score(pbs_advantage, pbs_ref["mean"], pbs_ref["std"]) if np.isfinite(pbs_advantage) else 0.0
+        pbs_margin = _margin_for_result(deeppbs_results[idx], config)
+        pbs_advantage = pbs_margin["advantage"]
+        z_pbs = z_score(pbs_advantage, pbs_ref["mean"], pbs_ref["std"]) if np.isfinite(pbs_advantage) else 0.0
 
         consensus = z_na + z_pbs
         score = consensus_score(consensus)
@@ -353,8 +349,13 @@ def consensus_operator_specificity_constraint(
             "dna_chain_label": int(config.dna_chain_label),
             "reference_path": config.reference_path,
         }
-        if deeppbs_error is not None:
-            metadata["deeppbs_error"] = deeppbs_error
+        # With DeepPBS's allow_fallback, a uniform PPM stands in for a failed prediction; record it as
+        # the motif constraint does, so a fallback-scored candidate can be told apart.
+        pbs_result = deeppbs_results[idx]
+        if hasattr(pbs_result, "used_fallback"):
+            metadata["deeppbs_used_fallback"] = bool(pbs_result.used_fallback)
+        if getattr(pbs_result, "fallback_reason", None):
+            metadata["deeppbs_fallback_reason"] = str(pbs_result.fallback_reason)
         outputs.append(ConstraintOutput(score=score, metadata=metadata))
 
     return outputs

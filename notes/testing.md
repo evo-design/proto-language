@@ -83,7 +83,8 @@ tests/
 │   └── test_*.py
 ├── utils_tests/
 ├── tests_cpu/
-└── test_codebase_consistency.py
+├── test_codebase_consistency.py
+└── test_examples.py
 ```
 
 Naming:
@@ -93,6 +94,8 @@ Naming:
 - Method/function: `test_{behavior}`.
 
 Put broad framework behavior in the nearest existing core test file. Put component-specific behavior beside neighboring component tests.
+
+`tests/test_examples.py` checks the shipped examples without executing them (some build programs at import time and call GPU tools): every constraint, generator, and optimizer entry in `examples/jsons/*.json` must have a registered key and a config that validates against the registry's config model, and every `examples/**/*.py` must compile, resolve its `proto_language`/`proto_tools` imports, and pass only accepted keyword arguments to proto callables and config models. When you rename or remove a registry parameter, config field, or export, update the examples (regenerate a JSON from its generator script when it has one) in the same change.
 
 ## Fixtures
 

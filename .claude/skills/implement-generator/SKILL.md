@@ -146,7 +146,7 @@ __all__ = [
 
 ## Tool Integration
 
-For generators that call proto-tools, see the full pattern in TEMPLATES.md. Pass `seed=self._next_seed()` when the underlying tool output should participate in seeded program determinism; never pass `seed_per_item` (proto-tools derives per-item seeds itself for `seed_sensitive=True` iterable tools).
+For generators that call proto-tools, see the full pattern in TEMPLATES.md. Pass `seed=self._next_seed()` when the underlying tool output should participate in seeded program determinism. Pass one seed per tool call and never seed batch items individually: proto-tools seeds a `stochastic=True` tool once per execution and the tool's own per-item sampling diversifies the batch (see `proto-tools/notes/seeding.md`).
 
 ## Batching Architecture
 

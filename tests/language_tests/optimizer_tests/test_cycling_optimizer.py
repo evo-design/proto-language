@@ -1097,9 +1097,17 @@ class TestCyclingOptimizerPipelineResolution:
 
         monkeypatch.setattr(generator, "_sample", _fake_sample)
 
-    @pytest.mark.parametrize("deadline", [None, 0.0])
-    def test_final_refold_matches_result_sequences(self, monkeypatch, deadline):
-        """Results end with the fold of their own sequence, also when a passed deadline stops the loop early."""
+    @pytest.mark.parametrize(
+        ("deadline", "plateau_patience", "num_cycles", "stop_reason"),
+        [(None, None, 3, None), (0.0, None, 1, "deadline"), (None, 1, 2, "plateau")],
+    )
+    def test_final_refold_matches_result_sequences(
+        self, monkeypatch, deadline, plateau_patience, num_cycles, stop_reason
+    ):
+        """Results end with the fold of their own sequence, also when a deadline or plateau stops the loop early.
+
+        Without constraints every energy is 0, so plateau_patience=1 stops after the second cycle.
+        """
         batches = self._fold_to_sequence(monkeypatch)
         target_segment = Segment(sequence="A" * 20, sequence_type="protein")
         generator = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig())
@@ -1110,15 +1118,18 @@ class TestCyclingOptimizerPipelineResolution:
             constructs=[Construct([target_segment])],
             generators=[generator],
             constraints=[],
-            config=CyclingOptimizerConfig(num_steps=3, num_results=2, pipeline="protein-hunter"),
+            config=CyclingOptimizerConfig(
+                num_steps=3, num_results=2, pipeline="protein-hunter", plateau_patience=plateau_patience
+            ),
         )
         optimizer._arm_stop(deadline)
         optimizer.run()
 
-        num_cycles = 3 if deadline is None else 1
         assert batches == [2] * (num_cycles + 1)  # One fold per cycle plus the final refold
         results = target_segment.result_sequences
         assert [r.structure for r in results] == [r.sequence for r in results]
+        assert optimizer.history[-1]["time_step"] == num_cycles
+        assert optimizer.history[-1]["optimizer"].get("stop_reason") == stop_reason
 
     def test_final_refold_reaches_tied_copies_that_match(self, monkeypatch):
         """Tied results mirroring the target get its refold; a never-accepted one keeps its differing start."""

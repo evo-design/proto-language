@@ -15,13 +15,15 @@ from proto_tools.tools.sequence_scoring.na_mpnn_specificity.na_mpnn_specificity 
 )
 from pydantic import ValidationError
 
-from proto_language.constraint import deeppbs_motif_specificity_constraint, na_mpnn_motif_specificity_constraint
+from proto_language.constraint.protein_structure import dna_motif_specificity_constraint as dms
 from proto_language.constraint.protein_structure.dna_motif_specificity_constraint import (
     DeepPBSMotifSpecificityConfig,
     NAMPNNMotifSpecificityConfig,
     _normalized_cross_entropy,
     _slide_best_logprob,
     _to_ppm_matrix,
+    deeppbs_motif_specificity_constraint,
+    na_mpnn_motif_specificity_constraint,
     sliding_logprob_advantage,
     sliding_logprob_score,
 )
@@ -165,6 +167,28 @@ class TestSlidingLogprob:
 
     def test_score_half_at_zero_advantage(self):
         assert sliding_logprob_score(0.0, desired_margin=1.0) == pytest.approx(0.5)
+
+
+class TestToolFailure:
+    """A crashed specificity tool call covers the whole batch, so both constraints raise."""
+
+    @pytest.mark.parametrize(
+        ("constraint_fn", "config_cls", "tool_attr"),
+        [
+            (na_mpnn_motif_specificity_constraint, NAMPNNMotifSpecificityConfig, "run_na_mpnn_specificity"),
+            (deeppbs_motif_specificity_constraint, DeepPBSMotifSpecificityConfig, "run_deeppbs_specificity"),
+        ],
+        ids=["na-mpnn", "deeppbs"],
+    )
+    def test_tool_crash_raises(self, constraint_fn, config_cls, tool_attr):
+        config = config_cls(target_motif="ACGTAC", off_target_motifs=["TGCATG"])
+        candidates = [(Sequence("MKQ", "protein"), Sequence("ACGTAC", "dna"))] * 2
+        with (
+            patch.object(dms, "resolve_structure_paths", return_value=["a.pdb", "b.pdb"]),
+            patch.object(dms, tool_attr, side_effect=RuntimeError("tool env import failure")),
+        ):
+            with pytest.raises(RuntimeError, match="tool env import failure"):
+                constraint_fn(candidates, config)
 
 
 _MODULE = "proto_language.constraint.protein_structure.dna_motif_specificity_constraint"
