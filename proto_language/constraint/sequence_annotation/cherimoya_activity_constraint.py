@@ -36,7 +36,7 @@ from proto_tools import (
     run_cherimoya_gradient,
     run_cherimoya_score,
 )
-from proto_tools.tools.sequence_scoring.shared_data_models import validate_dna_sequence
+from proto_tools.tools.sequence_scoring.shared_data_models import SequenceWindow, validate_dna_sequence
 from proto_tools.utils import SigmoidGoal, compose_terms
 from pydantic import field_validator, model_validator
 
@@ -338,7 +338,7 @@ def cherimoya_activity_constraint(
         windows.append(window)
 
     output = run_cherimoya_score(
-        CherimoyaScoreInput(sequences=windows),
+        CherimoyaScoreInput(sequences=[SequenceWindow.model_validate(window) for window in windows]),
         CherimoyaScoreConfig(
             collection=config.collection,
             models=list(config.models),

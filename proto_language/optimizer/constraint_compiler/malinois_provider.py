@@ -8,7 +8,7 @@ Malinois scoring or gradient call while preserving per-constraint metadata.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 from proto_tools import (
@@ -24,6 +24,7 @@ from proto_tools.utils import SigmoidGoal, compose_terms
 from pydantic import ValidationError
 
 from proto_language.constraint.sequence_annotation.malinois_activity_constraint import (
+    MalinoisActivityCellType,
     MalinoisActivityConfig,
     malinois_activity_constraint,
     malinois_activity_score,
@@ -40,6 +41,7 @@ from proto_language.optimizer.constraint_compiler.base import (
 
 MALINOIS_ACTIVITY_OBJECTIVE = "activity"
 _OBJECTIVE_FIELDS = {"cell_type", "direction", "sigmoid_center", "sigmoid_scale"}
+_T = TypeVar("_T")
 
 
 class MalinoisGradientProvider(GradientProvider):
@@ -265,7 +267,7 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
             raise ValueError(missing_config_message(compiled.constraint))
         term_configs.append(term_config)
 
-    requested_cell_types: list[str] = [term_config.cell_type for term_config in term_configs]
+    requested_cell_types: list[MalinoisActivityCellType] = [term_config.cell_type for term_config in term_configs]
     cell_types = _ordered_unique(requested_cell_types)
     output = run_malinois_score(
         MalinoisScoreInput(sequences=[segment.proposal_sequences[idx].sequence for idx in proposal_indices]),
@@ -343,8 +345,8 @@ def _metadata_from_term(term: dict[str, Any], *, group_score: float) -> dict[str
     }
 
 
-def _ordered_unique(values: list[str]) -> list[str]:
-    """Return unique strings in first-seen order."""
+def _ordered_unique(values: list[_T]) -> list[_T]:
+    """Return unique values in first-seen order."""
     return list(dict.fromkeys(values))
 
 

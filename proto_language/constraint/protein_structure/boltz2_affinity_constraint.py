@@ -98,7 +98,7 @@ def boltz2_affinity_constraint(
     if not input_sequences:
         return []
     complexes = [
-        Complex(chains=[{"sequence": s.sequence, "entity_type": s.sequence_type} for s in seqs])
+        Complex.model_validate({"chains": [{"sequence": s.sequence, "entity_type": s.sequence_type} for s in seqs]})
         for seqs in input_sequences
     ]
     outputs = run_boltz2_affinity(inputs=Boltz2AffinityInput(complexes=complexes), config=config.boltz2_affinity_config)

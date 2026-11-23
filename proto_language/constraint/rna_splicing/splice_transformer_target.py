@@ -273,7 +273,9 @@ def splice_transformer_window_backward(
             ),
             SpliceTransformerGradientConfig(
                 gradient_terms=[
-                    SpliceTransformerProbabilityTerm(channel=channel, position_start=row + 1, position_end=row + 1)
+                    SpliceTransformerProbabilityTerm.model_validate(
+                        {"channel": channel, "position_start": row + 1, "position_end": row + 1}
+                    )
                     for channel, row in keys
                 ],
                 compute_gradient=compute_gradient,

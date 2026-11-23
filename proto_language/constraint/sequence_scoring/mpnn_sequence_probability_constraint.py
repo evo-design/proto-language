@@ -155,7 +155,7 @@ class MPNNSequenceProbabilityConfig(BaseConfig):
             if isinstance(item, InverseFoldingStructureInput):
                 normalized.append(item)
             elif isinstance(item, (str, Structure)):
-                normalized.append(InverseFoldingStructureInput(structure=item))
+                normalized.append(InverseFoldingStructureInput(structure=Structure.model_validate(item)))
             elif isinstance(item, dict):
                 normalized.append(InverseFoldingStructureInput(**item))
             else:
@@ -307,13 +307,14 @@ def _pair_templates(
 ) -> list[InverseFoldingStructureInput | None]:
     if structure_inputs is None:
         return [None] * num_sequences
+    templates: list[InverseFoldingStructureInput | None] = list(structure_inputs)
     if len(structure_inputs) == 1:
-        return structure_inputs * num_sequences
+        return templates * num_sequences
     if len(structure_inputs) != num_sequences:
         raise ValueError(
             f"Number of structure_inputs ({len(structure_inputs)}) must be 1 or match proposals ({num_sequences})."
         )
-    return structure_inputs
+    return templates
 
 
 def _proposal_structure(seq_tuple: tuple[Sequence, ...]) -> Structure:

@@ -21,6 +21,7 @@ from proto_tools.tools.masked_models.ablang import (
     AbLangGradientInput,
     run_ablang_gradient,
 )
+from proto_tools.utils import ProteinSequenceLogits
 from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
@@ -264,7 +265,7 @@ def ablang_perplexity_constraint(
     results: list[ConstraintOutput] = []
     for (binder_seq,) in input_sequences:
         if config.heavy_slice is None:
-            antibody = AntibodyLogits(heavy_chain=one_hot_protein_matrix(binder_seq.sequence))
+            antibody = AntibodyLogits(heavy_chain=ProteinSequenceLogits(one_hot_protein_matrix(binder_seq.sequence)))
         else:
             assert config.light_slice is not None  # noqa: S101 -- validator guarantees both-or-neither
             h_start, h_end = config.heavy_slice
@@ -275,8 +276,8 @@ def ablang_perplexity_constraint(
                     f"extend past binder length {len(binder_seq.sequence)}."
                 )
             antibody = AntibodyLogits(
-                heavy_chain=one_hot_protein_matrix(binder_seq.sequence[h_start:h_end]),
-                light_chain=one_hot_protein_matrix(binder_seq.sequence[l_start:l_end]),
+                heavy_chain=ProteinSequenceLogits(one_hot_protein_matrix(binder_seq.sequence[h_start:h_end])),
+                light_chain=ProteinSequenceLogits(one_hot_protein_matrix(binder_seq.sequence[l_start:l_end])),
             )
         (result,) = run_ablang_gradient(
             AbLangGradientInput(inputs=[antibody], temperature=config.temperature),

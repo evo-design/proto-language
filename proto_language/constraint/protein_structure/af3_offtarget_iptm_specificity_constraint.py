@@ -33,6 +33,7 @@ from pydantic import field_validator, model_validator
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    predictor_config,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY
@@ -206,7 +207,7 @@ def _build_complex_chains(proteins: list[Sequence], dna_forward: str, include_re
     chains.append({"sequence": dna_forward, "entity_type": "dna"})
     if include_reverse_complement:
         chains.append({"sequence": _reverse_complement(dna_forward), "entity_type": "dna"})
-    return Complex(chains=chains)
+    return Complex.model_validate({"chains": chains})
 
 
 @constraint(
@@ -294,7 +295,7 @@ def af3_offtarget_iptm_specificity_constraint(
             complexes.append(_build_complex_chains(proteins, off_forward, config.include_reverse_complement))
             mapping.append((cand_idx, off_target_motif))
 
-    output = predict_structures(complexes, config.structure_tool, config.tool_config, msas=None)
+    output = predict_structures(complexes, config.structure_tool, predictor_config(config.tool_config), msas=None)
     if len(output.structures) != len(mapping):
         raise RuntimeError("AF3 off-target specificity: prediction count mismatch.")
 
@@ -337,9 +338,9 @@ def af3_offtarget_iptm_specificity_constraint(
         }
         if iptm_missing[cand_idx]:
             metadata["iptm_error"] = f"iptm missing from {config.structure_tool} output (treated as 0.0)"
-        structure = target_structure.get(cand_idx)
+        cand_structure = target_structure.get(cand_idx)
         n = len(candidate)
-        structures = (structure,) + (None,) * (n - 1) if structure is not None else ()
+        structures = (cand_structure,) + (None,) * (n - 1) if cand_structure is not None else ()
         results.append(ConstraintOutput(score=score, metadata=metadata, structures=structures))
 
     return results

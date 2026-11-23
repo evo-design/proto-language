@@ -30,6 +30,7 @@ from proto_tools.tools.causal_models.evo2.evo2_score import (
     Evo2ScoringInput,
     run_evo2_score,
 )
+from typing_extensions import TypeIs
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.sequence_scoring.language_model_score_utils import (
@@ -49,6 +50,18 @@ EVO2_SCORING_CHECKPOINTS = Literal[
     "evo2_7b_262k",
     "evo2_7b_microviridae",
 ]
+
+
+def _is_evo1_checkpoint(checkpoint: str) -> TypeIs[EVO1_MODEL_CHECKPOINTS]:
+    """Return whether ``checkpoint`` names an Evo 1 model (otherwise it is an Evo 2 scoring checkpoint).
+
+    Args:
+        checkpoint (str): A validated ``EvoPerplexityConfig.model_checkpoint``.
+
+    Returns:
+        TypeIs[EVO1_MODEL_CHECKPOINTS]: True for an Evo 1 checkpoint.
+    """
+    return checkpoint in get_args(EVO1_MODEL_CHECKPOINTS)
 
 
 class EvoPerplexityConfig(CausalLMPerplexityConfig):
@@ -106,7 +119,7 @@ def evo_perplexity_constraint(
     if not input_sequences:
         return []
     sequences = [seq.sequence.upper() for (seq,) in input_sequences]
-    if config.model_checkpoint in get_args(EVO1_MODEL_CHECKPOINTS):
+    if _is_evo1_checkpoint(config.model_checkpoint):
         scores = run_evo1_score(
             Evo1ScoringInput(sequences=sequences),
             Evo1ScoringConfig(model_name=config.model_checkpoint, batch_size=config.batch_size, device=config.device),

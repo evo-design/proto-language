@@ -33,6 +33,7 @@ from proto_tools import (
     ESMFold2Chain,
     ESMFold2Checkpoint,
     ESMFold2ComplexCandidate,
+    ESMFold2InterContactTerm,
     ESMFold2InversionGradientConfig,
     ESMFold2InversionGradientInput,
     run_esmfold2_inversion_binder_gradient,
@@ -571,7 +572,7 @@ def esmfold2_distogram_iptm_constraint(
             temperature=1.0,
         ),
         ESMFold2BinderGradientConfig(
-            gradient_terms=["inter_contact"],  # any structure term folds the complex; its value is not used
+            gradient_terms=[ESMFold2InterContactTerm()],  # any structure term folds the complex; its value is unused
             model_checkpoint=config.model_checkpoint,
             compute_gradient=False,
             soft=1.0,

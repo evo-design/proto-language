@@ -34,6 +34,7 @@ from proto_language.constraint.protein_structure.structure_constraint_config imp
     AUTO_STRUCTURE_TOOL,
     StructureBasedConstraintConfig,
     gradient_structure_tool,
+    predictor_config,
 )
 from proto_language.core import Constraint, Segment
 from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
@@ -120,12 +121,15 @@ class ESMFoldGradientProvider(GradientProvider):
                     ],
                     temperature=temperature,
                 ),
-                ESMFoldGradientConfig(
-                    **self.config.model_dump(),
-                    gradient_terms=active,
-                    soft=soft,
-                    hard=hard,
-                    compute_gradient=True,
+                # Objective keys are term catalog names, which the config resolves to term instances.
+                ESMFoldGradientConfig.model_validate(
+                    {
+                        **self.config.model_dump(),
+                        "gradient_terms": active,
+                        "soft": soft,
+                        "hard": hard,
+                        "compute_gradient": True,
+                    }
                 ),
             )
             raise_for_failed_tool_output(output, "ESMFold gradient")
@@ -332,9 +336,9 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
             {"sequence": segment.proposal_sequences[proposal_idx].sequence, "entity_type": segment.sequence_type}
             for segment in inputs
         ]
-        complexes.append(Complex(chains=chains))
+        complexes.append(Complex.model_validate({"chains": chains}))
 
-    output = predict_structures(complexes, config.structure_tool, config.tool_config)
+    output = predict_structures(complexes, config.structure_tool, predictor_config(config.tool_config))
     if len(output.structures) != len(proposal_indices):
         raise ValueError(
             f"ESMFold scoring returned {len(output.structures)} structures, expected {len(proposal_indices)}."

@@ -39,6 +39,7 @@ from pydantic import field_validator
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    predictor_config,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY
@@ -315,10 +316,10 @@ def af3_chain_pair_prot_dna_iptm_constraint(
     layouts: list[tuple[list[int], list[int]]] = []
     for cand_idx, candidate in enumerate(input_sequences):
         chains, protein_indices, dna_indices = _build_chain_layout(candidate, config, cand_idx)
-        complexes.append(Complex(chains=chains))
+        complexes.append(Complex.model_validate({"chains": chains}))
         layouts.append((protein_indices, dna_indices))
 
-    output = predict_structures(complexes, config.structure_tool, config.tool_config, msas=None)
+    output = predict_structures(complexes, config.structure_tool, predictor_config(config.tool_config), msas=None)
     if len(output.structures) != len(input_sequences):
         raise RuntimeError(
             f"Chain-pair ipTM: expected {len(input_sequences)} predictions, got {len(output.structures)}."

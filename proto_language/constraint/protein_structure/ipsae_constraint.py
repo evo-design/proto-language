@@ -62,7 +62,9 @@ from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    PredictorConfig,
     StructureBasedConstraintConfig,
+    predictor_config,
     resolve_structure_tool,
 )
 from proto_language.core import ConstraintOutput, Sequence
@@ -218,7 +220,7 @@ def _build_chain_layout(
     return chains, protein_indices, dna_indices
 
 
-def _tool_config_with_pae(config: StructureBasedConstraintConfig, tool: str | None = None) -> object:
+def _tool_config_with_pae(config: StructureBasedConstraintConfig, tool: str | None = None) -> PredictorConfig:
     """Return a tool config with the PAE matrix enabled when supported.
 
     ipSAE needs ``structure.metrics['pae']``, which predictors only emit when
@@ -231,10 +233,10 @@ def _tool_config_with_pae(config: StructureBasedConstraintConfig, tool: str | No
             active tool config.
 
     Returns:
-        object: The tool config, with ``include_pae_matrix=True`` if the field
+        PredictorConfig: The tool config, with ``include_pae_matrix=True`` if the field
             exists on it; otherwise the unmodified tool config.
     """
-    tool_config = config.tool_config if tool is None else config.config_for_tool(tool)
+    tool_config = predictor_config(config.tool_config if tool is None else config.config_for_tool(tool))
     if "include_pae_matrix" in type(tool_config).model_fields:
         return tool_config.model_copy(update={"include_pae_matrix": True})
     return tool_config
@@ -330,7 +332,7 @@ def protein_dna_ipsae_constraint(
     layouts: list[tuple[list[int], list[int]]] = []
     for cand_idx, candidate in enumerate(input_sequences):
         chains, protein_indices, dna_indices = _build_chain_layout(candidate, config, cand_idx)
-        complexes.append(Complex(chains=chains))
+        complexes.append(Complex.model_validate({"chains": chains}))
         layouts.append((protein_indices, dna_indices))
 
     output = predict_structures(complexes, config.structure_tool, _tool_config_with_pae(config), msas=None)
@@ -614,7 +616,7 @@ def protein_protein_ipsae_constraint(
             )
 
     complexes = [
-        Complex(chains=[{"sequence": seq.sequence, "entity_type": "protein"} for seq in candidate])
+        Complex.model_validate({"chains": [{"sequence": seq.sequence, "entity_type": "protein"} for seq in candidate]})
         for candidate in input_sequences
     ]
     tool = resolve_structure_tool(config.structure_tool, complexes)

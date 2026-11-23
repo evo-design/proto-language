@@ -33,6 +33,7 @@ from proto_tools import (
     run_parade_activity,
     run_parade_gradient,
 )
+from proto_tools.utils import NucleotideSequenceLogits
 from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
@@ -174,7 +175,8 @@ def parade_utr_specificity_gradient_backward(
     for batch in batch_parade_logits(input_sequences, config.batch_size):
         output = run_parade_gradient(
             ParadeGradientInput(
-                inputs=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
+                inputs=[NucleotideSequenceLogits(proposal_logits) for _, proposal_logits in batch],
+                temperature=effective_temperature,
             ),
             ParadeGradientConfig(
                 construct_type=config.construct_type,

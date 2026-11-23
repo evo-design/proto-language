@@ -25,6 +25,7 @@ from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSA
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    predictor_config,
     resolve_metric,
     resolve_structure_tool,
 )
@@ -124,10 +125,10 @@ def _predict_confidence_records(
     complexes = []
     for proposal_tuple in proposals:
         chains = [{"sequence": seq.sequence, "entity_type": seq.sequence_type} for seq in proposal_tuple]
-        complexes.append(Complex(chains=chains))
+        complexes.append(Complex.model_validate({"chains": chains}))
 
     tool = resolve_structure_tool(config.structure_tool, complexes)
-    tool_config = config.config_for_tool(tool)
+    tool_config = predictor_config(config.config_for_tool(tool))
     if needs_pae and tool == "opendde":
         tool_config = tool_config.model_copy(update={"include_pae_matrix": True})
     output = predict_structures(complexes, tool, tool_config, msas=precomputed_msas)

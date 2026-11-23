@@ -25,6 +25,7 @@ from proto_tools.tools.masked_models.esmc.esmc_gradient import (
     ESMCGradientInput,
     run_esmc_gradient,
 )
+from proto_tools.utils import ProteinSequenceLogits
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.sequence_scoring.language_model_score_utils import (
@@ -88,7 +89,7 @@ class ESMCPerplexityConfig(BaseConfig):
 def _run_esmc(logits: list[list[list[float]]], config: ESMCPerplexityConfig, *, compute_gradient: bool) -> Any:
     """Run ESM C masked PLL on relaxed ``(L, 20)`` states and return per-input results."""
     return run_esmc_gradient(
-        ESMCGradientInput(inputs=logits, temperature=config.temperature),
+        ESMCGradientInput(inputs=[ProteinSequenceLogits(m) for m in logits], temperature=config.temperature),
         ESMCGradientConfig(
             model_checkpoint=config.model_checkpoint,
             hard=1.0 if config.use_ste else 0.0,
