@@ -146,23 +146,20 @@ Each generated program has a `add_custom_constraints()` function where you can a
 def add_custom_constraints(gene_id_to_segment: Dict[str, Segment]) -> List[Constraint]:
     constraints = []
 
-    # Example: conservation constraint
-    from proto_language.constraint import residue_constraint
-    constraints.append(Constraint(
-        inputs=[gene_id_to_segment['ORC1']],
-        function=residue_constraint,
-        function_config={'position': 100, 'allowed_residues': ['K', 'R']},
-    ))
-
-    # Example: cross-protein interaction
+    # Example: cross-protein interaction (ESMFold2 ipTM of the ORC1-ORC2 pair;
+    # ESMFold v1 does not report ipTM)
+    from proto_language.constraint import structure_iptm_constraint
     constraints.append(Constraint(
         inputs=[gene_id_to_segment['ORC1'], gene_id_to_segment['ORC2']],
-        function=interaction_constraint,
-        function_config={'min_contacts': 10},
+        function=structure_iptm_constraint,
+        function_config={'structure_tool': 'esmfold2'},
+        label='orc1_orc2_iptm',
     ))
 
     return constraints
 ```
+
+There is no per-residue conservation constraint; to keep residues fixed, set `fixed_positions` (1-indexed) on the generator's `MaskingStrategy` in `lib/base_program.py`.
 
 Once you add custom constraints, the program will not be overwritten by `generate_all.py` (unless you use `--force`).
 
