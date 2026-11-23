@@ -125,15 +125,16 @@ def test_gradient_optimizer_declares_its_backends_gradient_tools():
     """The gradient optimizer's ``tools_called`` is exactly the gradient tools its compiled backends call.
 
     The list is written by hand on the decorator, so this catches a backend added to
-    ``constraint_compiler`` (or ``utils.alphafold2_binder``) without updating it.
+    ``constraint_compiler`` (or ``utils.alphafold2_binder`` / ``utils.alphafold2_design``) without updating it.
     """
     import importlib
     import pkgutil
 
     import proto_language.optimizer.constraint_compiler as compiler_pkg
     import proto_language.utils.alphafold2_binder as alphafold2_binder
+    import proto_language.utils.alphafold2_design as alphafold2_design
 
-    modules = [alphafold2_binder]
+    modules = [alphafold2_binder, alphafold2_design]
     modules += [
         importlib.import_module(f"{compiler_pkg.__name__}.{info.name}")
         for info in pkgutil.iter_modules(compiler_pkg.__path__)

@@ -1229,6 +1229,86 @@ class TestCompiledConstraints:
 
         assert scores == [[0.0]]
 
+    @pytest.mark.parametrize("mode", ["gradient", "scoring"])
+    def test_groups_af2_hallucination_terms_into_one_tool_call(self, mode: str) -> None:
+        """Public pLDDT and contact constraints on the hallucination backend share one weighted tool call."""
+        from proto_language import (
+            StructureBasedConstraintConfig,
+            structure_contact_constraint,
+            structure_plddt_constraint,
+        )
+        from proto_language.optimizer.constraint_compiler import evaluate_scoring_constraints
+
+        designed = Segment(sequence="EVQLV", sequence_type="protein", label="designed")
+        if mode == "scoring":
+            designed.proposal_sequences = [designed.original_sequence]
+        config = {"structure_tool": "alphafold2_hallucination"}
+        constraints = [
+            Constraint(
+                inputs=[designed],
+                function=structure_plddt_constraint,
+                function_config=StructureBasedConstraintConfig(**config),
+                label="plddt",
+                weight=2.0,
+            ),
+            Constraint(
+                inputs=[designed],
+                function=structure_contact_constraint,
+                function_config=config,
+                label="con",
+                weight=0.5,
+            ),
+        ]
+        output = _gradient_tool_output([0.75, 3.0], {"ptm": 0.4}, with_gradient=mode == "gradient")
+        with patch("proto_language.utils.alphafold2_design.run_alphafold2_hallucination_gradient") as tool:
+            tool.return_value = output
+            if mode == "gradient":
+                generator = PositionWeightGenerator(PositionWeightGeneratorConfig())
+                generator.assign(designed)
+                opt = GradientOptimizer(
+                    target_segment=designed,
+                    constructs=[Construct([designed])],
+                    generators=[generator],
+                    constraints=constraints,
+                    config=GradientOptimizerConfig(
+                        num_results=1, num_steps=1, save_best=False, lr=0.1, normalize_gradients=False
+                    ),
+                )
+                opt.run()
+                assert opt.energy_scores == [pytest.approx(2.0 * 0.25 + 0.5 * 3.0)]
+                metadata = designed.result_sequences[0]._constraints_metadata
+            else:
+                assert evaluate_scoring_constraints(constraints, mask=[True]) == [
+                    [pytest.approx(2.0 * 0.25 + 0.5 * 3.0)]
+                ]
+                metadata = designed.proposal_sequences[0]._constraints_metadata
+        assert tool.call_count == 1
+        assert [term.id for term in tool.call_args[0][1].gradient_terms] == ["plddt", "con"]
+        assert metadata["plddt"]["score"] == pytest.approx(0.25)
+        assert metadata["con"]["data"]["structure_tool"] == "alphafold2_hallucination"
+
+    def test_af2_design_ptm_is_refused_as_a_gradient_objective(self) -> None:
+        """The design tools report pTM as a forward metric, not as a differentiable term."""
+        from proto_language import StructureBasedConstraintConfig, structure_ptm_constraint
+
+        designed = Segment(sequence="EVQLV", sequence_type="protein", label="designed")
+        constraint = Constraint(
+            inputs=[designed],
+            function=structure_ptm_constraint,
+            function_config=StructureBasedConstraintConfig(structure_tool="alphafold2_hallucination"),
+            label="ptm",
+        )
+        generator = PositionWeightGenerator(PositionWeightGeneratorConfig())
+        generator.assign(designed)
+        with pytest.raises(ValueError, match="'alphafold2_hallucination' is forward-only"):
+            GradientOptimizer(
+                target_segment=designed,
+                constructs=[Construct([designed])],
+                generators=[generator],
+                constraints=[constraint],
+                config=GradientOptimizerConfig(num_results=1, num_steps=1),
+            )
+
     def test_af2_config_parse_is_strict_only_when_requested(self) -> None:
         """Compiler probes can be lenient, while execution paths preserve validation errors."""
         from pydantic import ValidationError

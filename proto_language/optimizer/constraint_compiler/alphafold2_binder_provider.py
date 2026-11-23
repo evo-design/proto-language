@@ -344,7 +344,7 @@ def validate_gradient_constraint(
     if config.structure_tool != "alphafold2_binder":
         raise ValueError(
             f"Constraint '{constraint.label}' is discrete-only with structure_tool={config.structure_tool!r}; "
-            "only structure_tool='alphafold2_binder' is currently compiler-backed."
+            "compiler-backed tools are esmfold (pLDDT, pTM, PAE) and the AF2 binder, hallucination and fixbb backends."
         )
     af2_config = config.alphafold2_binder_config
     if constraint.threshold is not None:
