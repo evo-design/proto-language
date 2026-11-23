@@ -11,7 +11,8 @@ optimizer that does not set its own. After the run, ``constructs`` hold the fina
 sequences, ``energy_scores`` reports the final-stage energies (lower is better), and
 ``export()`` / ``to_dataframe()`` / ``to_fasta()`` emit results. ``run(checkpoint_dir=...)``
 writes a JSON checkpoint after each stage so ``run(resume=True)`` continues after the
-last completed stage; ``deadline`` stops stages cooperatively.
+last completed stage; ``deadline`` stops stages cooperatively. Exports and checkpoints
+record the code versions behind the run (``run_info``).
 
 Examples:
     Build a single-stage program and inspect its final joined sequence:
@@ -68,6 +69,7 @@ from proto_language.utils.io import (
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.run_info import collect_run_info
 from proto_language.utils.serialization import make_json_safe
 
 logger = logging.getLogger(__name__)
@@ -627,7 +629,8 @@ class Program:
                 already there will be replaced when its first stage completes. None writes
                 nothing.
             resume (bool): Continue after the last checkpointed stage in
-                ``checkpoint_dir`` (starts fresh if none exists).
+                ``checkpoint_dir`` (starts fresh if none exists). Logs a warning naming each
+                code version (``run_info``) that differs from the checkpoint's.
             deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
                 for the whole run, checked cooperatively. None runs every stage to the end.
 
@@ -660,9 +663,10 @@ class Program:
             logger.warning("checkpoint_dir is set but seed is None; a resumed run will not match an uninterrupted one")
         # Taken before any stage runs: some optimizers adjust their own config while running.
         fingerprint = self._checkpoint_fingerprint() if ckpt_dir is not None else {}
+        run_info = self._collect_run_info() if ckpt_dir is not None else {}
         if resume:
             assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
-            self._load_checkpoint(ckpt_dir, fingerprint)
+            self._load_checkpoint(ckpt_dir, fingerprint, run_info)
         elif ckpt_dir is not None:
             # A fresh run owns the directory, but _write_checkpoint replaces earlier runs' files only once
             # its first stage completes, which leaves time to abort a run started without resume=True.
@@ -684,7 +688,7 @@ class Program:
                 if self.optimizers[optimizer_stage_idx]._stop_reason == "deadline":
                     raise TimeoutError(f"Deadline cut {stage_label} short; it is not checkpointed and reruns on resume")
                 if ckpt_dir is not None:
-                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint)
+                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint, run_info)
                 remaining = len(self.optimizers) - optimizer_stage_idx - 1
                 if remaining and deadline is not None and time.time() >= deadline:
                     raise TimeoutError(f"Deadline reached after {stage_label}; {remaining} stage(s) not run")
@@ -730,12 +734,34 @@ class Program:
         safe = make_json_safe(fingerprint)
         return dict(json.loads(json.dumps(safe, default=str)))
 
-    def _write_checkpoint(self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any]) -> None:
+    def _collect_run_info(self) -> dict[str, Any]:
+        """Return the code versions behind this program's run, for exports and checkpoints.
+
+        Tools are those named in ``tools_called`` by the registry specs of the stages'
+        constraints, generators, and optimizers (when the optimizer spec has the field);
+        unregistered components contribute none. See ``proto_language.utils.run_info``.
+        """
+        from proto_language.constraint.constraint_registry import ConstraintRegistry
+        from proto_language.generator.generator_registry import GeneratorRegistry
+        from proto_language.optimizer.optimizer_registry import OptimizerRegistry
+
+        specs: list[Any] = []
+        for opt in self.optimizers:
+            if (key := OptimizerRegistry.find_key(opt)) is not None:
+                specs.append(OptimizerRegistry.get(key))
+            specs += [GeneratorRegistry.get(k) for g in opt.generators if (k := GeneratorRegistry.find_key(g))]
+            specs += [ConstraintRegistry.get(k) for c in opt.constraints if (k := ConstraintRegistry.find_key(c))]
+        return collect_run_info(tool for spec in specs for tool in getattr(spec, "tools_called", None) or [])
+
+    def _write_checkpoint(
+        self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any], run_info: dict[str, Any]
+    ) -> None:
         """Atomically write the cumulative checkpoint for a completed stage and drop older ones."""
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         payload = {
             "stage": stage_index,
             "fingerprint": fingerprint,
+            "run_info": run_info,
             "state": self.serialize_state(),
             "energy_scores": self.optimizers[stage_index].energy_scores,
             "stage_results": self._stage_results,
@@ -752,8 +778,11 @@ class Program:
                 old.unlink()
         logger.info(f"Checkpoint written: {path}")
 
-    def _load_checkpoint(self, checkpoint_dir: Path, fingerprint: dict[str, Any]) -> None:
-        """Restore the last completed stage from ``checkpoint_dir``, if any."""
+    def _load_checkpoint(self, checkpoint_dir: Path, fingerprint: dict[str, Any], run_info: dict[str, Any]) -> None:
+        """Restore the last completed stage from ``checkpoint_dir``, if any.
+
+        A fingerprint mismatch raises; a ``run_info`` mismatch (code versions) only warns.
+        """
         files = _checkpoint_files(checkpoint_dir)
         if not files:
             logger.info(f"No checkpoint in {checkpoint_dir}; starting fresh")
@@ -764,6 +793,10 @@ class Program:
         if diffs:
             more = f" (+{len(diffs) - 5} more)" if len(diffs) > 5 else ""
             raise ValueError(f"Checkpoint {path} does not match this program: {'; '.join(diffs[:5])}{more}")
+        if "run_info" not in payload:
+            logger.warning(f"Checkpoint {path} records no run_info; cannot check it was written by the same code")
+        elif changed := _fingerprint_differences(payload["run_info"], run_info, "run_info"):
+            logger.warning(f"Checkpoint {path} was written by different code: {'; '.join(changed)}")
         stage = payload["stage"]
         self.restore_state(payload["state"], stage_index=stage + 1)
         self._stage_results = payload["stage_results"]
@@ -1104,6 +1137,7 @@ class Program:
             ├── constructs.<fmt>       one row per (result, construct) — joined ``full_sequence``
             ├── optimization.<fmt>     one row per (timepoint, result) — from history
             ├── sequences.fasta
+            ├── run_info.json          code versions (see ``proto_language.utils.run_info``)
             ├── assets/
             │   ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}    seq.structure
             │   ├── res{i}_con{c}_seg{s}_logits.npy             seq.logits via np.save
@@ -1121,7 +1155,7 @@ class Program:
             include_proposals (bool): Include proposal rows (optimization table only).
             project (str | None): Folder name source when *path* is ``None``.
         """
-        return write_results_folder(
+        out = write_results_folder(
             results=self._results_for_stage(stage),
             history=self._collect_history(stage),
             path=path,
@@ -1132,6 +1166,8 @@ class Program:
             constraints=constraints,
             project=project,
         )
+        (out / "run_info.json").write_text(json.dumps(self._collect_run_info(), indent=2) + "\n")
+        return out
 
     def to_dataframe(
         self,

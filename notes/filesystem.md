@@ -104,13 +104,14 @@ Layout:
 ├── constructs.<fmt>
 ├── optimization.<fmt>
 ├── sequences.fasta
+├── run_info.json    Program.export only: code versions (see Run Info)
 └── assets/
     ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}
     ├── res{i}_con{c}_seg{s}_logits.npy
     └── *.csv        nested row-shaped metadata sidecars
 ```
 
-Supported table formats are `csv`, `tsv`, `json`, and `xlsx`. For `xlsx`, the four tables are sheets in `<export-dir>/results.xlsx`; `sequences.fasta` and `assets/` are still written separately. Empty tables are materialized as empty files for non-XLSX formats.
+Supported table formats are `csv`, `tsv`, `json`, and `xlsx`. For `xlsx`, the four tables are sheets in `<export-dir>/results.xlsx`; `sequences.fasta`, `run_info.json`, and `assets/` are still written separately. Empty tables are materialized as empty files for non-XLSX formats.
 
 Useful public helpers:
 
@@ -120,13 +121,34 @@ Useful public helpers:
 
 ## Checkpoints
 
-`Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences, that stage's energies, all stage results and histories so far, and a fingerprint of the program), so once it is written the previous stage's file is deleted and the directory holds one checkpoint. `run(checkpoint_dir=..., resume=True)` loads the highest-numbered `stage_<n>.json` (other names are ignored) and reruns from the next stage; if that was the last stage, nothing reruns and the restored results export as the finished run did.
+`Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences, that stage's energies, all stage results and histories so far, a fingerprint of the program, and the `run_info` of the process that wrote it), so once it is written the previous stage's file is deleted and the directory holds one checkpoint. `run(checkpoint_dir=..., resume=True)` loads the highest-numbered `stage_<n>.json` (other names are ignored) and reruns from the next stage; if that was the last stage, nothing reruns and the restored results export as the finished run did.
 
 The fingerprint is taken when `run()` starts and covers the seed, `num_results`, promotion, segment labels/lengths, and per stage the optimizer class and config, generator classes and configs, and constraint labels, functions, weights, thresholds, and configs. Config fields that may change between runs of the same program without changing results (`device`, `verbose`, `prediction_timeout`) are left out, as are component `seed`/`seeds` fields, which each stage overwrites from the program seed when it runs (the program seed itself is compared). So the same `Program` object can call `run(resume=True)` after catching a `TimeoutError`; without a program seed, a changed component seed is not detected. Resuming with a checkpoint whose fingerprint differs raises a `ValueError` naming each differing field, e.g. `fingerprint.stages[0].config.num_steps: checkpoint=5, program=6`.
+
+The fingerprint compares configs and constraint function names, not code. Resuming compares the checkpoint's `run_info` with the current one and logs one warning naming each difference, e.g. `run_info.tools.esmfold-prediction: checkpoint='2.0.3', program='2.0.4'`, then resumes anyway, so results that mix code versions are flagged in the log rather than blocked. A checkpoint written before `run_info` existed logs that it cannot be checked. Two dirty checkouts at the same commit compare equal even if their uncommitted edits differ.
 
 A fresh run (`resume=False`) treats `checkpoint_dir` as its own. It logs a warning naming any `stage_<n>.json` already there, and those files are deleted when its first stage's checkpoint is written, so a run started without `resume=True` by mistake can be aborted before then without losing them. If the fresh run stops before its first checkpoint, the old files stay: a later resume of a different program raises on the fingerprint, and a resume of the same program from them is equivalent to resuming its own run, since stages are deterministic given the seed. Use a new directory per run to keep old checkpoints.
 
 A stage cut short by `run(deadline=...)` is not checkpointed, so resume reruns it; see `notes/error-handling.md` (Time Limits).
+
+## Run Info
+
+`run_info.json` (exports) and the `run_info` key (checkpoints) record the code behind a run, collected by `proto_language/utils/run_info.py` when the export or `run()` starts:
+
+```json
+{
+  "proto_language": {"version": "0.1.0", "git_sha": "<40-hex>", "git_dirty": false, "git_unavailable": null},
+  "proto_tools": {"version": "0.1.0", "git_sha": "<40-hex>", "git_dirty": false, "git_unavailable": null},
+  "python": "3.12.13",
+  "tools": {"random-nucleotide-sample": "1.0.0"}
+}
+```
+
+- `version` is the package's `__version__` (proto-language's is also its `pyproject.toml` version).
+- `git_sha` / `git_dirty` come from the git checkout whose root holds the package; untracked files count as dirty. Outside such a checkout (a wheel install, or a package installed inside some other repository) both are `null` and `git_unavailable` says why; a git command that fails inside a checkout is logged as a warning and recorded the same way.
+- `tools` maps every `tools_called` key of the program's registered constraints, generators, and optimizers (optimizer specs may not declare any) to the toolkit version its outputs carry as `tool_version`, including the `+dirty` suffix (`proto-tools/notes/versioning.md`). Unregistered components (ad-hoc `Constraint(function=...)`) and tools reached outside `tools_called`, such as a cycling pipeline's folding calls, are not listed; an unknown key raises.
+
+An export records the process that exports, so an export after a resume that warned about differing code records only the current code; the warning is in the log.
 
 ## Persistent Storage
 
