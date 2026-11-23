@@ -1,4 +1,7 @@
-"""Tests for the DSSP, PyRosetta SAP and pDockQ2 structure constraints (scoring tools mocked)."""
+"""Tests for the DSSP, PyRosetta SAP and pDockQ2 structure constraints (scoring tools mocked).
+
+``pyrosetta-interface`` shares their attached-structure check, so it joins the stale-structure test.
+"""
 
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -6,6 +9,10 @@ from unittest.mock import patch
 import pytest
 from proto_tools import BFactorType, Structure
 
+from proto_language.constraint.protein_structure.pyrosetta_interface_constraint import (
+    PyRosettaInterfaceConfig,
+    pyrosetta_interface_constraint,
+)
 from proto_language.constraint.protein_structure.structure_developability_constraint import (
     DSSPSecondaryStructureConstraintConfig,
     PDockQ2ConstraintConfig,
@@ -125,6 +132,7 @@ def test_pdockq2_rejects_complex_without_binder_and_target(chain_ids, config, ma
         (dssp_secondary_structure_constraint, DSSPSecondaryStructureConstraintConfig()),
         (pyrosetta_sap_constraint, PyRosettaSAPConstraintConfig()),
         (pdockq2_constraint, PDockQ2ConstraintConfig()),
+        (pyrosetta_interface_constraint, PyRosettaInterfaceConfig()),
     ],
 )
 def test_missing_or_stale_structure_raises(function, config):

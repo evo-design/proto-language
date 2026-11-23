@@ -37,6 +37,7 @@ from proto_language.constraint.sequence_annotation.puffin_promoter_activity_cons
     puffin_promoter_activity_constraint,
 )
 from proto_language.core import Sequence
+from tests.helpers.mock_structure import MockStructure
 
 
 def test_alphagenome_interval_track_uses_flanking_context(monkeypatch):
@@ -221,8 +222,8 @@ def test_pyrosetta_interface_scores_attached_structure(monkeypatch):
         fake_run_pyrosetta_interface_analyzer,
     )
 
-    sequence = Sequence("ACDE", "protein")
-    sequence.structure = object()
+    # The input must match a chain of its structure (MockStructure's chain A is poly-Ala).
+    sequence = Sequence("AAAA", "protein", structure=MockStructure.with_plddt([0.9] * 4))
     (output,) = pyrosetta_interface_constraint([(sequence,)], config)
 
     assert captured["tool_input"].inputs[0]["structure"] is sequence.structure

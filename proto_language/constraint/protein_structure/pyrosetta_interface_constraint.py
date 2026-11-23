@@ -11,6 +11,7 @@ from proto_tools.tools.structure_scoring.pyrosetta.pyrosetta_interface_analyzer 
 from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.protein_structure.structure_developability_constraint import _attached
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY
 from proto_language.utils.base import BaseConfig, ConfigField
@@ -112,21 +113,35 @@ def pyrosetta_interface_constraint(
     input_sequences: list[tuple[Sequence, ...]],
     config: PyRosettaInterfaceConfig,
 ) -> list[ConstraintOutput]:
-    """Score PyRosetta interface metrics from attached complex structures."""
+    """Score PyRosetta interface metrics from attached complex structures.
+
+    The input sequence must equal one chain of its attached structure, so a mutated
+    proposal still carrying its parent's fold is refused rather than scored.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples holding the
+            sequence that carries the complex structure.
+        config (PyRosettaInterfaceConfig): Validated constraint config.
+
+    Returns:
+        list[ConstraintOutput]: Per-proposal score in ``[0, 1]`` (lower is better)
+            with the metric value and all interface metrics in metadata.
+
+    Raises:
+        ValueError: If a proposal has no attached structure, its sequence matches no
+            chain of it (stale or unrelated), or the metric is unavailable.
+    """
     if not input_sequences:
         return []
 
-    interface_inputs = []
-    for (sequence,) in input_sequences:
-        if sequence.structure is None:
-            raise ValueError("pyrosetta-interface requires the input sequence to carry an attached Structure.")
-        interface_inputs.append(
-            InterfaceStructureInput(
-                structure=sequence.structure,
-                target_chains=config.target_chains,
-                binder_chain=config.binder_chain,
-            )
+    interface_inputs = [
+        InterfaceStructureInput(
+            structure=structure,
+            target_chains=config.target_chains,
+            binder_chain=config.binder_chain,
         )
+        for structure, _ in _attached(input_sequences, "pyrosetta-interface")
+    ]
 
     output = run_pyrosetta_interface_analyzer(
         PyRosettaInterfaceAnalyzerInput(inputs=interface_inputs),
