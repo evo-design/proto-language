@@ -1,5 +1,7 @@
 """Public API surface for proto-language."""
 
+__version__ = "0.1.0"
+
 from proto_language.constraint import (
     AbLangPerplexityConfig,
     AF3ChainPairProtDNAIPTMConfig,
