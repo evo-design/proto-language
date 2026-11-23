@@ -1,5 +1,6 @@
 """Tests for the SemigreedyMutationGenerator."""
 
+import logging
 from collections import Counter
 
 import numpy as np
@@ -164,6 +165,29 @@ class TestSemigreedyMutationGenerator:
         else:
             with pytest.raises(ValueError, match=expect_error):
                 gen.sample()
+
+    @pytest.mark.parametrize(
+        ("structure", "level", "message"),
+        [
+            # Before the first fold: expected, so INFO rather than WARNING.
+            pytest.param(None, logging.INFO, "no structure attached", id="no-structure-info"),
+            # A structure without pLDDT B-factors means the fold never supplies pLDDT.
+            pytest.param(MockStructure(), logging.WARNING, "has no per-residue pLDDT", id="no-plddt-warning"),
+        ],
+    )
+    def test_plddt_fallback_logs_once(self, caplog, structure, level, message):
+        """The uniform pLDDT fallback is logged once per generator, at the level for its cause."""
+        segment = Segment(sequence="ACD", sequence_type="protein")
+        gen = SemigreedyMutationGenerator(SemigreedyMutationGeneratorConfig(position_weighting="plddt"))
+        gen._set_program_seed(42)
+        gen.assign(segment)
+        with caplog.at_level(logging.INFO, logger="proto_language.generator.semigreedy_mutation_generator"):
+            for _ in range(3):
+                segment.proposal_sequences[0].logits = np.zeros((3, VOCAB_SIZE))
+                segment.proposal_sequences[0].structure = structure
+                gen.sample()
+        records = [r for r in caplog.records if r.name.endswith("semigreedy_mutation_generator")]
+        assert [(r.levelno, message in r.getMessage()) for r in records] == [(level, True)]
 
     def test_sequence_bias_shifts_sampling(self):
         """Declarative sequence_bias shifts replacement sampling without a raw matrix."""

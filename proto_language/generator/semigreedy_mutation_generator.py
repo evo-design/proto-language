@@ -1,5 +1,6 @@
 """Generator for semigreedy single-point mutations guided by logits."""
 
+import logging
 from collections.abc import Iterable
 from typing import Any, Literal, final
 
@@ -17,6 +18,8 @@ from proto_language.generator.generator_registry import generator
 from proto_language.utils import softmax
 from proto_language.utils.base import BaseConfig, ConfigField
 from proto_language.utils.sequence_matrices import SequenceLogitBiasConfig, build_sequence_logit_bias_matrix
+
+logger = logging.getLogger(__name__)
 
 
 class SemigreedyMutationGeneratorConfig(BaseConfig):
@@ -130,7 +133,9 @@ class SemigreedyMutationGenerator(Generator):
     * ``"plddt"``: positions are weighted by ``(1 - pLDDT)`` read from the
       canonical ``proposal.structure.per_residue_plddt`` property when a
       ``Structure`` with pLDDT B-factors is present, so structurally uncertain
-      residues are mutated more frequently; otherwise it falls back to uniform.
+      residues are mutated more frequently; otherwise it falls back to uniform,
+      logging once per generator at INFO while no structure is attached yet and
+      at WARNING when an attached structure has no per-residue pLDDT.
 
     ``frozen_positions`` hard-excludes listed indices from selection (deterministic
     counterpart to ``sequence_bias``); whatever residue is there stays. Implements
@@ -177,6 +182,8 @@ class SemigreedyMutationGenerator(Generator):
         self.temperature = config.temperature
         self.exclude_current = config.exclude_current
         self.clear_logits = config.clear_logits
+        self._logged_no_structure = False
+        self._warned_no_plddt = False
 
     def assign(self, segments: Segment | Iterable[Segment]) -> None:
         """Assign segment(s) and validate length-dependent config against them."""
@@ -221,7 +228,7 @@ class SemigreedyMutationGenerator(Generator):
             ValueError: If logits have the wrong shape, or if ``plddt`` weighting is
                 requested and the proposal's per-residue pLDDT length does not match the
                 sequence length. A missing structure or missing per-residue pLDDT does
-                not raise; it falls back to uniform position weighting.
+                not raise; it falls back to uniform position weighting and is logged once.
         """
         self._validate_generator()
         vocab = list(PROTEIN_AMINO_ACIDS)
@@ -304,11 +311,30 @@ class SemigreedyMutationGenerator(Generator):
             assert isinstance(result, np.ndarray)  # noqa: S101 -- narrows numpy arithmetic for mypy
             return result
 
-        # 1-plddt weighting; uniform fallback when no pLDDT yet.
+        # 1-plddt weighting; uniform fallback when no pLDDT yet. A missing structure is
+        # expected before the first fold (MCMC step 1 mutates copies of unfolded results);
+        # a structure without pLDDT B-factors means the folding step never supplies pLDDT.
         if proposal.structure is None:
+            if not self._logged_no_structure:
+                logger.info(
+                    "semigreedy-mutation: no structure attached to proposals on segment '%s' yet; "
+                    "position_weighting='plddt' uses uniform weights until one is.",
+                    self.segment.label,
+                )
+                self._logged_no_structure = True
             return uniform
         per_residue = proposal.structure.per_residue_plddt
         if per_residue is None:
+            if not self._warned_no_plddt:
+                logger.warning(
+                    "semigreedy-mutation: structure on segment '%s' has no per-residue pLDDT "
+                    "(b_factor_type=%s, source=%s); position_weighting='plddt' falls back to uniform. "
+                    "Attach structures whose B-factors hold pLDDT, or use another weighting.",
+                    self.segment.label,
+                    proposal.structure.b_factor_type,
+                    proposal.structure.source,
+                )
+                self._warned_no_plddt = True
             return uniform
         plddt_array = np.asarray(per_residue, dtype=float)
         if plddt_array.shape != (seq_len,):

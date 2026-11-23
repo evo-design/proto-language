@@ -222,19 +222,16 @@ def test_constraint_scores_ipsae_direction(ipsae, expected):
     assert mock_predict.call_args[0][1] == "alphafold3"
 
 
-def test_constraint_pae_missing_soft_fails(caplog):
-    """A predictor that omits the PAE matrix soft-fails that candidate at MAX_ENERGY."""
+def test_constraint_raises_without_pae_matrix():
+    """A fold missing the requested PAE matrix is a backend failure, so the call raises."""
     config = ProteinDNAIpsaeConfig(num_protein_copies=1, include_reverse_complement=False)
     proposals = [(Sequence("MKTAYIAK", "protein"), Sequence("ACGT", "dna"))]
 
     with patch(_PREDICT) as mock_predict, patch(_SCORE) as mock_score:
         mock_predict.return_value = SimpleNamespace(structures=[_two_chain_structure(with_pae=False)])
-        with caplog.at_level("WARNING", logger="proto_language.constraint.protein_structure.ipsae_constraint"):
-            [result] = protein_dna_ipsae_constraint(proposals, config)
+        with pytest.raises(RuntimeError, match="alphafold3 returned no PAE matrix"):
+            protein_dna_ipsae_constraint(proposals, config)
 
-    assert result.score == MAX_ENERGY
-    assert result.metadata["ipsae_error"] == "pae matrix unavailable"
-    assert "PAE matrix unavailable" in caplog.text
     mock_score.assert_not_called()
 
 

@@ -122,12 +122,12 @@ class DNAPhosphateContactConfig(StructureBasedConstraintConfig):
         phosphate_atoms (list[str]): DNA backbone phosphate atom names treated as eligible
             phosphate H-bond acceptors (default the two non-bridging oxygens OP1/OP2 plus
             their legacy O1P/O2P aliases).
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3']): Structure-prediction tool; must be DNA-capable (default alphafold3).
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'opendde', 'rf3']): Structure-prediction tool; must be DNA-capable (default alphafold3).
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
-        chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
+        chai1_config (Chai1Config): Inherited; unused (the Chai-1 wrapper does not fold DNA).
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
@@ -152,7 +152,7 @@ class DNAPhosphateContactConfig(StructureBasedConstraintConfig):
         default=["OP1", "OP2", "O1P", "O2P"],
         description="DNA backbone phosphate atom names treated as eligible H-bond acceptors (OP1/OP2 + legacy O1P/O2P).",
     )
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3"] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "opendde", "rf3"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
