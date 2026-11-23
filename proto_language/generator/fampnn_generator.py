@@ -19,10 +19,11 @@ from pydantic import field_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.utils.base import BaseConfig, ConfigField
+from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.utils.base import ConfigField
 
 
-class FAMPNNGeneratorConfig(BaseConfig):
+class FAMPNNGeneratorConfig(StructureSourceConfig):
     """Configuration for FAMPNN inverse-folding generation.
 
     FAMPNN jointly designs amino-acid identities and sidechain conformations
@@ -31,8 +32,13 @@ class FAMPNNGeneratorConfig(BaseConfig):
     structure to ``proposal.structure``.
 
     Attributes:
+        structure_source (StructureSource): ``"configured_structure_inputs"`` (default) designs on
+            ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
+            structure, redesigning only ``output_chain_id`` (inferred for one-protein-chain
+            structures) with the other chains fixed. ``structure_inputs`` must then be unset.
         structure_inputs (list[FAMPNNStructureInput] | None): Structures and redesign selections.
-        output_chain_id (str | None): Chain whose sequence is written to the segment.
+        output_chain_id (str | None): Chain whose sequence is written to the segment; with
+            ``"proposal_structure"``, the one chain redesigned.
         model_variant (str): FAMPNN checkpoint variant used for design.
         temperature (float): Sampling temperature for amino-acid design.
         batch_size (int): Number of sequences processed together on GPU.
@@ -168,10 +174,12 @@ class FAMPNNGenerator(Generator):
     def _sample(self, structure_inputs: list[FAMPNNStructureInput] | None = None) -> None:
         self._validate_generator()
         num_proposals = self.segment.num_proposals
-        sampling_structure_inputs = (
-            FAMPNNGeneratorConfig.normalize_structure_inputs(structure_inputs)
-            if structure_inputs is not None
-            else self.structure_inputs
+        sampling_structure_inputs: list[FAMPNNStructureInput] | None = resolve_structure_inputs(
+            self,
+            structure_inputs,
+            self.structure_inputs,
+            FAMPNNGeneratorConfig.normalize_structure_inputs,
+            self.output_chain_id,
         )
         if sampling_structure_inputs is None:
             raise ValueError("FAMPNNGenerator requires structure_inputs in config or at sample() time.")

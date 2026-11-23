@@ -1,6 +1,6 @@
 """ProteinMPNN Generator for structure-conditioned protein sequence design."""
 
-from typing import Any, Literal, final
+from typing import Any, ClassVar, Literal, final
 
 from proto_tools import (
     Chain,
@@ -21,10 +21,11 @@ from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.utils.base import BaseConfig, ConfigField
+from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.utils.base import ConfigField
 
 
-class ProteinMPNNGeneratorConfig(BaseConfig):
+class ProteinMPNNGeneratorConfig(StructureSourceConfig):
     """Configuration object for ProteinMPNNGenerator.
 
     This class defines configuration parameters for the ProteinMPNN generator, which
@@ -41,6 +42,11 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
             backbone noise); ``"v_48_002"`` / ``"v_48_010"`` / ``"v_48_030"`` are the same
             architecture trained at 0.02 / 0.10 / 0.30 Å noise (more noise, more diverse designs).
             ``"abmpnn"`` is antibody-optimized; ``"soluble"`` is soluble-protein-trained.
+        structure_source (StructureSource): ``"configured_structure_inputs"`` (default) designs on
+            ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
+            structure (e.g. backbones from an earlier RFdiffusion stage), redesigning only
+            ``output_chain_id`` (inferred for one-protein-chain structures) with the other
+            chains fixed as context. ``structure_inputs`` must then be unset.
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) with per-structure
             design constraints. Each ``InverseFoldingStructureInput`` bundles a structure with optional
             ``chains_to_redesign`` and ``fixed_positions`` specific to that structure.
@@ -69,7 +75,8 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
             ``protein_symmetry_ring_constraint``.
         output_chain_id (str | None): For multi-chain sampling, write only this
             chain's generated sequence to the assigned segment. If unset, preserve
-            ProteinMPNN's full output sequence.
+            ProteinMPNN's full output sequence. With ``structure_source="proposal_structure"``
+            it is the one chain redesigned in each proposal's structure.
 
         temperature (float): Controls randomness in amino acid sampling from the
             model's predicted probability distribution:
@@ -223,9 +230,13 @@ class ProteinMPNNHomooligomerGeneratorConfig(ProteinMPNNGeneratorConfig):
     Attributes:
         model_choice (Literal["proteinmpnn", "v_48_002", "v_48_010", "v_48_030", "abmpnn", "soluble"]): Model
             weights.
+        structure_source (StructureSource): ``"configured_structure_inputs"`` (default) or
+            ``"proposal_structure"``, which ties every protein chain of each proposal's attached
+            structure as protomers (each must match the segment length).
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) whose redesigned
             chains are the protomers to tie.
-        output_chain_id (str | None): Write only this protomer chain's sequence to the segment.
+        output_chain_id (str | None): Write only this protomer chain's sequence to the segment
+            (with ``"proposal_structure"``, the first protomer when unset).
         temperature (float): Sampling temperature in [0, 1].
         excluded_amino_acids (list[str] | None): Amino acids to forbid.
         batch_size (int): Sequences per GPU batch.
@@ -266,6 +277,8 @@ class _ProteinMPNNBase(Generator):
     """
 
     input_type = GeneratorInputType.STRUCTURE
+    # Whether "proposal_structure" ties every protein chain of a proposal's structure as protomers.
+    _ties_protein_chains: ClassVar[bool] = False
 
     def __init__(self, config: ProteinMPNNGeneratorConfig) -> None:
         """Initialize the ProteinMPNN generator with structure and sampling configuration.
@@ -306,19 +319,23 @@ class _ProteinMPNNBase(Generator):
                 ``Structure`` objects, file paths, or ``InverseFoldingStructureInput`` objects.
                 If provided, generates one sequence per structure. If None, uses
                 config structure_inputs (single structure generates num_proposals
-                sequences, multiple structures generate one sequence each).
+                sequences, multiple structures generate one sequence each), or with
+                ``structure_source="proposal_structure"`` each proposal's attached structure.
 
         Raises:
-            ValueError: If no structure_inputs provided and none configured.
+            ValueError: If no structure_inputs provided and none configured, or a proposal
+                structure is missing or does not match the segment.
         """
         self._validate_generator()
         num_proposals = self.segment.num_proposals
 
-        # Normalize and use provided structure_inputs, or fall back to config inputs
-        sampling_structure_inputs = (
-            ProteinMPNNGeneratorConfig.normalize_structure_inputs(structure_inputs)
-            if structure_inputs is not None
-            else self.structure_inputs
+        sampling_structure_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(
+            self,
+            structure_inputs,
+            self.structure_inputs,
+            ProteinMPNNGeneratorConfig.normalize_structure_inputs,
+            self.output_chain_id,
+            tie_protein_chains=self._ties_protein_chains,
         )
 
         if sampling_structure_inputs is None:
@@ -399,18 +416,22 @@ class _ProteinMPNNBase(Generator):
             if was_designed:
                 assert not isinstance(chain, Fragment)  # noqa: S101 -- DesignedComplex never marks a ligand designed
                 designed_chains.append(chain)
-        if self.output_chain_id is None:
-            return "/".join(chain.sequence for chain in designed_chains)
         chain_ids_to_redesign: list[str] = struct_input.chain_ids_to_redesign
-        if self.output_chain_id not in chain_ids_to_redesign:
+        output_chain_id = self.output_chain_id
+        if output_chain_id is None and self.config.structure_source == "proposal_structure":
+            # The segment holds one chain; tied protomers share one sequence, so the first stands for all.
+            output_chain_id = chain_ids_to_redesign[0]
+        if output_chain_id is None:
+            return "/".join(chain.sequence for chain in designed_chains)
+        if output_chain_id not in chain_ids_to_redesign:
             raise ValueError(
-                f"output_chain_id {self.output_chain_id!r} not found in chain_ids_to_redesign {chain_ids_to_redesign}"
+                f"output_chain_id {output_chain_id!r} not found in chain_ids_to_redesign {chain_ids_to_redesign}"
             )
         for chain in designed_chains:
-            if chain.id == self.output_chain_id:
+            if chain.id == output_chain_id:
                 return chain.sequence
         raise ValueError(
-            f"output_chain_id {self.output_chain_id!r} not found among designed chains "
+            f"output_chain_id {output_chain_id!r} not found among designed chains "
             f"{[chain.id for chain in designed_chains]} (chain_ids_to_redesign={chain_ids_to_redesign})"
         )
 
@@ -485,6 +506,9 @@ class ProteinMPNNGenerator(_ProteinMPNNBase):
 class ProteinMPNNHomooligomerGenerator(_ProteinMPNNBase):
     """ProteinMPNN generator that ties all redesigned chains to one protomer sequence.
 
+    With ``structure_source="proposal_structure"`` every protein chain of each proposal's
+    attached structure (e.g. an ``rfdiffusion-mpnn-homooligomer`` assembly) is a protomer.
+
     Example:
         >>> config = ProteinMPNNHomooligomerGeneratorConfig(
         ...     structure_inputs={"structure": "/path/to/dimer.pdb", "chains_to_redesign": ["A", "B"]},
@@ -493,6 +517,8 @@ class ProteinMPNNHomooligomerGenerator(_ProteinMPNNBase):
         >>> gen.assign(Segment(length=100, sequence_type="protein"))
         >>> gen.sample()  # Each proposal is the shared protomer sequence, e.g. "MKV.../MKV..."
     """
+
+    _ties_protein_chains = True
 
     def _run_tool(self, structure_inputs: list[InverseFoldingStructureInput], tool_kwargs: dict[str, Any]) -> Any:
         """Run ProteinMPNN's homooligomer sampler.

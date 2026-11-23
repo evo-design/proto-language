@@ -32,10 +32,11 @@ from pydantic import field_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.utils.base import BaseConfig, ConfigField
+from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.utils.base import ConfigField
 
 
-class CalibyGeneratorConfig(BaseConfig):
+class CalibyGeneratorConfig(StructureSourceConfig):
     """Configuration object for CalibyGenerator.
 
     Defaults follow ``CalibySampleConfig`` in proto-tools. Designs are backbone-only: the
@@ -46,6 +47,10 @@ class CalibyGeneratorConfig(BaseConfig):
         model_checkpoint (str): Bundled design checkpoint (``"caliby"``, ``"soluble_caliby"``,
             ``"soluble_caliby_v1"``, ``"caliby_distill"``, ``"soluble_caliby_distill"``) or a
             path to a ``.ckpt`` file. ``soluble_caliby_v1`` also saw interfaces in training.
+        structure_source (StructureSource): ``"configured_structure_inputs"`` (default) designs on
+            ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
+            structure (no conformers), redesigning only ``output_chain_id`` (inferred for
+            one-protein-chain structures). ``structure_inputs`` must then be unset.
         structure_inputs (list[CalibyStructureInput] | None): Structure(s) to design against.
             Each may add ``conformers`` (ensemble-conditioned design), ``chains_to_redesign``,
             ``fixed_positions`` (1-indexed ordinals), ``symmetric_chains`` and
@@ -53,7 +58,8 @@ class CalibyGeneratorConfig(BaseConfig):
             ``InverseFoldingStructureInput``, or a list of these. Optional so
             ``CyclingOptimizer`` can pass structures at sample time.
         output_chain_id (str | None): For multi-chain designs, write only this chain's
-            sequence to the segment. If unset, designed chains are joined with ``"/"``.
+            sequence to the segment. If unset, designed chains are joined with ``"/"``. With
+            ``"proposal_structure"``, the one chain redesigned.
         temperature (float): Final Potts sampling temperature; sampling anneals from 1.0
             down to it. Raise toward 0.1-0.2 for more diverse sequences.
         potts_sweeps (int): Monte Carlo sweeps per designed sequence.
@@ -202,18 +208,22 @@ class CalibyGenerator(Generator):
         Args:
             structure_inputs (list[CalibyStructureInput] | None): Structures to use instead of
                 the configured ones (e.g. from ``CyclingOptimizer``). Accepts the same formats
-                as the config field.
+                as the config field. With ``structure_source="proposal_structure"`` each
+                proposal's attached structure is used instead.
 
         Raises:
             ValueError: If no structure inputs are available, their count is neither 1 nor
-                the number of proposals, or ``output_chain_id`` names no designed chain.
+                the number of proposals, ``output_chain_id`` names no designed chain, or a
+                proposal structure is missing or does not match the segment.
         """
         self._validate_generator()
         num_proposals = self.segment.num_proposals
-        sampling_inputs = (
-            CalibyGeneratorConfig.normalize_structure_inputs(structure_inputs)
-            if structure_inputs is not None
-            else self.structure_inputs
+        sampling_inputs: list[CalibyStructureInput] | None = resolve_structure_inputs(
+            self,
+            structure_inputs,
+            self.structure_inputs,
+            CalibyGeneratorConfig.normalize_structure_inputs,
+            self.output_chain_id,
         )
         if sampling_inputs is None:
             raise ValueError(

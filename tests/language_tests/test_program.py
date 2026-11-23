@@ -888,6 +888,46 @@ class TestProgramGeneratorInputs:
                 num_results=2,
             )
 
+    def test_structure_proposal_source_without_structures_raises(self):
+        """A first-stage proposal-structure generator has no structures to design on."""
+        seg = Segment(length=10, sequence_type="protein", label="binder")
+        gen = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        gen.assign(seg)
+        with pytest.raises(ValueError, match="segment 'binder' has no structure at this stage"):
+            Program(optimizers=[_rejection(Construct([seg]), [gen], [_protein_constraint(seg)])], num_results=2)
+
+    def test_structure_proposal_source_after_structure_stage_ok(self, sample_pdb_content):
+        """An earlier stage writing the segment (here an inverse folder attaching its backbone) satisfies it."""
+        seg = Segment(length=5, sequence_type="protein")
+        construct = Construct([seg])
+        stage_1 = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_inputs=sample_pdb_content))
+        stage_1.assign(seg)
+        stage_2 = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        stage_2.assign(seg)
+        Program(
+            optimizers=[
+                _rejection(construct, [stage_1], [_protein_constraint(seg)]),
+                _rejection(construct, [stage_2], [_protein_constraint(seg)]),
+            ],
+            num_results=2,
+        )
+
+    def test_structure_proposal_source_under_cycling_raises(self):
+        """CyclingOptimizer passes its own structure inputs, which proposal structures would contradict."""
+        seg = Segment(length=10, sequence_type="protein")
+        seg.original_sequence.structure = MockStructure()
+        gen = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        gen.assign(seg)
+        opt = CyclingOptimizer(
+            target_segment=seg,
+            constructs=[Construct([seg])],
+            generators=[gen],
+            constraints=[_protein_constraint(seg, threshold=1.0)],
+            config=CyclingOptimizerConfig(num_steps=1, num_results=2, pipeline="protein-hunter"),
+        )
+        with pytest.raises(ValueError, match="a CyclingOptimizer passes its own structure inputs"):
+            Program(optimizers=[opt], num_results=2)
+
     def test_structure_under_protein_hunter_pipeline_ok(self):
         """Cycling pipeline supplies structures dynamically; no config.structure_inputs required."""
         seg = Segment(length=10, sequence_type="protein")

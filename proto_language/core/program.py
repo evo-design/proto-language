@@ -534,7 +534,11 @@ class Program:
             - ``PROMPT``: ``generator.config.prompts`` must be non-empty, unless the stage supplies prompts at
               runtime (``CyclingOptimizer`` via pipeline/conditioning_fn; ``BeamSearchOptimizer`` via ``config.prompt``).
             - ``STRUCTURE``: ``generator.config.structure_inputs`` must be non-empty, or the stage must be a
-              ``CyclingOptimizer`` (named pipeline or conditioning_fn supplies structures).
+              ``CyclingOptimizer`` (named pipeline or conditioning_fn supplies structures). With
+              ``structure_source="proposal_structure"`` the stage must not be cycling, and the target segment
+              must be able to carry structures: its starting sequences have one, or an earlier stage (or an
+              earlier generator in the same stage) writes the segment. A missing structure still raises at
+              sample time.
             - Logits: a generator that reads ``proposal.logits`` needs them on its segment: from the segment's
               starting sequences, a stage whose ``_seeded_logits_segments()`` includes it (e.g. ``GradientOptimizer``
               seeds its target), or earlier stages whose generators all keep logits. No other generator on that segment in the same stage may clear them.
@@ -551,6 +555,17 @@ class Program:
             for construct in self.constructs
             for segment in construct.segments
             if segment.populated_sequences
+        }
+        # Segments that may carry structures going into each stage: attached to their starting sequences, or
+        # written by an earlier generator or constraint (backbone generators, structure-prediction constraints).
+        structure_segments: set[int] = {
+            id(segment)
+            for construct in self.constructs
+            for segment in construct.segments
+            if any(
+                seq.structure is not None
+                for seq in [segment.original_sequence, *segment.result_sequences, *segment.proposal_sequences]
+            )
         }
         # Segments whose proposals carry logits going into each stage.
         logits_segments: set[int] = {
@@ -584,8 +599,28 @@ class Program:
                             f"requires non-empty prompts on its config (got {prompts!r})."
                         )
 
-                # (2) STRUCTURE: inverse-folding generators need config.structure_inputs (unless under Cycling).
-                if kind == GeneratorInputType.STRUCTURE and not under_cycling:
+                # Only the primary is consumed by ``_sample()``; tied segments are mirrored from it.
+                primary = target_segments[0]
+                primary_label = primary.label or "unlabeled"
+
+                # (2) STRUCTURE: inverse-folding generators need config.structure_inputs (unless under Cycling),
+                # or, with structure_source="proposal_structure", structures attached to the segment's proposals.
+                proposal_structures = getattr(config, "structure_source", None) == "proposal_structure"
+                if kind == GeneratorInputType.STRUCTURE and proposal_structures:
+                    if under_cycling:
+                        raise ValueError(
+                            f"Stage {stage_idx} inverse folding generator {generator.__class__.__name__} has "
+                            f"structure_source='proposal_structure', but a CyclingOptimizer passes its own structure "
+                            f"inputs; use structure_source='configured_structure_inputs' under cycling."
+                        )
+                    if id(primary) not in structure_segments:
+                        raise ValueError(
+                            f"Stage {stage_idx} inverse folding generator {generator.__class__.__name__} has "
+                            f"structure_source='proposal_structure', but segment {primary_label!r} has no structure "
+                            f"at this stage. Place an earlier stage that attaches structures to it (e.g. a backbone "
+                            f"generator such as rfdiffusion-mpnn-binder), or configure structure_inputs."
+                        )
+                elif kind == GeneratorInputType.STRUCTURE and not under_cycling:
                     structure_inputs = getattr(config, "structure_inputs", None)
                     if not structure_inputs:
                         raise ValueError(
@@ -594,10 +629,6 @@ class Program:
                             f"(or, if it generates its own structures rather than consuming them, it should not "
                             f"declare input_type=STRUCTURE)."
                         )
-
-                # Only the primary is consumed by ``_sample()``; tied segments are mirrored from it.
-                primary = target_segments[0]
-                primary_label = primary.label or "unlabeled"
 
                 # (3) STARTING_SEQUENCE: mutation generators need a sequence to mutate on the primary segment.
                 if (
@@ -611,9 +642,16 @@ class Program:
                         f"Set segment.input_sequence, or place a prior optimizer stage that writes to it."
                     )
 
-                # (4) Mark target segments as populated so downstream STARTING_SEQUENCE checks see them.
+                # (4) Mark target segments as populated so downstream STARTING_SEQUENCE checks see them, and as
+                # possibly carrying structures for later proposal-structure generators.
                 for target in target_segments:
                     populated_segments.add(id(target))
+                    structure_segments.add(id(target))
+
+            # Constraints may attach predicted structures to their inputs (written after this stage's generators).
+            structure_segments.update(
+                id(segment) for constraint in optimizer.constraints for segment in constraint.inputs
+            )
 
     def _log_stage_results(self, stage_index: int, results: list[dict[str, Any]]) -> None:
         """Log results for a completed optimization stage."""
