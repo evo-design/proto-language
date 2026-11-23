@@ -4,11 +4,12 @@ protein sequences, making it particularly effective for enzyme design
 and binding site optimization.
 """
 
-from typing import Any, Literal, final
+from typing import Any, final
 
 from proto_tools import (
     InverseFoldingInput,
     InverseFoldingStructureInput,
+    LigandMPNNImplementation,
     LigandMPNNSampleConfig,
     Structure,
     run_ligandmpnn_sample,
@@ -17,9 +18,8 @@ from pydantic import field_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
+from proto_language.generator.mpnn_mutation_generator import LIGANDMPNN_DEFAULT_CHECKPOINT
 from proto_language.utils.base import BaseConfig, ConfigField
-
-LigandMPNNModelType = Literal["ligand_mpnn", "original"]
 
 
 class LigandMPNNGeneratorConfig(BaseConfig):
@@ -60,10 +60,9 @@ class LigandMPNNGeneratorConfig(BaseConfig):
             - A list of strings or ``InverseFoldingStructureInput`` objects
             - A list of dicts with ``structure``, ``chains_to_redesign``, ``fixed_positions`` keys
 
-        model_type (LigandMPNNModelType): LigandMPNN implementation to use.
-            ``"ligand_mpnn"`` selects the default Foundry-backed implementation;
-            ``"original"`` selects the original LigandMPNN implementation when
-            supported by the installed proto-tools backend.
+        implementation (LigandMPNNImplementation): Which LigandMPNN code runs:
+            ``"foundry"`` (default) or ``"original"``, the upstream code, which
+            returns packed full-atom structures.
 
         temperature (float): Controls randomness in amino acid sampling from the
             model's predicted probability distribution:
@@ -92,7 +91,9 @@ class LigandMPNNGeneratorConfig(BaseConfig):
         cutoff_for_score (float): Ligand-residue distance cutoff used
             by LigandMPNN. Default: ``8.0``.
 
-        checkpoint_path (str | None): Optional explicit LigandMPNN checkpoint path.
+        model_checkpoint (str): Weights, which work with either implementation:
+            ``"ligandmpnn_v_32_010_25"`` (default), ``"ligandmpnn_v_32_020_25"``, or a path to your own ``.pt``
+            checkpoint.
         tool_seed (int | None): Optional seed passed directly to the LigandMPNN tool.
 
         batch_size (int): Number of sequences to process simultaneously on GPU.
@@ -149,10 +150,10 @@ class LigandMPNNGeneratorConfig(BaseConfig):
         title="Structure Inputs",
         description="Structure(s) with optional chains_to_redesign and fixed_positions constraints.",
     )
-    model_type: LigandMPNNModelType = ConfigField(
-        default="ligand_mpnn",
-        title="LigandMPNN Model Type",
-        description="LigandMPNN implementation: Foundry-backed ligand_mpnn or original LigandMPNN.",
+    implementation: LigandMPNNImplementation = ConfigField(
+        default="foundry",
+        title="Implementation",
+        description="'foundry' (default) or 'original', the upstream code, which returns packed full-atom structures.",
     )
 
     # Optional parameters.
@@ -179,10 +180,11 @@ class LigandMPNNGeneratorConfig(BaseConfig):
         title="LigandMPNN Ligand Cutoff",
         description="Ligand-residue distance cutoff (Å) used by LigandMPNN.",
     )
-    checkpoint_path: str | None = ConfigField(
-        default=None,
-        title="Checkpoint Path",
-        description="Optional explicit LigandMPNN checkpoint path.",
+    model_checkpoint: str = ConfigField(
+        default=LIGANDMPNN_DEFAULT_CHECKPOINT,
+        min_length=1,
+        title="Model Checkpoint",
+        description="'ligandmpnn_v_32_010_25', 'ligandmpnn_v_32_020_25', or a path to a custom .pt checkpoint.",
     )
     tool_seed: int | None = ConfigField(
         default=None,
@@ -285,12 +287,12 @@ class LigandMPNNGenerator(Generator):
         self.config = config
 
         self.structure_inputs = config.structure_inputs
-        self.model_type = config.model_type
+        self.implementation = config.implementation
         self.temperature = config.temperature
         self.excluded_amino_acids = config.excluded_amino_acids
         self.use_side_chain_context = config.use_side_chain_context
         self.cutoff_for_score = config.cutoff_for_score
-        self.checkpoint_path = config.checkpoint_path
+        self.model_checkpoint = config.model_checkpoint
         self.tool_seed = config.tool_seed
         self.batch_size = config.batch_size
         self.device = config.device
@@ -352,16 +354,11 @@ class LigandMPNNGenerator(Generator):
             "seed": self.tool_seed if self.tool_seed is not None else self._next_seed(),
             "device": self.device,
             "verbose": self.verbose,
+            "use_side_chain_context": self.use_side_chain_context,
+            "cutoff_for_score": self.cutoff_for_score,
+            "implementation": self.implementation,
+            "model_checkpoint": self.model_checkpoint,
         }
-        supported_fields = getattr(LigandMPNNSampleConfig, "model_fields", {})
-        if "model_type" in supported_fields:
-            tool_config_kwargs["model_type"] = self.model_type
-        if "use_side_chain_context" in supported_fields:
-            tool_config_kwargs["use_side_chain_context"] = self.use_side_chain_context
-        if "cutoff_for_score" in supported_fields:
-            tool_config_kwargs["cutoff_for_score"] = self.cutoff_for_score
-        if "checkpoint_path" in supported_fields:
-            tool_config_kwargs["checkpoint_path"] = self.checkpoint_path
         tool_config = LigandMPNNSampleConfig(**tool_config_kwargs)
 
         result = run_ligandmpnn_sample(
