@@ -33,8 +33,13 @@ class PyRosettaInterfaceConfig(BaseConfig):
     """Configuration for PyRosetta interface metric scoring.
 
     Attributes:
-        target_chains (list[str]): Target-side chains in the attached complex structure.
-        binder_chain (str): Binder chain in the attached complex structure.
+        target_chains (list[str] | None): Target-side chains in the attached complex; ``None``
+            uses every chain except the binder.
+        binder_chain (str | None): Binder chain in the attached complex; ``None`` uses the chain
+            whose sequence equals the input sequence, or the first chain not in ``target_chains``
+            if every matching chain is listed there. The input's own chain is the binder however
+            the complex was folded (``structure-plddt`` on ``[binder, target]`` makes it chain A;
+            the AF2 binder backend makes it chain B).
         metric (_MetricName): PyRosetta interface metric to score.
         direction (_Direction): Whether larger or smaller metric values are better.
         desired_value (float): Metric value treated as a satisfied objective.
@@ -42,15 +47,15 @@ class PyRosettaInterfaceConfig(BaseConfig):
         pyrosetta_config (PyRosettaInterfaceAnalyzerConfig): PyRosetta runtime settings.
     """
 
-    target_chains: list[str] = ConfigField(
-        default_factory=lambda: ["A"],
+    target_chains: list[str] | None = ConfigField(
+        default=None,
         title="Target Chains",
-        description="Target-side chain labels in the attached complex structure.",
+        description="Target chains in the attached complex; None uses every chain except the binder.",
     )
-    binder_chain: str = ConfigField(
-        default="B",
+    binder_chain: str | None = ConfigField(
+        default=None,
         title="Binder Chain",
-        description="Binder chain label in the attached complex structure.",
+        description="Binder chain in the complex; None uses the chain matching the input, else the first non-target.",
     )
     metric: _MetricName = ConfigField(
         default="interface_dG",
@@ -81,10 +86,12 @@ class PyRosettaInterfaceConfig(BaseConfig):
 
     @model_validator(mode="after")
     def _validate_chains(self) -> "PyRosettaInterfaceConfig":
-        if not self.target_chains:
-            raise ValueError("target_chains cannot be empty.")
-        if self.binder_chain in self.target_chains:
-            raise ValueError("binder_chain cannot also be a target chain.")
+        """Reject an empty target list or a binder that is also a target."""
+        if self.target_chains is not None:
+            if not self.target_chains:
+                raise ValueError("target_chains cannot be empty; use None for every other chain.")
+            if self.binder_chain in self.target_chains:
+                raise ValueError("binder_chain cannot also be a target chain.")
         return self
 
 
@@ -125,23 +132,30 @@ def pyrosetta_interface_constraint(
 
     Returns:
         list[ConstraintOutput]: Per-proposal score in ``[0, 1]`` (lower is better)
-            with the metric value and all interface metrics in metadata.
+            with the metric value, the resolved binder and target chains, and all interface
+            metrics in metadata.
 
     Raises:
         ValueError: If a proposal has no attached structure, its sequence matches no
-            chain of it (stale or unrelated), or the metric is unavailable.
+            chain of it (stale or unrelated), it has fewer than two chains, ``target_chains``
+            leave no chain for the binder, or the metric is unavailable.
     """
     if not input_sequences:
         return []
 
-    interface_inputs = [
-        InterfaceStructureInput(
-            structure=structure,
-            target_chains=config.target_chains,
-            binder_chain=config.binder_chain,
-        )
-        for structure, _ in _attached(input_sequences, "pyrosetta-interface")
-    ]
+    interface_inputs = []
+    resolved: list[tuple[str, list[str]]] = []
+    for structure, matching in _attached(input_sequences, "pyrosetta-interface"):
+        chain_ids = structure.get_chain_ids()
+        if len(chain_ids) < 2:
+            raise ValueError("pyrosetta-interface requires an attached complex with at least two chains.")
+        listed_targets = config.target_chains or []
+        binder = config.binder_chain or next((c for c in [*matching, *chain_ids] if c not in listed_targets), None)
+        if binder is None:
+            raise ValueError(f"pyrosetta-interface: target_chains {listed_targets} leave no chain for the binder.")
+        targets = config.target_chains or [c for c in chain_ids if c != binder]
+        resolved.append((binder, targets))
+        interface_inputs.append(InterfaceStructureInput(structure=structure, target_chains=targets, binder_chain=binder))
 
     output = run_pyrosetta_interface_analyzer(
         PyRosettaInterfaceAnalyzerInput(inputs=interface_inputs),
@@ -149,7 +163,7 @@ def pyrosetta_interface_constraint(
     )
 
     results: list[ConstraintOutput] = []
-    for metrics in output.results:
+    for metrics, (binder, targets) in zip(output.results, resolved, strict=True):
         value = getattr(metrics, config.metric)
         if value is None:
             raise ValueError(f"PyRosetta metric {config.metric!r} is unavailable for this structure.")
@@ -165,6 +179,8 @@ def pyrosetta_interface_constraint(
                     "pyrosetta_interface_direction": config.direction,
                     "pyrosetta_interface_desired_value": config.desired_value,
                     "pyrosetta_interface_tolerance": config.tolerance,
+                    "pyrosetta_interface_binder_chain": binder,
+                    "pyrosetta_interface_target_chains": targets,
                     "pyrosetta_interface_metrics": metrics.model_dump(mode="json"),
                 },
             )

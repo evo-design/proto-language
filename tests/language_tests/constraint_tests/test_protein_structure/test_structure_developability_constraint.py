@@ -115,6 +115,33 @@ def test_pdockq2_resolves_binder_and_target_chains(config, binder, targets):
 
 
 @pytest.mark.parametrize(
+    "config,binder,targets",
+    [
+        # The binder defaults to the input's own chain however the complex was folded.
+        (PyRosettaInterfaceConfig(), "B", ["A", "C"]),
+        (PyRosettaInterfaceConfig(target_chains=["C"]), "B", ["C"]),
+        (PyRosettaInterfaceConfig(binder_chain="A"), "A", ["B", "C"]),
+        (PyRosettaInterfaceConfig(target_chains=["B"]), "A", ["B"]),
+    ],
+)
+def test_pyrosetta_interface_resolves_binder_and_target_chains(config, binder, targets):
+    metrics = SimpleNamespace(interface_dG=-5.0, model_dump=lambda mode="json": {"interface_dG": -5.0})
+    with patch(
+        "proto_language.constraint.protein_structure.pyrosetta_interface_constraint.run_pyrosetta_interface_analyzer",
+        return_value=SimpleNamespace(results=[metrics]),
+    ) as mock_run:
+        [result] = pyrosetta_interface_constraint([_carrier("ABC", "AY")], config)
+
+    [interface_input] = mock_run.call_args[0][0].inputs
+    assert interface_input.binder_chain == binder
+    assert interface_input.target_chains == targets
+    # interface_dG -5 against desired -10 with tolerance 10.
+    assert result.score == pytest.approx(0.5)
+    assert result.metadata["pyrosetta_interface_binder_chain"] == binder
+    assert result.metadata["pyrosetta_interface_target_chains"] == targets
+
+
+@pytest.mark.parametrize(
     "chain_ids,config,match",
     [
         ("A", PDockQ2ConstraintConfig(), "at least two"),
