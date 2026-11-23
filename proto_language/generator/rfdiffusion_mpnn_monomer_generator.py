@@ -181,8 +181,7 @@ class RFdiffusionMPNNMotifScaffoldGeneratorConfig(RFdiffusionMPNNMonomerGenerato
         contig (str): Comma-separated single-chain contig, e.g. ``"20,A36-55,25"``.
         backbone_model (BackboneModel): Which model diffuses the scaffold:
             ``"rfdiffusion3"`` (default) or ``"rfd4"`` (RFD4-Proteina, given the motif's
-            coordinates and sequence; its co-designed sequence is redesigned). ``"rfd4"``
-            refuses ``inverse_folding="ligandmpnn"``, which cannot read its NaN B-factors.
+            coordinates and sequence; its co-designed sequence is redesigned).
         rfd4_config (RFD4DesignConfig | None): Advanced RFD4 settings; used when
             ``backbone_model="rfd4"`` (``num_replicates`` and ``seed`` are managed by the
             generator).
@@ -228,16 +227,8 @@ class RFdiffusionMPNNMotifScaffoldGeneratorConfig(RFdiffusionMPNNMonomerGenerato
 
     @model_validator(mode="after")
     def _default_rfd4_config(self) -> "RFdiffusionMPNNMotifScaffoldGeneratorConfig":
-        """Default the RFD4 config when ``backbone_model="rfd4"``, and refuse LigandMPNN with it."""
-        if self.backbone_model != "rfd4":
-            return self
-        if self.inverse_folding == "ligandmpnn":
-            raise ValueError(
-                "inverse_folding='ligandmpnn' cannot redesign backbone_model='rfd4' backbones: rfd4-design "
-                "writes NaN B-factors for designed residues, which ligandmpnn-sample cannot write back to PDB. "
-                "Use 'proteinmpnn', 'esm-if1' or 'caliby' with RFD4, or backbone_model='rfdiffusion3'."
-            )
-        if self.rfd4_config is None:
+        """Default the RFD4 config when ``backbone_model="rfd4"``."""
+        if self.backbone_model == "rfd4" and self.rfd4_config is None:
             self.rfd4_config = RFD4DesignConfig()
         return self
 

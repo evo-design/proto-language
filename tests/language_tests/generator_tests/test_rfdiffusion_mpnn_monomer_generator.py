@@ -308,18 +308,3 @@ def test_rfd4_config_is_defaulted_only_for_rfd4() -> None:
     config = RFdiffusionMPNNMotifScaffoldGeneratorConfig(motif_structure=motif, contig=_CONTIG, backbone_model="rfd4")
     assert isinstance(config.rfd4_config, RFD4DesignConfig)
     assert "backbone_model" not in RFdiffusionMPNNMonomerGeneratorConfig.model_fields
-
-
-def test_rfd4_refuses_ligandmpnn_at_config_time() -> None:
-    """ligandmpnn-sample cannot read rfd4-design's NaN B-factors, so the pairing fails on construction."""
-    with pytest.raises(ValueError, match="NaN B-factors"):
-        RFdiffusionMPNNMotifScaffoldGeneratorConfig(
-            motif_structure=_chain_pdb(_MOTIF_SOURCE, first=11),
-            contig=_CONTIG,
-            backbone_model="rfd4",
-            inverse_folding="ligandmpnn",
-        )
-    # LigandMPNN stays available with RFdiffusion3 backbones.
-    RFdiffusionMPNNMotifScaffoldGeneratorConfig(
-        motif_structure=_chain_pdb(_MOTIF_SOURCE, first=11), contig=_CONTIG, inverse_folding="ligandmpnn"
-    )
