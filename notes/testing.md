@@ -26,7 +26,7 @@ python .github/scripts/validate_exports.py --verbose
 Current GitHub workflows:
 
 - `unit-tests.yml`: non-draft PRs and manual `workflow_dispatch`, runs `pytest --cpu-only --no-envs -q --override-ini="log_cli=false" --cov --cov-report=term-missing`.
-- `integration-tests.yml`: scheduled/manual, installs MAFFT and runs `pytest --integration --cpu-only -v --random-order`, which includes the CPU `uses_env` tests that the unit run skips.
+- `integration-tests.yml`: scheduled/manual, and on a PR when the `run-integration` label is added and on each push while it stays; caches `~/.proto/.micromamba`, installs MAFFT and runs `pytest --integration --cpu-only -v --random-order`, which includes the CPU `uses_env` tests that the unit run skips.
 - `checks.yml`: non-draft PRs, runs `ruff check`, `ruff format --check`, `mypy proto_language/`, and export validation.
 - `submodule-check.yml`: non-draft PRs, verifies `proto-tools` points at the latest `main`.
 - `claude.yml`: responds to `@claude` mentions in issue/PR/review comments (code review or scoped Q&A); not a test workflow.
