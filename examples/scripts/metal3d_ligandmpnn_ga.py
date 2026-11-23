@@ -63,8 +63,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--scaffold", default=SCAFFOLD_URL)
-    parser.add_argument("--ligandmpnn-model-type", choices=["ligand_mpnn", "original"], default="original")
-    parser.add_argument("--ligandmpnn-model-checkpoint", default="ligandmpnn")
+    parser.add_argument("--ligandmpnn-implementation", choices=["foundry", "original"], default="original")
+    parser.add_argument("--ligandmpnn-model-checkpoint", default="ligandmpnn_v_32_020_25")
     parser.add_argument("--ligandmpnn-tool-seed", type=int, default=0)
     parser.add_argument("--mpnn-score-source", choices=["model", "proposal_metadata"], default="model")
     parser.add_argument("--mutation-rng-mode", choices=["derived_seed", "global"], default="global")
@@ -85,7 +85,7 @@ def build_initialization_generator(enzyme: Segment, args: argparse.Namespace) ->
     generator = LigandMPNNGenerator(
         LigandMPNNGeneratorConfig(
             structure_inputs=InverseFoldingStructureInput(structure=args.scaffold),
-            model_type=args.ligandmpnn_model_type,
+            implementation=args.ligandmpnn_implementation,
             temperature=0.5,
             excluded_amino_acids=["C"],
             use_side_chain_context=True,
@@ -118,7 +118,7 @@ def build_mutation_generator(enzyme: Segment, args: argparse.Namespace) -> MPNNM
             replacement_temperature=1.0,
             use_side_chain_context=True,
             cutoff_for_score=20.0,
-            ligand_mpnn_model_type=args.ligandmpnn_model_type,
+            ligand_mpnn_implementation=args.ligandmpnn_implementation,
             ligand_mpnn_model_checkpoint=args.ligandmpnn_model_checkpoint,
             ligand_mpnn_tool_seed=args.ligandmpnn_tool_seed,
             rng_mode=args.mutation_rng_mode,
@@ -128,7 +128,7 @@ def build_mutation_generator(enzyme: Segment, args: argparse.Namespace) -> MPNNM
                 mode="ligandmpnn_pack_from_proposal",
                 chain_ids=["X"],
                 ligandmpnn_pack_config=ligandmpnn_sample_config(
-                    model_type=args.ligandmpnn_model_type,
+                    implementation=args.ligandmpnn_implementation,
                     temperature=0.5,
                     use_side_chain_context=True,
                     cutoff_for_score=20.0,
@@ -170,7 +170,7 @@ def build_constraints(
             score_source=mpnn_score_source,
             use_side_chain_context=True,
             cutoff_for_score=20.0,
-            ligand_mpnn_model_type=args.ligandmpnn_model_type,
+            ligand_mpnn_implementation=args.ligandmpnn_implementation,
             ligand_mpnn_model_checkpoint=args.ligandmpnn_model_checkpoint,
             device=args.device,
             verbose=args.verbose,
