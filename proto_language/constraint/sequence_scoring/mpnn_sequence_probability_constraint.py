@@ -7,6 +7,7 @@ from typing import Any, Literal
 import numpy as np
 from proto_tools import (
     InverseFoldingStructureInput,
+    LigandMPNNImplementation,
     LigandMPNNScoringConfig,
     LigandMPNNScoringInput,
     ProteinMPNNScoringConfig,
@@ -21,12 +22,7 @@ from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.core import ConstraintOutput, Sequence
-from proto_language.generator.mpnn_mutation_generator import (
-    LIGANDMPNN_DEFAULT_CHECKPOINT,
-    LigandMPNNImplementation,
-    ProteinMPNNModelChoice,
-    ligandmpnn_tool_kwargs,
-)
+from proto_language.generator.mpnn_mutation_generator import LIGANDMPNN_DEFAULT_CHECKPOINT, ProteinMPNNModelChoice
 from proto_language.utils.base import BaseConfig, ConfigField
 
 MPNNSequenceProbabilityModel = Literal["ligandmpnn", "proteinmpnn"]
@@ -129,7 +125,7 @@ class MPNNSequenceProbabilityConfig(BaseConfig):
     ligand_mpnn_model_checkpoint: str = ConfigField(
         default=LIGANDMPNN_DEFAULT_CHECKPOINT,
         min_length=1,
-        title="LigandMPNN Model / Checkpoint",
+        title="LigandMPNN Model Checkpoint",
         description="LigandMPNN weights: 'ligandmpnn_v_32_010_25', 'ligandmpnn_v_32_020_25', or a .pt path.",
     )
     seed: int | None = ConfigField(
@@ -402,17 +398,11 @@ def _run_score(
             "seed": config.seed,
             "device": config.device,
             "verbose": config.verbose,
+            "use_side_chain_context": config.use_side_chain_context,
+            "cutoff_for_score": config.cutoff_for_score,
+            "implementation": config.ligand_mpnn_implementation,
+            "model_checkpoint": config.ligand_mpnn_model_checkpoint,
         }
-        supported_fields = getattr(LigandMPNNScoringConfig, "model_fields", {})
-        if "use_side_chain_context" in supported_fields:
-            scoring_config["use_side_chain_context"] = config.use_side_chain_context
-        if "cutoff_for_score" in supported_fields:
-            scoring_config["cutoff_for_score"] = config.cutoff_for_score
-        scoring_config.update(
-            ligandmpnn_tool_kwargs(
-                config.ligand_mpnn_implementation, config.ligand_mpnn_model_checkpoint, supported_fields
-            )
-        )
         output = run_ligandmpnn_score(
             inputs=LigandMPNNScoringInput(sequence_structure_pairs=[pair]),
             config=LigandMPNNScoringConfig(**scoring_config),

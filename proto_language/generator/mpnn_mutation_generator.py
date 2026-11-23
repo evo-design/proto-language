@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any, Literal, final
 
 import numpy as np
 from proto_tools import (
     InverseFoldingStructureInput,
+    LigandMPNNImplementation,
     LigandMPNNScoringConfig,
     LigandMPNNScoringInput,
     ProteinMPNNScoringConfig,
@@ -31,51 +31,7 @@ from proto_language.utils.base import BaseConfig, ConfigField
 from proto_language.utils.serialization import make_json_safe
 
 MPNNMutationModel = Literal["ligandmpnn", "proteinmpnn"]
-# Which LigandMPNN code runs: Foundry's, or the upstream code, whose sampler also packs side chains.
-LigandMPNNImplementation = Literal["foundry", "original"]
-
-# LigandMPNN's bundled weights; any other LigandMPNN model_checkpoint is a path to your own .pt checkpoint.
-LIGANDMPNN_BUNDLED_CHECKPOINTS: frozenset[str] = frozenset({"ligandmpnn_v_32_010_25", "ligandmpnn_v_32_020_25"})
-LIGANDMPNN_DEFAULT_CHECKPOINT = "ligandmpnn_v_32_010_25"
-
-# proto-tools before ``implementation`` / ``model_checkpoint`` took ``model_type`` / ``checkpoint_path`` and
-# loaded fixed weights per implementation: v_32_010_25 under Foundry, v_32_020_25 under the original code.
-_OLD_MODEL_TYPE = {"foundry": "ligand_mpnn", "original": "original"}
-_OLD_DEFAULT_WEIGHTS = {"foundry": "ligandmpnn_v_32_010_25", "original": "ligandmpnn_v_32_020_25"}
-
-
-def ligandmpnn_tool_kwargs(
-    implementation: str, model_checkpoint: str, supported_fields: Mapping[str, Any]
-) -> dict[str, str]:
-    """The LigandMPNN config keywords selecting ``implementation`` and ``model_checkpoint``.
-
-    Accepts the installed proto-tools either way: it names the two fields directly, or, on a proto-tools
-    from before that change, maps them onto ``model_type`` and ``checkpoint_path``.
-
-    Args:
-        implementation (str): ``"foundry"`` or ``"original"``.
-        model_checkpoint (str): Bundled weights, or a path to your own ``.pt`` checkpoint.
-        supported_fields (Mapping[str, Any]): The LigandMPNN config class's ``model_fields``.
-
-    Returns:
-        dict[str, str]: Keyword arguments for the LigandMPNN config.
-
-    Raises:
-        ValueError: If the installed proto-tools cannot load the requested bundled weights.
-    """
-    if "implementation" in supported_fields:
-        return {"implementation": implementation, "model_checkpoint": model_checkpoint}
-    kwargs = {"model_type": _OLD_MODEL_TYPE[implementation]} if "model_type" in supported_fields else {}
-    if model_checkpoint == _OLD_DEFAULT_WEIGHTS[implementation]:
-        return kwargs
-    if model_checkpoint in LIGANDMPNN_BUNDLED_CHECKPOINTS:
-        raise ValueError(
-            f"LigandMPNN weights {model_checkpoint!r} with implementation={implementation!r} need a newer "
-            "proto-tools; upgrade proto-tools or pass the checkpoint's path."
-        )
-    return {**kwargs, "checkpoint_path": model_checkpoint}
-
-
+LIGANDMPNN_DEFAULT_CHECKPOINT: str = LigandMPNNScoringConfig.model_fields["model_checkpoint"].default
 MPNNMutationStructureSource = Literal["configured_structure_inputs", "proposal_structure"]
 ReplacementStrategy = Literal["sample", "argmax"]
 MutationRNGMode = Literal["derived_seed", "global"]
@@ -201,7 +157,7 @@ class MPNNMutationGeneratorConfig(BaseConfig):
     ligand_mpnn_model_checkpoint: str = ConfigField(
         default=LIGANDMPNN_DEFAULT_CHECKPOINT,
         min_length=1,
-        title="LigandMPNN Model / Checkpoint",
+        title="LigandMPNN Model Checkpoint",
         description="LigandMPNN weights: 'ligandmpnn_v_32_010_25', 'ligandmpnn_v_32_020_25', or a .pt path.",
     )
     ligand_mpnn_tool_seed: int | None = ConfigField(
@@ -569,17 +525,11 @@ class MPNNMutationGenerator(Generator):
                 "seed": self.ligand_mpnn_tool_seed if self.ligand_mpnn_tool_seed is not None else seed,
                 "device": self.device,
                 "verbose": self.verbose,
+                "use_side_chain_context": self.use_side_chain_context,
+                "cutoff_for_score": self.cutoff_for_score,
+                "implementation": self.ligand_mpnn_implementation,
+                "model_checkpoint": self.ligand_mpnn_model_checkpoint,
             }
-            supported_fields = getattr(LigandMPNNScoringConfig, "model_fields", {})
-            if "use_side_chain_context" in supported_fields:
-                scoring_config["use_side_chain_context"] = self.use_side_chain_context
-            if "cutoff_for_score" in supported_fields:
-                scoring_config["cutoff_for_score"] = self.cutoff_for_score
-            scoring_config.update(
-                ligandmpnn_tool_kwargs(
-                    self.ligand_mpnn_implementation, self.ligand_mpnn_model_checkpoint, supported_fields
-                )
-            )
             result = run_ligandmpnn_score(
                 inputs=LigandMPNNScoringInput(sequence_structure_pairs=[pair]),
                 config=LigandMPNNScoringConfig(**scoring_config),

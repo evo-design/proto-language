@@ -9,6 +9,7 @@ from typing import Any, final
 from proto_tools import (
     InverseFoldingInput,
     InverseFoldingStructureInput,
+    LigandMPNNImplementation,
     LigandMPNNSampleConfig,
     Structure,
     run_ligandmpnn_sample,
@@ -17,11 +18,7 @@ from pydantic import field_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.generator.mpnn_mutation_generator import (
-    LIGANDMPNN_DEFAULT_CHECKPOINT,
-    LigandMPNNImplementation,
-    ligandmpnn_tool_kwargs,
-)
+from proto_language.generator.mpnn_mutation_generator import LIGANDMPNN_DEFAULT_CHECKPOINT
 from proto_language.utils.base import BaseConfig, ConfigField
 
 
@@ -186,7 +183,7 @@ class LigandMPNNGeneratorConfig(BaseConfig):
     model_checkpoint: str = ConfigField(
         default=LIGANDMPNN_DEFAULT_CHECKPOINT,
         min_length=1,
-        title="Model / Checkpoint",
+        title="Model Checkpoint",
         description="'ligandmpnn_v_32_010_25', 'ligandmpnn_v_32_020_25', or a path to a custom .pt checkpoint.",
     )
     tool_seed: int | None = ConfigField(
@@ -357,13 +354,11 @@ class LigandMPNNGenerator(Generator):
             "seed": self.tool_seed if self.tool_seed is not None else self._next_seed(),
             "device": self.device,
             "verbose": self.verbose,
+            "use_side_chain_context": self.use_side_chain_context,
+            "cutoff_for_score": self.cutoff_for_score,
+            "implementation": self.implementation,
+            "model_checkpoint": self.model_checkpoint,
         }
-        supported_fields = getattr(LigandMPNNSampleConfig, "model_fields", {})
-        if "use_side_chain_context" in supported_fields:
-            tool_config_kwargs["use_side_chain_context"] = self.use_side_chain_context
-        if "cutoff_for_score" in supported_fields:
-            tool_config_kwargs["cutoff_for_score"] = self.cutoff_for_score
-        tool_config_kwargs.update(ligandmpnn_tool_kwargs(self.implementation, self.model_checkpoint, supported_fields))
         tool_config = LigandMPNNSampleConfig(**tool_config_kwargs)
 
         result = run_ligandmpnn_sample(
