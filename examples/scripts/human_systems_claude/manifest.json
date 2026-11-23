@@ -1,7 +1,7 @@
 {
   "generated_at": "2026-01-18T17:56:32.973369",
   "source_excel": "examples/data/Major pathways and complexes in human biology.xlsx",
-  "total_programs": 89,
+  "total_programs": 85,
   "programs": [
     {
       "filename_base": "i_genetic_info_processing__dna_replication__origin_recognition",
@@ -472,15 +472,6 @@
       "script_regenerated": true
     },
     {
-      "filename_base": "vi_signaling_pathways__pi3k_mtor__effectors_mtor",
-      "config_path": "examples/scripts/human_systems_claude/configs/vi_signaling_pathways__pi3k_mtor__effectors_mtor.json",
-      "program_path": "examples/scripts/human_systems_claude/programs/vi_signaling_pathways__pi3k_mtor__effectors_mtor.py",
-      "n_genes": 10,
-      "n_complexes": 5,
-      "has_custom_modifications": false,
-      "script_regenerated": true
-    },
-    {
       "filename_base": "vi_signaling_pathways__wnt_beta_catenin__effectors",
       "config_path": "examples/scripts/human_systems_claude/configs/vi_signaling_pathways__wnt_beta_catenin__effectors.json",
       "program_path": "examples/scripts/human_systems_claude/programs/vi_signaling_pathways__wnt_beta_catenin__effectors.py",
@@ -724,15 +715,6 @@
       "script_regenerated": true
     },
     {
-      "filename_base": "vii_chromatin_regulation_and_genome_organization__chromosome_structure__cohesin_complex",
-      "config_path": "examples/scripts/human_systems_claude/configs/vii_chromatin_regulation_and_genome_organization__chromosome_structure__cohesin_complex.json",
-      "program_path": "examples/scripts/human_systems_claude/programs/vii_chromatin_regulation_and_genome_organization__chromosome_structure__cohesin_complex.py",
-      "n_genes": 9,
-      "n_complexes": 3,
-      "has_custom_modifications": false,
-      "script_regenerated": true
-    },
-    {
       "filename_base": "vii_chromatin_regulation_and_genome_organization__chromosome_structure__condensin",
       "config_path": "examples/scripts/human_systems_claude/configs/vii_chromatin_regulation_and_genome_organization__chromosome_structure__condensin.json",
       "program_path": "examples/scripts/human_systems_claude/programs/vii_chromatin_regulation_and_genome_organization__chromosome_structure__condensin.py",
@@ -760,29 +742,11 @@
       "script_regenerated": true
     },
     {
-      "filename_base": "viii_dna_repair__homologous_recombination__brca2_palb2_rad51",
-      "config_path": "examples/scripts/human_systems_claude/configs/viii_dna_repair__homologous_recombination__brca2_palb2_rad51.json",
-      "program_path": "examples/scripts/human_systems_claude/programs/viii_dna_repair__homologous_recombination__brca2_palb2_rad51.py",
-      "n_genes": 7,
-      "n_complexes": 2,
-      "has_custom_modifications": false,
-      "script_regenerated": true
-    },
-    {
       "filename_base": "viii_dna_repair__homologous_recombination__mrn_complex",
       "config_path": "examples/scripts/human_systems_claude/configs/viii_dna_repair__homologous_recombination__mrn_complex.json",
       "program_path": "examples/scripts/human_systems_claude/programs/viii_dna_repair__homologous_recombination__mrn_complex.py",
       "n_genes": 3,
       "n_complexes": 1,
-      "has_custom_modifications": false,
-      "script_regenerated": true
-    },
-    {
-      "filename_base": "viii_dna_repair__non_homologous_end_joining__ku_dna_pkcs",
-      "config_path": "examples/scripts/human_systems_claude/configs/viii_dna_repair__non_homologous_end_joining__ku_dna_pkcs.json",
-      "program_path": "examples/scripts/human_systems_claude/programs/viii_dna_repair__non_homologous_end_joining__ku_dna_pkcs.py",
-      "n_genes": 5,
-      "n_complexes": 3,
       "has_custom_modifications": false,
       "script_regenerated": true
     },
@@ -803,6 +767,24 @@
       "n_complexes": 3,
       "has_custom_modifications": false,
       "script_regenerated": true
+    }
+  ],
+  "excluded_programs": [
+    {
+      "filename_base": "vi_signaling_pathways__pi3k_mtor__effectors_mtor",
+      "reason": "MTOR is 2549 residues; lib/base_program.py folds each protein with ESMFold, which proto-tools caps at 2400"
+    },
+    {
+      "filename_base": "vii_chromatin_regulation_and_genome_organization__chromosome_structure__cohesin_complex",
+      "reason": "NIPBL is 2804 residues; lib/base_program.py folds each protein with ESMFold, which proto-tools caps at 2400"
+    },
+    {
+      "filename_base": "viii_dna_repair__homologous_recombination__brca2_palb2_rad51",
+      "reason": "BRCA2 is 3418 residues; lib/base_program.py folds each protein with ESMFold, which proto-tools caps at 2400"
+    },
+    {
+      "filename_base": "viii_dna_repair__non_homologous_end_joining__ku_dna_pkcs",
+      "reason": "PRKDC is 4128 residues; lib/base_program.py folds each protein with ESMFold, which proto-tools caps at 2400"
     }
   ]
 }
