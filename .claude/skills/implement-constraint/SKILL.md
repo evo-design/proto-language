@@ -188,7 +188,7 @@ c.supports_gradient    # True if backward callable is set
 
 **Standard kwargs forwarded by GradientOptimizer:** `temperature` (softmax temperature), `soft` (soft blending 0-1), `hard` (straight-through estimator blending 0-1). Accept these via `**kwargs` or explicitly in the backward signature.
 
-**Fixed DNA around a relaxed input:** pass fixed flanks through the tool's own context fields (e.g. `context_left`/`context_right` on `cherimoya-gradient` and `puffin-gradient`), which encode them as the forward does and never relax them. Encoding them as logits inside the relaxed input breaks under `soft < 1` (raw logits reach the model) and turns `N` into `A` under `hard > 0`.
+**Fixed DNA around a relaxed input:** pass fixed flanks through the tool's own context fields (e.g. `context_left`/`context_right` on `cherimoya-gradient` and `puffin-gradient`), which encode them as the forward does and never relax them. Encoding them as logits inside the relaxed input breaks under `soft < 1` (raw logits reach the model) and turns `N` into `A` under `hard > 0`. A fixed segment inside the relaxed input itself (e.g. a flank without logits within SpliceTransformer's 1 kb target) has no context field: encode it with `proto_language.utils.gradients.fixed_dna_logits(seq, soft=soft, hard=hard)`, which raises for those `soft`/`hard` settings instead.
 
 ### Gradient-Only Constraints
 

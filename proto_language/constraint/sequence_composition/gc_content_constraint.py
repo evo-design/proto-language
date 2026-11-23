@@ -10,7 +10,7 @@ from proto_language.core import ConstraintOutput, GradientConstraintOutput, Sequ
 from proto_language.utils import (
     MAX_ENERGY,
     calculate_percentage_range_deviation,
-    softmax,
+    relax_logits,
 )
 from proto_language.utils.base import BaseConfig, ConfigField
 
@@ -61,9 +61,10 @@ def gc_content_gradient_backward(
 ) -> list[GradientConstraintOutput]:
     """Compute the closed-form gradient of the GC content score with respect to logits.
 
-    The relaxed sequence ``M`` follows proto-tools' ``relaxed_sequence``: ``P = softmax(logits / T)``,
-    ``U = (1 - soft) * logits + soft * P``, ``M = (1 - hard) * U + hard * one_hot(argmax(P))``
-    with the straight-through gradient flowing through ``P``. Expected GC content is
+    The relaxed sequence ``M`` comes from ``relax_logits`` (proto-tools' ``relaxed_sequence``):
+    ``P = softmax(logits / T)``, ``U = (1 - soft) * logits + soft * P``,
+    ``M = (1 - hard) * U + hard * one_hot(argmax(P))`` with the straight-through gradient
+    flowing through ``P``. Expected GC content is
     ``100 * mean(M[:, G] + M[:, C])``, scored by the same range deviation as the forward.
 
     Args:
@@ -87,11 +88,7 @@ def gc_content_gradient_backward(
         if logits.shape[0] == 0:
             results.append(GradientConstraintOutput(gradient=(logits,), loss=MAX_ENERGY, metrics={"gc_content": 0.0}))
             continue
-        probs = softmax(logits / temperature)
-        relaxed = (1.0 - soft) * logits + soft * probs
-        if hard > 0.0:
-            one_hot = np.eye(probs.shape[-1])[probs.argmax(axis=-1)]
-            relaxed = (1.0 - hard) * relaxed + hard * one_hot
+        relaxed, probs, backward = relax_logits(logits, temperature, soft, hard)
         gc_mask = np.array([nt in "GC" for nt in seq.ordered_vocab()], dtype=np.float64)
         gc_content = 100.0 * float((relaxed @ gc_mask).mean())
         deviation = calculate_percentage_range_deviation(gc_content, config.min_gc, config.max_gc)
@@ -102,10 +99,7 @@ def gc_content_gradient_backward(
                 slope = -1.0 / max(config.min_gc, 1)
             elif gc_content > config.max_gc:
                 slope = 1.0 / max(100 - config.max_gc, 1)
-        grad_relaxed = np.broadcast_to(slope * 100.0 / logits.shape[0] * gc_mask, probs.shape)
-        # Raw-logit branch plus softmax Jacobian-vector product (soft and straight-through paths).
-        softmax_grad = probs * (grad_relaxed - (probs * grad_relaxed).sum(axis=-1, keepdims=True)) / temperature
-        grad = (1.0 - hard) * (1.0 - soft) * grad_relaxed + ((1.0 - hard) * soft + hard) * softmax_grad
+        grad = backward(np.broadcast_to(slope * 100.0 / logits.shape[0] * gc_mask, probs.shape))
         results.append(
             GradientConstraintOutput(
                 gradient=(grad,), loss=min(MAX_ENERGY, deviation), metrics={"gc_content": gc_content}

@@ -41,6 +41,16 @@ from proto_language.constraint.protein_structure.dna_phosphate_contact_constrain
     DNAPhosphateContactConfig,
     dna_phosphate_contact_constraint,
 )
+from proto_language.constraint.protein_structure.esmfold2_inversion_binder_constraint import (
+    ESMFold2DistogramIptmConfig,
+    ESMFold2InversionBinderConfig,
+    ESMFold2InversionConfig,
+    esmfold2_distogram_iptm_constraint,
+    esmfold2_inversion_binder_constraint,
+    esmfold2_inversion_binder_gradient_backward,
+    esmfold2_inversion_constraint,
+    esmfold2_inversion_gradient_backward,
+)
 from proto_language.constraint.protein_structure.foldseek_novelty_constraint import (
     FoldseekNoveltyConfig,
     foldseek_novelty_constraint,
@@ -137,6 +147,14 @@ __all__ = [
     "boltz2_affinity_constraint",
     "PyRosettaInterfaceConfig",
     "pyrosetta_interface_constraint",
+    "ESMFold2InversionConfig",
+    "esmfold2_inversion_constraint",
+    "esmfold2_inversion_gradient_backward",
+    "ESMFold2InversionBinderConfig",
+    "esmfold2_inversion_binder_constraint",
+    "esmfold2_inversion_binder_gradient_backward",
+    "ESMFold2DistogramIptmConfig",
+    "esmfold2_distogram_iptm_constraint",
     "AF3ChainPairProtDNAIPTMConfig",
     "af3_chain_pair_prot_dna_iptm_constraint",
     "AF3OffTargetIPTMSpecificityConfig",

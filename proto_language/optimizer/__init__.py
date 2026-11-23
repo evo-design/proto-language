@@ -19,12 +19,14 @@ from proto_language.optimizer.gradient_optimizer import (
     GradientOptimizer,
     GradientOptimizerConfig,
 )
+from proto_language.optimizer.map_elites_optimizer import MAPElitesOptimizer, MAPElitesOptimizerConfig
 from proto_language.optimizer.mcmc_optimizer import MCMCOptimizer, MCMCOptimizerConfig
 from proto_language.optimizer.optimizer_registry import OptimizerRegistry, OptimizerSpec, optimizer
 from proto_language.optimizer.rejection_sampling_optimizer import (
     RejectionSamplingOptimizer,
     RejectionSamplingOptimizerConfig,
 )
+from proto_language.optimizer.surrogate_optimizer import SurrogateOptimizer, SurrogateOptimizerConfig
 from proto_language.utils.base import BaseOptimizerConfig
 
 __all__ = [
@@ -39,6 +41,9 @@ __all__ = [
     # Genetic Algorithm Optimizer
     "GeneticAlgorithmOptimizer",
     "GeneticAlgorithmOptimizerConfig",
+    # MAP-Elites Optimizer
+    "MAPElitesOptimizer",
+    "MAPElitesOptimizerConfig",
     # Beam Search Optimizer (single-segment)
     "BeamSearchOptimizer",
     "BeamSearchOptimizerConfig",
@@ -46,6 +51,9 @@ __all__ = [
     # Rejection Sampling Optimizer
     "RejectionSamplingOptimizer",
     "RejectionSamplingOptimizerConfig",
+    # Surrogate Optimizer
+    "SurrogateOptimizer",
+    "SurrogateOptimizerConfig",
     # Cycling Optimizer
     "CyclingOptimizer",
     "CyclingOptimizerConfig",
