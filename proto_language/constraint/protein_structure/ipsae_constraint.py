@@ -44,7 +44,9 @@ from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    PredictorConfig,
     StructureBasedConstraintConfig,
+    predictor_config,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY
@@ -198,7 +200,7 @@ def _build_chain_layout(
     return chains, protein_indices, dna_indices
 
 
-def _tool_config_with_pae(config: ProteinDNAIpsaeConfig) -> object:
+def _tool_config_with_pae(config: ProteinDNAIpsaeConfig) -> PredictorConfig:
     """Return the active tool config with the PAE matrix enabled when supported.
 
     ipSAE needs ``structure.metrics['pae']``, which predictors only emit when
@@ -209,10 +211,10 @@ def _tool_config_with_pae(config: ProteinDNAIpsaeConfig) -> object:
         config (ProteinDNAIpsaeConfig): Validated constraint config.
 
     Returns:
-        object: The active tool config, with ``include_pae_matrix=True`` if the
+        PredictorConfig: The active tool config, with ``include_pae_matrix=True`` if the
             field exists on it; otherwise the unmodified active tool config.
     """
-    tool_config = config.tool_config
+    tool_config = predictor_config(config.tool_config)
     if "include_pae_matrix" in type(tool_config).model_fields:
         return tool_config.model_copy(update={"include_pae_matrix": True})
     return tool_config
@@ -308,7 +310,7 @@ def protein_dna_ipsae_constraint(
     layouts: list[tuple[list[int], list[int]]] = []
     for cand_idx, candidate in enumerate(input_sequences):
         chains, protein_indices, dna_indices = _build_chain_layout(candidate, config, cand_idx)
-        complexes.append(Complex(chains=chains))
+        complexes.append(Complex.model_validate({"chains": chains}))
         layouts.append((protein_indices, dna_indices))
 
     output = predict_structures(complexes, config.structure_tool, _tool_config_with_pae(config), msas=None)

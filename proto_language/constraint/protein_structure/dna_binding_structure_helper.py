@@ -25,6 +25,10 @@ from pathlib import Path
 from proto_tools import Complex, predict_structures
 from pydantic import BaseModel
 
+from proto_language.constraint.protein_structure.structure_constraint_config import (
+    StructureToolConfig,
+    predictor_config,
+)
 from proto_language.core import Sequence
 
 # In-process, content-addressed structure cache keyed on sequence + tool + config
@@ -142,7 +146,7 @@ def _annotate_candidate(
 def resolve_structure_paths(
     candidates: TypingSequence[tuple[Sequence, ...]],
     structure_tool: str,
-    tool_config: object,
+    tool_config: StructureToolConfig,
 ) -> list[str]:
     """Resolve a protein-DNA complex PDB path for each candidate tuple.
 
@@ -156,7 +160,7 @@ def resolve_structure_paths(
             tuples (protein chain(s) + DNA chain(s)) to fold into a complex.
         structure_tool (str): Structure-prediction toolkit key (e.g. ``"alphafold3"``,
             ``"boltz2"``).
-        tool_config (object): Tool configuration forwarded to ``predict_structures``.
+        tool_config (StructureToolConfig): Tool configuration forwarded to ``predict_structures``.
 
     Returns:
         list[str]: One PDB file path per candidate, parallel to ``candidates``.
@@ -188,10 +192,10 @@ def resolve_structure_paths(
         chains = [{"sequence": seq.sequence, "entity_type": seq.sequence_type} for seq in candidate]
         missing_indices.append(idx)
         missing_keys.append(key)
-        missing_complexes.append(Complex(chains=chains))
+        missing_complexes.append(Complex.model_validate({"chains": chains}))
 
     if missing_complexes:
-        output = predict_structures(missing_complexes, structure_tool, tool_config)
+        output = predict_structures(missing_complexes, structure_tool, predictor_config(tool_config))
         if len(output.structures) != len(missing_complexes):
             raise RuntimeError("Structure prediction returned a mismatched number of structures.")
         for local_idx, structure in enumerate(output.structures):

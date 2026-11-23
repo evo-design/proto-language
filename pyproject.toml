@@ -133,6 +133,9 @@ strict = true
 warn_unreachable = true
 enable_error_code = ["redundant-expr", "truthy-bool", "ignore-without-code", "deprecated"]
 explicit_package_bases = true
+# Resolve proto_tools from the pinned submodule rather than site-packages, so calls into it are checked
+# against the version this commit pins (and editable installs, which mypy cannot follow, still resolve).
+mypy_path = "$MYPY_CONFIG_FILE_DIR/proto-tools"
 
 [[tool.mypy.overrides]]
 module = [
@@ -149,10 +152,10 @@ module = [
 ]
 ignore_missing_imports = true
 
+# Type-check every call into proto-tools; errors inside proto-tools itself are left to its own strict CI.
 [[tool.mypy.overrides]]
 module = ["proto_tools.*"]
-follow_imports = "skip"
-ignore_missing_imports = true
+follow_imports = "silent"
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

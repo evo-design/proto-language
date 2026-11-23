@@ -356,6 +356,37 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
         )
 
 
+# Configs ``predict_structures`` dispatches; the AF2 binder backend runs through its own path.
+PredictorConfig = (
+    ESMFoldConfig
+    | ESMFold2Config
+    | AlphaFold3Config
+    | Boltz2Config
+    | Chai1Config
+    | ProtenixConfig
+    | OpenDDEConfig
+    | AlphaFold2Config
+)
+StructureToolConfig = PredictorConfig | AlphaFold2BinderStructureConfig
+
+
+def predictor_config(tool_config: StructureToolConfig) -> PredictorConfig:
+    """Narrow a structure tool config to one ``predict_structures`` accepts.
+
+    Args:
+        tool_config (StructureToolConfig): The active tool's configuration.
+
+    Returns:
+        PredictorConfig: ``tool_config`` itself.
+
+    Raises:
+        ValueError: If ``tool_config`` is the AF2 binder backend's, which ``predict_structures`` cannot run.
+    """
+    if isinstance(tool_config, AlphaFold2BinderStructureConfig):
+        raise ValueError("alphafold2_binder is not a predict_structures backend; it runs through the AF2 binder path.")
+    return tool_config
+
+
 class StructureBasedConstraintConfig(BaseConfig):
     """Base configuration for constraints using structure prediction tools.
 
@@ -492,19 +523,7 @@ class StructureBasedConstraintConfig(BaseConfig):
         return value
 
     @property
-    def tool_config(
-        self,
-    ) -> (
-        ESMFoldConfig
-        | ESMFold2Config
-        | AlphaFold3Config
-        | Boltz2Config
-        | Chai1Config
-        | ProtenixConfig
-        | OpenDDEConfig
-        | AlphaFold2Config
-        | AlphaFold2BinderStructureConfig
-    ):
+    def tool_config(self) -> StructureToolConfig:
         """Return the active tool configuration based on structure_tool.
 
         For ``"auto"`` this is the ESMFold2 configuration (what protein and nucleic-acid batches use); call
@@ -514,25 +533,13 @@ class StructureBasedConstraintConfig(BaseConfig):
             AUTO_DEFAULT_TOOL if self.structure_tool == AUTO_STRUCTURE_TOOL else self.structure_tool
         )
 
-    def config_for_tool(
-        self, tool: str
-    ) -> (
-        ESMFoldConfig
-        | ESMFold2Config
-        | AlphaFold3Config
-        | Boltz2Config
-        | Chai1Config
-        | ProtenixConfig
-        | OpenDDEConfig
-        | AlphaFold2Config
-        | AlphaFold2BinderStructureConfig
-    ):
+    def config_for_tool(self, tool: str) -> StructureToolConfig:
         """Return the configuration for a concrete tool name.
 
         Args:
             tool (str): A concrete predictor name (not ``"auto"``).
         """
-        configs = {
+        configs: dict[str, StructureToolConfig] = {
             "esmfold": self.esmfold_config,
             "esmfold2": self.esmfold2_config,
             "alphafold3": self.alphafold3_config,

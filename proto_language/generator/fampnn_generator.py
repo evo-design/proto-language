@@ -5,10 +5,12 @@ from __future__ import annotations
 from typing import Any, final
 
 from proto_tools import (
+    Chain,
     FAMPNNDesign,
     FAMPNNSampleConfig,
     FAMPNNSampleInput,
     FAMPNNStructureInput,
+    Fragment,
     InverseFoldingStructureInput,
     Structure,
     run_fampnn_sample,
@@ -132,7 +134,7 @@ class FAMPNNGeneratorConfig(BaseConfig):
                 # e.g. from the cycling optimizer's protein-hunter pipeline; keep its chain selections.
                 normalized.append(FAMPNNStructureInput(**dict(item)))
             elif isinstance(item, (str, Structure)):
-                normalized.append(FAMPNNStructureInput(structure=item))
+                normalized.append(FAMPNNStructureInput(structure=Structure.model_validate(item)))
             elif isinstance(item, dict):
                 normalized.append(FAMPNNStructureInput(**item))
             else:
@@ -239,9 +241,11 @@ class FAMPNNGenerator(Generator):
             }
 
     def _select_output_sequence(self, design: FAMPNNDesign, struct_input: FAMPNNStructureInput) -> str:
-        designed_chains = [
-            chain for chain, was_designed in zip(design.chains, design.designed, strict=True) if was_designed
-        ]
+        designed_chains: list[Chain] = []
+        for chain, was_designed in zip(design.chains, design.designed, strict=True):
+            if was_designed:
+                assert not isinstance(chain, Fragment)  # noqa: S101 -- DesignedComplex never marks a ligand designed
+                designed_chains.append(chain)
         if self.output_chain_id is None:
             return "/".join(str(chain.sequence) for chain in designed_chains)
         if self.output_chain_id not in struct_input.chain_ids_to_redesign:

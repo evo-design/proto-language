@@ -47,6 +47,12 @@ git config submodule.recurse true
 
 `proto-bio/proto-tools-dev` is private, so every workflow that checks out the submodule passes a `CI_SUBMODULE_ACCESS` PAT to `actions/checkout`, and every workflow that installs the package configures the same token as a git credential first — `pyproject.toml` declares `proto_tools` as a `git+https` dependency on that private repo, which pip cannot fetch anonymously. The PAT (fine-grained or `repo`-scoped classic) needs access to both `proto-bio/proto-language-dev` and `proto-bio/proto-tools-dev`, and is stored under `Settings → Secrets and variables → Actions`.
 
+## Type Checking
+
+`mypy proto_language/` (strict, with the `dev` extra's pinned `mypy==1.20.2`) checks every call into proto-tools against the pinned submodule: `mypy_path` points at `proto-tools/`, and the `proto_tools.*` override uses `follow_imports = "silent"`, so proto-tools' signatures and Pydantic models are enforced at call sites while errors inside proto-tools are left to its own CI. This holds however proto-tools is installed (mypy cannot see through setuptools' import-hook editable installs), and a missing submodule falls back to the installed package or fails as an unresolved import rather than silently becoming `Any`.
+
+When a proto-tools bump breaks a call, fix the call. Pydantic coercions mypy cannot see — a path or PDB string for a `Structure`, a list for a `ChainSelection`, nested lists for `SequenceLogits`, dicts for `Complex` chains — are written out with the target type or `Model.model_validate(...)`; `Literal` narrowing uses `assert`/`TypeIs`, not a blanket ignore. Bare `np.ndarray` annotations report `[type-arg]` under older numpy stubs (seen with numpy 2.0.1, not with CI's current numpy), so match CI's numpy before chasing those.
+
 ## Git Worktrees
 
 Worktrees check out multiple branches into separate directories without stashing the current branch.

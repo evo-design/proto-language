@@ -223,7 +223,7 @@ class LigandMPNNGeneratorConfig(BaseConfig):
                 result.append(item)
             elif isinstance(item, (str, Structure)):
                 # Simple path/content/object -> InverseFoldingStructureInput with no constraints
-                result.append(InverseFoldingStructureInput(structure=item))
+                result.append(InverseFoldingStructureInput(structure=Structure.model_validate(item)))
             elif isinstance(item, dict):
                 # Dict -> InverseFoldingStructureInput
                 result.append(InverseFoldingStructureInput(**item))

@@ -23,6 +23,7 @@ from proto_language.constraint.protein_structure.structure_confidence_constraint
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    predictor_config,
     resolve_metric,
 )
 from proto_language.core import Constraint
@@ -113,9 +114,9 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
             {"sequence": segment.proposal_sequences[proposal_idx].sequence, "entity_type": segment.sequence_type}
             for segment in inputs
         ]
-        complexes.append(Complex(chains=chains))
+        complexes.append(Complex.model_validate({"chains": chains}))
 
-    output = predict_structures(complexes, config.structure_tool, config.tool_config)
+    output = predict_structures(complexes, config.structure_tool, predictor_config(config.tool_config))
     if len(output.structures) != len(proposal_indices):
         raise ValueError(
             f"Protenix scoring returned {len(output.structures)} structures, expected {len(proposal_indices)}."

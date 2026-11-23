@@ -25,6 +25,7 @@ from pydantic import field_validator, model_validator
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    predictor_config,
     resolve_metric,
     resolve_structure_tool,
 )
@@ -269,8 +270,8 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str | None:
     """
     if config.target_structure is not None:
         if isinstance(config.target_structure, Structure):
-            return config.target_structure.structure_pdb  # type: ignore[no-any-return]
-        return Structure(structure=config.target_structure).structure_pdb  # type: ignore[no-any-return]
+            return config.target_structure.structure_pdb
+        return Structure(structure=config.target_structure).structure_pdb
 
     if config.target_chains is not None:
         if isinstance(config.target_chains, Complex):
@@ -279,10 +280,10 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str | None:
             from proto_language.core import detect_sequence_type
 
             chains = [{"sequence": seq, "entity_type": detect_sequence_type(seq)} for seq in config.target_chains]
-            complexes = [Complex(chains=chains)]
+            complexes = [Complex.model_validate({"chains": chains})]
 
         tool = resolve_structure_tool(config.structure_tool, complexes)
-        output = predict_structures(complexes, tool, config.config_for_tool(tool))
+        output = predict_structures(complexes, tool, predictor_config(config.config_for_tool(tool)))
 
         metrics = dict(output.structures[0].metrics.items())
         target_plddt = resolve_metric(metrics, "avg_plddt")
@@ -295,7 +296,7 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str | None:
             logger.warning("Target fold confidence (%.2f) below threshold (%s).", plddt_norm, config.min_target_plddt)
             return None
 
-        return output.structures[0].structure_pdb  # type: ignore[no-any-return]
+        return output.structures[0].structure_pdb
 
     return None
 
@@ -337,11 +338,11 @@ def structure_rmsd_constraint(
     structure_complexes = []
     for proposal_tuple in input_sequences:
         chains = [{"sequence": s.sequence, "entity_type": s.sequence_type} for s in proposal_tuple]
-        structure_complexes.append(Complex(chains=chains))
+        structure_complexes.append(Complex.model_validate({"chains": chains}))
 
     try:
         tool = resolve_structure_tool(config.structure_tool, structure_complexes)
-        prediction = predict_structures(structure_complexes, tool, config.config_for_tool(tool))
+        prediction = predict_structures(structure_complexes, tool, predictor_config(config.config_for_tool(tool)))
     except Exception as e:
         raise RuntimeError(
             f"structure-rmsd: {config.structure_tool} prediction failed for {len(structure_complexes)} complexes: {e}"
@@ -439,11 +440,11 @@ def structure_tmscore_constraint(
     structure_complexes = []
     for proposal_tuple in input_sequences:
         chains = [{"sequence": s.sequence, "entity_type": s.sequence_type} for s in proposal_tuple]
-        structure_complexes.append(Complex(chains=chains))
+        structure_complexes.append(Complex.model_validate({"chains": chains}))
 
     try:
         tool = resolve_structure_tool(config.structure_tool, structure_complexes)
-        prediction = predict_structures(structure_complexes, tool, config.config_for_tool(tool))
+        prediction = predict_structures(structure_complexes, tool, predictor_config(config.config_for_tool(tool)))
     except Exception as e:
         raise RuntimeError(
             f"structure-tmscore: {config.structure_tool} prediction failed for {len(structure_complexes)} complexes: {e}"
@@ -472,8 +473,8 @@ def structure_tmscore_constraint(
             try:
                 _tmalign_out = run_tmalign(
                     TMalignInput(
-                        query_structure=proposal_pdb,
-                        reference_structure=target_pdb,
+                        query_structure=Structure(structure=proposal_pdb),
+                        reference_structure=Structure(structure=target_pdb),
                     ),
                     TMalignConfig(),
                 )
@@ -491,8 +492,8 @@ def structure_tmscore_constraint(
             try:
                 _usalign_out = run_usalign(
                     USalignInput(
-                        query_structure=proposal_pdb,
-                        reference_structure=target_pdb,
+                        query_structure=Structure(structure=proposal_pdb),
+                        reference_structure=Structure(structure=target_pdb),
                     ),
                     USalignConfig(),
                 )

@@ -139,9 +139,9 @@ def _run_mixed_gradient(
     if config.batch_size is not None:
         options["batch_size"] = config.batch_size
     if config.model_checkpoint in GLM2Config.context_limits:
-        output = run_glm2_gradient(tool_input, GLM2GradientConfig(**options))
+        output = run_glm2_gradient(tool_input, GLM2GradientConfig.model_validate(options))
     else:
-        output = run_minerva_gradient(tool_input, MinervaGradientConfig(**options))
+        output = run_minerva_gradient(tool_input, MinervaGradientConfig.model_validate(options))
     if len(output.results) != len(items):
         raise ValueError(f"gLM2 returned {len(output.results)} results for {len(items)} inputs.")
     runs: list[tuple[float, np.ndarray | None, dict[str, Any]]] = []

@@ -60,6 +60,7 @@ from proto_tools import (
     run_rfd4_design,
     run_rfdiffusion3,
 )
+from proto_tools.entities.structures import ChainSelection
 from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
@@ -329,7 +330,7 @@ class RFdiffusionMPNNBinderGenerator(Generator):
         structure_inputs = [
             InverseFoldingStructureInput(
                 structure=backbone.structure,
-                chains_to_redesign=[backbone.structure.get_chain_ids()[-1]],
+                chains_to_redesign=ChainSelection.model_validate([backbone.structure.get_chain_ids()[-1]]),
             )
             for backbone in backbones
         ]
