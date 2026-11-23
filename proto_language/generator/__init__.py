@@ -23,6 +23,7 @@ from proto_language.generator.position_weight_generator import (
     PositionWeightGeneratorConfig,
 )
 from proto_language.generator.progen2_generator import ProGen2Generator, ProGen2GeneratorConfig
+from proto_language.generator.progen3_generator import ProGen3Generator, ProGen3GeneratorConfig
 from proto_language.generator.proteinmpnn_generator import (
     ProteinMPNNGenerator,
     ProteinMPNNGeneratorConfig,
@@ -86,6 +87,8 @@ __all__ = [
     "Evo2GeneratorConfig",
     "ProGen2Generator",
     "ProGen2GeneratorConfig",
+    "ProGen3Generator",
+    "ProGen3GeneratorConfig",
     # Inverse folding generators
     "FAMPNNGenerator",
     "FAMPNNGeneratorConfig",

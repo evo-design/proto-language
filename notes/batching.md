@@ -30,7 +30,7 @@ This is outer proposal batching. It does not guarantee that every downstream GPU
 
 These generators expose a user-facing `batch_size` config field, defaulting to `1`, and pass it to proto-tools:
 
-- `ESM2Generator`, `ESM3Generator`, `Evo1Generator`, `Evo2Generator`, and `ProGen2Generator` pass `batch_size` to the language-model sampling tool.
+- `ESM2Generator`, `ESM3Generator`, `Evo1Generator`, `Evo2Generator`, `ProGen2Generator`, and `ProGen3Generator` pass `batch_size` to the language-model sampling tool.
 - `ProteinMPNNGenerator` and `LigandMPNNGenerator` pass `batch_size` to inverse folding configs. With one input structure, they request `num_proposals` sequences and let the tool chunk by `batch_size`; with one structure per proposal, they force `num_sequences_per_structure=1` and `batch_size=1`.
 
 CPU and logit-materialization generators such as `RandomNucleotideGenerator`, `RandomProteinGenerator`, `MSAGenerator`, `SemigreedyMutationGenerator`, and `PositionWeightGenerator` do not expose a config-level batching knob. They inherit `Generator.batch_size = 1`; their `_sample()` implementations loop over the current proposal pool.

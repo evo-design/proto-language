@@ -422,6 +422,25 @@ class TestBeamSearchOptimizer:
                 config=config,
             )
 
+    def test_reverse_direction_generator_fails(self):
+        """Beam search appends residues C-terminally, so a reverse ProGen3 generator is refused."""
+        from proto_language.generator import ProGen3Generator, ProGen3GeneratorConfig
+
+        segment = Segment(length=40, sequence_type="protein")
+        generator = ProGen3Generator(ProGen3GeneratorConfig(prompts="MKTL", direction="reverse"))
+        generator.assign(segment)
+        constraint = Constraint(inputs=[segment], function=lambda seqs, config: [], function_config=None)
+        with pytest.raises(ValueError, match="direction 'reverse'"):
+            BeamSearchOptimizer(
+                target_segment=segment,
+                constructs=[Construct([segment])],
+                generators=[generator],
+                constraints=[constraint],
+                config=BeamSearchOptimizerConfig(
+                    prompt="MKTL", beam_length=10, num_results=1, proposals_per_result=2, use_kv_caching=False
+                ),
+            )
+
     def test_generator_without_kv_cache_release_fails(self):
         """Generator missing release_kv_cache should fail when use_kv_caching=True."""
         segment = Segment(length=100, sequence_type="dna")

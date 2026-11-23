@@ -239,6 +239,8 @@ from proto_language.generator import (
     PositionWeightGeneratorConfig,
     ProGen2Generator,
     ProGen2GeneratorConfig,
+    ProGen3Generator,
+    ProGen3GeneratorConfig,
     ProteinMPNNGenerator,
     ProteinMPNNGeneratorConfig,
     ProteinMPNNHomooligomerGenerator,
@@ -519,6 +521,8 @@ __all__ = [
     "ESM3GeneratorConfig",
     "ProGen2Generator",
     "ProGen2GeneratorConfig",
+    "ProGen3Generator",
+    "ProGen3GeneratorConfig",
     # Inverse folding generators
     "ProteinMPNNGenerator",
     "ProteinMPNNGeneratorConfig",
