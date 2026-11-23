@@ -91,9 +91,9 @@ The framework is built around seven primitives in [`proto_language/core/`](proto
 - **`Sequence`** — a typed string (DNA, RNA, or protein) together with optional logits, a folded structure, and namespaced metadata. The atomic unit of design.
 - **`Segment`** — a single design region. It holds the proposal `Sequence`s for that region and the surviving result `Sequence`s after scoring.
 - **`Construct`** — an ordered list of `Segment`s that concatenate into a full biological construct (for example, a promoter plus a coding region; a multi-chain protein; or a designed gene).
-- **`Constraint`** *(registered via `@constraint`)* — scores a `Sequence` against a target property, returning a score and namespaced metadata, and may optionally provide gradients.
-- **`Generator`** *(registered via `@generator`)* — proposes new `Sequence`s for a `Segment`.
-- **`Optimizer`** *(registered via `@optimizer`)* — a search strategy that drives the propose–score–refine loop.
+- **`Constraint`** *(registered via `@constraint` from `proto_language.constraint`)* — scores a `Sequence` against a target property, returning a score and namespaced metadata, and may optionally provide gradients.
+- **`Generator`** *(registered via `@generator` from `proto_language.generator`)* — proposes new `Sequence`s for a `Segment`.
+- **`Optimizer`** *(registered via `@optimizer` from `proto_language.optimizer`)* — a search strategy that drives the propose–score–refine loop.
 - **`Program`** — the top-level orchestrator. It owns the `Construct` and composes one or more `Optimizer` stages.
 
 All three pluggable interfaces share a `BaseConfig` Pydantic configuration pattern and declare parameters with `ConfigField`.

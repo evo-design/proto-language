@@ -20,7 +20,7 @@ from proto_tools import (
     run_puffin_gradient,
     run_puffin_prediction,
 )
-from proto_tools.utils import ClippedLinearGoal, MinimizeGoal, compose_terms
+from proto_tools.utils import ClippedLinearGoal, MinimizeGoal, NucleotideSequenceLogits, compose_terms
 from pydantic import field_validator, model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
@@ -221,13 +221,15 @@ def puffin_promoter_activity_gradient_backward(
     start, end = intervals[0]
 
     output = run_puffin_gradient(
-        PuffinGradientInput(inputs=targets, temperature=effective_temperature),
+        PuffinGradientInput(inputs=[NucleotideSequenceLogits(t) for t in targets], temperature=effective_temperature),
         PuffinGradientConfig(
             # Exactly PUFFIN_PADDING bp of left context, so output positions are target positions.
             context_left=config.left_context[-PUFFIN_PADDING:],
             context_right=config.right_context[:PUFFIN_PADDING],
             gradient_terms=[
-                PuffinSignalTerm(track=name, position_start=start + 1, position_end=end) for name in config.track_names
+                # track_names are validated against TRACK_NAMES at config time.
+                PuffinSignalTerm.model_validate({"track": name, "position_start": start + 1, "position_end": end})
+                for name in config.track_names
             ],
             compute_gradient=True,
             device=config.puffin_config.device,

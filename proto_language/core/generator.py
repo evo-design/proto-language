@@ -39,7 +39,7 @@ from proto_language.core.segment import Segment
 logger = logging.getLogger(__name__)
 
 
-class GeneratorInputType(str, Enum):
+class GeneratorInputType(str, Enum):  # noqa: UP042 -- StrEnum would change str()/f-string output to the value
     """Kind of starting input a generator consumes.
 
     Attributes:

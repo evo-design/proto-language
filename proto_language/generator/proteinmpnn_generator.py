@@ -3,6 +3,8 @@
 from typing import Any, Literal, final
 
 from proto_tools import (
+    Chain,
+    Fragment,
     InverseFoldingInput,
     InverseFoldingStructureInput,
     ProteinMPNNDesign,
@@ -14,6 +16,7 @@ from proto_tools import (
     run_proteinmpnn_sample,
     run_proteinmpnn_sample_homooligomer,
 )
+from proto_tools.entities.structures import ChainSelection
 from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
@@ -201,7 +204,7 @@ class ProteinMPNNGeneratorConfig(BaseConfig):
                 result.append(item)
             elif isinstance(item, (str, Structure)):
                 # Simple path/content/object -> InverseFoldingStructureInput with no constraints
-                result.append(InverseFoldingStructureInput(structure=item))
+                result.append(InverseFoldingStructureInput(structure=Structure.model_validate(item)))
             elif isinstance(item, dict):
                 # Dict -> InverseFoldingStructureInput
                 result.append(InverseFoldingStructureInput(**item))
@@ -248,7 +251,7 @@ def _to_homooligomer_input(struct_input: InverseFoldingStructureInput) -> Protei
     protomer_fixed = list(per_chain.pop()) or None if per_chain else None
     return ProteinMPNNHomooligomerStructureInput(
         structure=struct_input.structure,
-        protomer_chains=chains,
+        protomer_chains=ChainSelection.model_validate(chains),
         protomer_fixed_positions=protomer_fixed,
     )
 
@@ -391,10 +394,11 @@ class _ProteinMPNNBase(Generator):
 
     def _select_output_sequence(self, design: ProteinMPNNDesign, struct_input: InverseFoldingStructureInput) -> str:
         """Return the configured output chain's sequence from a ProteinMPNN design."""
-        # DesignedComplex guarantees ligand entries are always designed=False, so designed_chains is all Chain.
-        designed_chains = [
-            chain for chain, was_designed in zip(design.chains, design.designed, strict=True) if was_designed
-        ]
+        designed_chains: list[Chain] = []
+        for chain, was_designed in zip(design.chains, design.designed, strict=True):
+            if was_designed:
+                assert not isinstance(chain, Fragment)  # noqa: S101 -- DesignedComplex never marks a ligand designed
+                designed_chains.append(chain)
         if self.output_chain_id is None:
             return "/".join(chain.sequence for chain in designed_chains)
         chain_ids_to_redesign: list[str] = struct_input.chain_ids_to_redesign
@@ -404,7 +408,7 @@ class _ProteinMPNNBase(Generator):
             )
         for chain in designed_chains:
             if chain.id == self.output_chain_id:
-                return chain.sequence  # type: ignore[no-any-return]
+                return chain.sequence
         raise ValueError(
             f"output_chain_id {self.output_chain_id!r} not found among designed chains "
             f"{[chain.id for chain in designed_chains]} (chain_ids_to_redesign={chain_ids_to_redesign})"

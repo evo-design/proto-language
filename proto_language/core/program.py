@@ -11,7 +11,8 @@ optimizer that does not set its own. After the run, ``constructs`` hold the fina
 sequences, ``energy_scores`` reports the final-stage energies (lower is better), and
 ``export()`` / ``to_dataframe()`` / ``to_fasta()`` emit results. ``run(checkpoint_dir=...)``
 writes a JSON checkpoint after each stage so ``run(resume=True)`` continues after the
-last completed stage; ``deadline`` stops stages cooperatively.
+last completed stage; ``deadline`` stops stages cooperatively. ``export()`` also writes the
+code and tool versions behind the run (``run_info.json``).
 
 Examples:
     Build a single-stage program and inspect its final joined sequence:
@@ -45,7 +46,6 @@ Examples:
     >>> program.export(path="run_out")  # PosixPath('run_out')
 """
 
-import hashlib
 import json
 import logging
 import math
@@ -70,6 +70,8 @@ from proto_language.utils.io import (
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.run_info import code_version as _code_version
+from proto_language.utils.run_info import collect_run_info
 from proto_language.utils.serialization import make_json_safe
 
 logger = logging.getLogger(__name__)
@@ -128,37 +130,6 @@ def _without_excluded_fields(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_excluded_fields(v) for v in value]
     return value
-
-
-def _source_files(package_dir: Path) -> dict[str, str]:
-    """Short SHA-256 of every ``.py`` file under ``package_dir``, keyed by path relative to it.
-
-    Hashing the files themselves identifies the code whether it is a clean checkout, has
-    uncommitted or untracked edits, or is an installed copy.
-
-    Args:
-        package_dir (Path): Directory of an imported package.
-
-    Returns:
-        dict[str, str]: ``{relative_path: sha256_prefix}``.
-    """
-    return {
-        path.relative_to(package_dir).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()[:16]
-        for path in sorted(package_dir.rglob("*.py"))
-        if "__pycache__" not in path.parts
-    }
-
-
-def _code_version() -> dict[str, dict[str, str]]:
-    """The proto-language and proto-tools source a checkpoint was written with (see ``_source_files``)."""
-    import proto_tools
-
-    import proto_language
-
-    return {
-        "proto_language": _source_files(Path(proto_language.__file__).resolve().parent),
-        "proto_tools": _source_files(Path(proto_tools.__file__).resolve().parent),
-    }
 
 
 def _code_changes(saved: dict[str, Any], current: dict[str, dict[str, str]]) -> list[str]:
@@ -334,7 +305,8 @@ class Program:
                 ToolPool() (symmetric across GPU and CPU-only hosts).
             seed (int | None): Random seed for fully reproducible optimization. When set,
                 derives unique optimizer config seeds, overriding optimizer-level
-                seeds. Same seed + same input = same output.
+                seeds. The same seed and inputs give the same output up to GPU numerical
+                noise and how batches are split across devices (``notes/seeding.md``).
             promotion (StagePromotionConfig | None): Prune each stage's result pool
                 before handing it to the next stage, which re-expands it to its
                 num_results by cycling copies. None (default) hands off the full pool.
@@ -787,6 +759,28 @@ class Program:
         safe = make_json_safe(fingerprint)
         return dict(json.loads(json.dumps(safe, default=str)))
 
+    def _collect_run_info(self) -> dict[str, Any]:
+        """Return the code and tool versions behind this program's run, for ``export``.
+
+        Tools are those named in ``tools_called`` by the registry specs of the stages'
+        constraints, generators, and optimizers; unregistered components contribute none.
+        See ``proto_language.utils.run_info``.
+
+        Returns:
+            dict[str, Any]: ``collect_run_info`` output for the program's tools.
+        """
+        from proto_language.constraint.constraint_registry import ConstraintRegistry
+        from proto_language.generator.generator_registry import GeneratorRegistry
+        from proto_language.optimizer.optimizer_registry import OptimizerRegistry
+
+        specs: list[Any] = []
+        for opt in self.optimizers:
+            if (key := OptimizerRegistry.find_key(opt)) is not None:
+                specs.append(OptimizerRegistry.get(key))
+            specs += [GeneratorRegistry.get(k) for g in opt.generators if (k := GeneratorRegistry.find_key(g))]
+            specs += [ConstraintRegistry.get(k) for c in opt.constraints if (k := ConstraintRegistry.find_key(c))]
+        return collect_run_info(tool for spec in specs for tool in spec.tools_called or [])
+
     def _write_checkpoint(
         self,
         checkpoint_dir: Path,
@@ -1181,6 +1175,7 @@ class Program:
             ├── constructs.<fmt>       one row per (result, construct) — joined ``full_sequence``
             ├── optimization.<fmt>     one row per (timepoint, result) — from history
             ├── sequences.fasta
+            ├── run_info.json          code and tool versions (see ``proto_language.utils.run_info``)
             ├── assets/
             │   ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}    seq.structure
             │   ├── res{i}_con{c}_seg{s}_logits.npy             seq.logits via np.save
@@ -1197,8 +1192,11 @@ class Program:
             constraints (set[str] | None): Only include these constraint labels (constraints table only).
             include_proposals (bool): Include proposal rows (optimization table only).
             project (str | None): Folder name source when *path* is ``None``.
+
+        Returns:
+            Path: The output directory.
         """
-        return write_results_folder(
+        out = write_results_folder(
             results=self._results_for_stage(stage),
             history=self._collect_history(stage),
             path=path,
@@ -1209,6 +1207,8 @@ class Program:
             constraints=constraints,
             project=project,
         )
+        (out / "run_info.json").write_text(json.dumps(self._collect_run_info(), indent=2) + "\n")
+        return out
 
     def to_dataframe(
         self,

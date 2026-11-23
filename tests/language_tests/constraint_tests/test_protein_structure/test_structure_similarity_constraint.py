@@ -184,6 +184,16 @@ class TestESMFoldRMSDConstraint:
 class TestStructureRMSDToolRouting:
     """Tests for RMSD alignment tool routing that do not run structure predictors."""
 
+    @pytest.mark.parametrize("config_cls", [StructureRMSDConfig, StructureTMScoreConfig])
+    def test_alphafold2_binder_backend_rejected(self, config_cls):
+        """``predict_structures`` has no alphafold2_binder backend, so the config refuses it up front."""
+        with pytest.raises(ValidationError, match="cannot fold structures for similarity scoring"):
+            config_cls(
+                target_chains=[CRO_SEQ],
+                structure_tool="alphafold2_binder",
+                alphafold2_binder_config={"target_pdb": "tests/dummy_data/test_structure_similarity.pdb"},
+            )
+
     def test_pymol_alignment_method_schema_is_dropdown_enum(self):
         schema = StructureRMSDConfig.model_json_schema()
         assert schema["properties"]["pymol_alignment_method"]["enum"] == ["cealign", "align"]

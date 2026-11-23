@@ -16,7 +16,7 @@ from proto_tools import (
     run_fampnn_pack,
     run_ligandmpnn_sample,
 )
-from proto_tools.entities.structures import ResidueSelection
+from proto_tools.entities.structures import ChainSelection, ResidueSelection
 from proto_tools.entities.structures.utils import _serialize_gemmi
 
 from proto_language.core import Sequence
@@ -114,19 +114,21 @@ def prepare_structures_for_proposals(
         return [config.configured_structure for _ in input_sequences]
 
     if config.mode == "fampnn_pack_from_scaffold":
-        if config.scaffold_structure is None:
+        fampnn_scaffold = config.scaffold_structure
+        if fampnn_scaffold is None:
             raise ValueError("structure_preparation.scaffold_structure is required for fampnn_pack_from_scaffold mode.")
-        return _fampnn_pack(input_sequences, config, lambda _seq_tuple: config.scaffold_structure)
+        return _fampnn_pack(input_sequences, config, lambda _seq_tuple: fampnn_scaffold)
 
     if config.mode == "fampnn_pack_from_proposal":
         return _fampnn_pack(input_sequences, config, _proposal_structure)
 
     if config.mode == "ligandmpnn_pack_from_scaffold":
-        if config.scaffold_structure is None:
+        ligandmpnn_scaffold = config.scaffold_structure
+        if ligandmpnn_scaffold is None:
             raise ValueError(
                 "structure_preparation.scaffold_structure is required for ligandmpnn_pack_from_scaffold mode."
             )
-        return _ligandmpnn_pack(input_sequences, config, lambda _seq_tuple: config.scaffold_structure)
+        return _ligandmpnn_pack(input_sequences, config, lambda _seq_tuple: ligandmpnn_scaffold)
 
     if config.mode == "ligandmpnn_pack_from_proposal":
         return _ligandmpnn_pack(input_sequences, config, _proposal_structure)
@@ -236,7 +238,7 @@ def _ligandmpnn_pack(
         threaded_inputs.append(
             InverseFoldingStructureInput(
                 structure=thread_sequences_onto_structure(scaffold, chain_map),
-                chains_to_redesign=list(chain_map),
+                chains_to_redesign=ChainSelection.model_validate(list(chain_map)),
                 fixed_positions=_all_threaded_positions(scaffold, chain_map),
             )
         )

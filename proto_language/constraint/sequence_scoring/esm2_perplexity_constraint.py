@@ -16,6 +16,7 @@ from proto_tools.tools.masked_models.esm2.esm2_gradient import (
     run_esm2_gradient,
 )
 from proto_tools.tools.masked_models.esm2.esm2_sample import ESM2_MODEL_CHECKPOINTS
+from proto_tools.utils import ProteinSequenceLogits
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.sequence_scoring.language_model_score_utils import (
@@ -168,7 +169,10 @@ def esm2_perplexity_constraint(
     results: list[ConstraintOutput] = []
     for (binder_seq,) in input_sequences:
         (result,) = run_esm2_gradient(
-            ESM2GradientInput(inputs=[one_hot_protein_matrix(binder_seq.sequence)], temperature=config.temperature),
+            ESM2GradientInput(
+                inputs=[ProteinSequenceLogits(one_hot_protein_matrix(binder_seq.sequence))],
+                temperature=config.temperature,
+            ),
             ESM2GradientConfig(
                 model_checkpoint=config.model_checkpoint,
                 hard=1.0 if config.use_ste else 0.0,

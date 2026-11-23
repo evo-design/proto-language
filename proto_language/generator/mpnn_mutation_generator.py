@@ -208,7 +208,7 @@ class MPNNMutationGeneratorConfig(BaseConfig):
             if isinstance(item, InverseFoldingStructureInput):
                 result.append(item)
             elif isinstance(item, (str, Structure)):
-                result.append(InverseFoldingStructureInput(structure=item))
+                result.append(InverseFoldingStructureInput(structure=Structure.model_validate(item)))
             elif isinstance(item, dict):
                 result.append(InverseFoldingStructureInput(**item))
             else:
@@ -406,10 +406,11 @@ class MPNNMutationGenerator(Generator):
     ) -> list[InverseFoldingStructureInput | None]:
         if structure_inputs is None:
             return [None] * num_proposals
+        templates: list[InverseFoldingStructureInput | None] = list(structure_inputs)
         if len(structure_inputs) == 1:
-            return structure_inputs * num_proposals
+            return templates * num_proposals
         if len(structure_inputs) == num_proposals:
-            return structure_inputs
+            return templates
         raise ValueError(
             f"Number of structure_inputs ({len(structure_inputs)}) must either be 1 "
             f"or match num_proposals ({num_proposals})."

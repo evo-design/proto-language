@@ -146,7 +146,7 @@ __all__ = [
 
 ## Tool Integration
 
-For generators that call proto-tools, see the full pattern in TEMPLATES.md. Pass `seed=self._next_seed()` when the underlying tool output should participate in seeded program determinism. Pass one seed per tool call and never seed batch items individually: proto-tools seeds a `stochastic=True` tool once per execution and the tool's own per-item sampling diversifies the batch (see `proto-tools/notes/seeding.md`).
+For generators that call proto-tools, see the full pattern in TEMPLATES.md. Pass `seed=self._next_seed()` when the underlying tool output should participate in seeded program determinism. Pass one seed per tool call and never seed batch items individually: proto-tools seeds a `stochastic=True` tool once per execution and the tool's own per-item sampling diversifies the batch (see `notes/seeding.md` and `proto-tools/notes/seeding.md`).
 
 ## Batching Architecture
 
@@ -198,7 +198,8 @@ Copy this and check off as you go:
 - [ ] No batching loop in generator (tool handles batching)
 - [ ] Export chain updated: `generator/__init__.py` (class + config)
 - [ ] Tests cover: init, assign, sample, batch, type validation, config validation
-- [ ] Tests pass: `pytest tests/language_tests/generator_tests/ --cpu-only -x`
+- [ ] Tests pass without tool envs: `pytest tests/language_tests/generator_tests/ --cpu-only --no-envs -x`
+- [ ] Repo-wide checks pass (CI runs them; the component's test folder does not): `pytest tests/test_codebase_consistency.py tests/test_schema_metadata.py tests/test_docstring_consistency.py --cpu-only` and `python .github/scripts/validate_exports.py`
 - [ ] Lint passes: `ruff check proto_language/generator/`
 - [ ] Type check passes: `mypy proto_language/generator/`
 

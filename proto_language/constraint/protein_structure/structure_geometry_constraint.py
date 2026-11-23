@@ -9,6 +9,7 @@ prediction confidence.
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    AF2BinderStructureConstraintConfig,
     StructureBasedConstraintConfig,
 )
 from proto_language.core import ConstraintOutput, Sequence
@@ -20,10 +21,10 @@ from proto_language.utils.alphafold2_binder import (
 @constraint(
     key="structure-contact",
     label="Structure Contact Loss",
-    config=StructureBasedConstraintConfig,
+    config=AF2BinderStructureConstraintConfig,
     description="Evaluate AF2 intra-chain contact loss.",
     uses_gpu=True,
-    tools_called=["alphafold2-binder-gradient"],
+    tools_called=["alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,
@@ -48,10 +49,10 @@ def structure_contact_constraint(
 @constraint(
     key="structure-interface-contact",
     label="Structure Interface Contact",
-    config=StructureBasedConstraintConfig,
+    config=AF2BinderStructureConstraintConfig,
     description="Evaluate AF2 interface contact loss.",
     uses_gpu=True,
-    tools_called=["alphafold2-binder-gradient"],
+    tools_called=["alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,
@@ -76,10 +77,10 @@ def structure_interface_contact_constraint(
 @constraint(
     key="structure-radius-gyration",
     label="Structure Radius Gyration",
-    config=StructureBasedConstraintConfig,
+    config=AF2BinderStructureConstraintConfig,
     description="Evaluate AF2 radius-of-gyration loss.",
     uses_gpu=True,
-    tools_called=["alphafold2-binder-gradient"],
+    tools_called=["alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,
@@ -104,10 +105,10 @@ def structure_radius_gyration_constraint(
 @constraint(
     key="structure-helix",
     label="Structure Helix Loss",
-    config=StructureBasedConstraintConfig,
+    config=AF2BinderStructureConstraintConfig,
     description="Evaluate AF2 helical-content loss.",
     uses_gpu=True,
-    tools_called=["alphafold2-binder-gradient"],
+    tools_called=["alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,
@@ -132,10 +133,10 @@ def structure_helix_constraint(
 @constraint(
     key="structure-beta-strand",
     label="Structure Beta Strand",
-    config=StructureBasedConstraintConfig,
+    config=AF2BinderStructureConstraintConfig,
     description="Evaluate AF2 beta-strand-content loss.",
     uses_gpu=True,
-    tools_called=["alphafold2-binder-gradient"],
+    tools_called=["alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,
@@ -160,7 +161,7 @@ def structure_beta_strand_constraint(
 @constraint(
     key="structure-distogram-cce",
     label="Structure Distogram CCE",
-    config=StructureBasedConstraintConfig,
+    config=AF2BinderStructureConstraintConfig,
     description="Evaluate AF2 distogram CCE loss against the binder template (requires binder_chain).",
     uses_gpu=True,
     tools_called=["alphafold2-binder-redesign-gradient"],
@@ -188,10 +189,10 @@ def structure_distogram_cce_constraint(
 @constraint(
     key="structure-termini-distance",
     label="Structure Termini Distance",
-    config=StructureBasedConstraintConfig,
+    config=AF2BinderStructureConstraintConfig,
     description="Evaluate AF2 N-to-C termini distance loss.",
     uses_gpu=True,
-    tools_called=["alphafold2-binder-gradient"],
+    tools_called=["alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,

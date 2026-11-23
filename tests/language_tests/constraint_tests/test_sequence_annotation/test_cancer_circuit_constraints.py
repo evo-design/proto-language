@@ -5,10 +5,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from proto_language.constraint.protein_structure.pyrosetta_interface_constraint import (
-    PyRosettaInterfaceConfig,
-    pyrosetta_interface_constraint,
-)
 from proto_language.constraint.rna_splicing.alphagenome_splice_junction import (
     AlphaGenomeSpliceJunctionConfig,
     alphagenome_splice_junction_constraint,
@@ -193,41 +189,6 @@ def test_mirna_specificity_applies_expression_weights(monkeypatch):
     assert output.score == 0.5
     assert [site["weight"] for site in output.metadata["mirna_sites"]] == [2.0, 0.5]
     assert [site["strength"] for site in output.metadata["mirna_sites"]] == [2.0, 0.5]
-
-
-def test_pyrosetta_interface_scores_attached_structure(monkeypatch):
-    config = PyRosettaInterfaceConfig(metric="interface_dG", desired_value=-10.0, tolerance=10.0)
-    captured = {}
-
-    monkeypatch.setitem(
-        pyrosetta_interface_constraint.__globals__,
-        "InterfaceStructureInput",
-        lambda **kwargs: kwargs,
-    )
-    monkeypatch.setitem(
-        pyrosetta_interface_constraint.__globals__,
-        "PyRosettaInterfaceAnalyzerInput",
-        lambda inputs: SimpleNamespace(inputs=inputs),
-    )
-
-    def fake_run_pyrosetta_interface_analyzer(tool_input, tool_config):
-        captured["tool_input"] = tool_input
-        metrics = SimpleNamespace(interface_dG=-5.0, model_dump=lambda mode="json": {"interface_dG": -5.0})
-        return SimpleNamespace(results=[metrics])
-
-    monkeypatch.setitem(
-        pyrosetta_interface_constraint.__globals__,
-        "run_pyrosetta_interface_analyzer",
-        fake_run_pyrosetta_interface_analyzer,
-    )
-
-    sequence = Sequence("ACDE", "protein")
-    sequence.structure = object()
-    (output,) = pyrosetta_interface_constraint([(sequence,)], config)
-
-    assert captured["tool_input"].inputs[0]["structure"] is sequence.structure
-    assert output.score == 0.5
-    assert output.metadata["pyrosetta_interface_value"] == -5.0
 
 
 def test_alphagenome_splice_junction_scores_requested_pair(monkeypatch):

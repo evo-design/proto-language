@@ -140,7 +140,9 @@ def causal_lm_outputs(
     outputs: list[ConstraintOutput] = []
     for metrics in scores:
         scalar_metrics = {k: v for k, v in metrics.items() if not k.endswith("_pp")}
-        nll = -float(scalar_metrics["avg_log_likelihood"])
+        avg_log_likelihood = scalar_metrics["avg_log_likelihood"]
+        assert not isinstance(avg_log_likelihood, list)  # noqa: S101 -- a per-sequence scalar metric
+        nll = -float(avg_log_likelihood)
         outputs.append(
             ConstraintOutput(
                 score=lm_score(nll, score_mode),

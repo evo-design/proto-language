@@ -365,6 +365,13 @@ Constraints that call GPU tools should include `batch_size` in their config and 
 through to the tool config. The tool layer handles the actual batching loop — constraints
 should NOT implement their own sequence chunking. Default `batch_size = 1` for safety.
 
+### Seeding Note
+
+Constraints have no seed stream. A seeded optimizer overwrites every `seed` field (and sets
+every `seeds` list to `[seed]`) in the constraint's configs, nested proto-tools configs
+included, once per run, so a stochastic tool sees the same seed on every evaluation. See
+`notes/seeding.md` for the per-evaluation `_evaluation_seed_offset` pattern.
+
 ## Export Chain
 
 1. **Category `__init__.py`**: `proto_language/constraint/{category}/__init__.py`
@@ -426,7 +433,8 @@ Copy this and check off as you go:
 - [ ] Edge cases handled (empty sequences, boundary values)
 - [ ] Export chain updated at all 3 levels (category `__init__`, constraint `__init__`, `__all__`)
 - [ ] Tests cover: parametrized scoring, wrong type, invalid config, metadata, edge cases
-- [ ] Tests pass: `pytest tests/language_tests/constraint_tests/ --cpu-only -x`
+- [ ] Tests pass without tool envs: `pytest tests/language_tests/constraint_tests/ --cpu-only --no-envs -x`
+- [ ] Repo-wide checks pass (CI runs them; the component's test folder does not): `pytest tests/test_codebase_consistency.py tests/test_schema_metadata.py tests/test_docstring_consistency.py --cpu-only` and `python .github/scripts/validate_exports.py`
 - [ ] Lint passes: `ruff check proto_language/constraint/`
 - [ ] Type check passes: `mypy proto_language/constraint/`
 

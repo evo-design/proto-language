@@ -140,12 +140,12 @@ class DNAMotifContactCountConfig(StructureBasedConstraintConfig):
             decide whether a protein residue and a DNA motif position are in contact.
         dna_atom_scope (Literal["base", "any", "backbone"]): Which DNA atoms are eligible for
             motif contacts: base atoms only, any atom, or backbone atoms only.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3']): Structure-prediction tool.
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'opendde', 'rf3']): Structure-prediction tool.
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
-        chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
+        chai1_config (Chai1Config): Inherited; unused (the Chai-1 wrapper does not fold DNA).
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
@@ -192,7 +192,7 @@ class DNAMotifContactCountConfig(StructureBasedConstraintConfig):
         default="base",
         description="Which DNA atoms are considered for motif contacts.",
     )
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3"] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "opendde", "rf3"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
@@ -415,7 +415,14 @@ def _score_pdb_motif_contacts(pdb_path: str, config: DNAMotifContactCountConfig)
     config=DNAMotifContactCountConfig,
     description="Require motif-local protein-DNA contacts in predicted complexes",
     uses_gpu=True,
-    tools_called=["alphafold3-prediction"],
+    tools_called=[
+        "esmfold2-prediction",
+        "alphafold3-prediction",
+        "boltz2-prediction",
+        "protenix-prediction",
+        "opendde-prediction",
+        "rf3-prediction",
+    ],
     category="protein_structure",
     supported_sequence_types=["protein", "dna"],
     input_labels=None,

@@ -151,11 +151,13 @@ class RandomNucleotideGenerator(Generator):
         self._validate_generator()
 
         sequences = [seq.sequence for seq in segment.proposal_sequences]
+        sequence_type = segment.sequence_type
+        assert sequence_type in ("dna", "rna")  # noqa: S101 -- supported_sequence_types guards assign()
         tool_input = RandomNucleotideSampleInput(sequences=sequences)
         tool_config = RandomNucleotideSampleConfig(
             masking_strategy=MaskingStrategy() if is_init else self.masking_strategy,
             substitution_scheme=self.substitution_scheme,
-            sequence_type=segment.sequence_type,
+            sequence_type=sequence_type,
             seed=self._next_seed(),
         )
         result = run_random_nucleotide_sample(inputs=tool_input, config=tool_config)

@@ -21,7 +21,12 @@ Examples:
     >>> c.config.hairpin_dg_min  # -2.0
 """
 
-from proto_tools import Primer3ThermodynamicsConfig, Primer3ThermodynamicsInput, run_primer3_thermodynamics
+from proto_tools import (
+    Primer3Oligo,
+    Primer3ThermodynamicsConfig,
+    Primer3ThermodynamicsInput,
+    run_primer3_thermodynamics,
+)
 from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import constraint
@@ -128,7 +133,9 @@ def primer3_thermodynamics_constraint(
             f"homodimer limit); got (proposal, length) {too_long[:5]}."
         )
 
-    output = run_primer3_thermodynamics(Primer3ThermodynamicsInput(oligos=oligos), config.primer3_config)
+    output = run_primer3_thermodynamics(
+        Primer3ThermodynamicsInput(oligos=[Primer3Oligo(sequence=oligo) for oligo in oligos]), config.primer3_config
+    )
     if len(output.results) != len(oligos):
         raise ValueError(f"Primer3 returned {len(output.results)} results for {len(oligos)} oligos.")
 

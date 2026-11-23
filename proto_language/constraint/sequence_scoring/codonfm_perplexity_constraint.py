@@ -29,6 +29,7 @@ from proto_tools.tools.masked_models.codonfm.codonfm_gradient import (
 from proto_tools.tools.masked_models.codonfm.shared_data_models import (
     CODONFM_CODON_VOCAB,
     CodonFMCheckpoint,
+    CodonSequenceLogits,
     one_hot_codon_logits,
 )
 
@@ -130,7 +131,7 @@ def codonfm_perplexity_gradient_backward(
         codon_logits.append(np.einsum("npk,pck->nc", x, _CODON_NT).tolist())
 
     tool_results = run_codonfm_gradient(
-        CodonFMGradientInput(inputs=codon_logits, temperature=config.temperature),
+        CodonFMGradientInput(inputs=[CodonSequenceLogits(m) for m in codon_logits], temperature=config.temperature),
         _tool_config(config, compute_gradient=True),
     ).results
     results: list[GradientConstraintOutput] = []
@@ -170,7 +171,8 @@ def codonfm_perplexity_constraint(
         _check_frame(len(cds.sequence))
     tool_results = run_codonfm_gradient(
         CodonFMGradientInput(
-            inputs=[one_hot_codon_logits(cds.sequence) for (cds,) in input_sequences], temperature=config.temperature
+            inputs=[CodonSequenceLogits(one_hot_codon_logits(cds.sequence)) for (cds,) in input_sequences],
+            temperature=config.temperature,
         ),
         _tool_config(config, compute_gradient=False),
     ).results

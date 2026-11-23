@@ -76,9 +76,9 @@ pytest --gpu-only -k "esm2" -x        # GPU-marked tests only
 pytest --all --cpu-only               # add slow + integration, skip GPU
 ```
 
-Common markers: `uses_gpu`, `uses_cpu`, `slow`, `integration`, `extensive`, `skip_ci`. See [`tests/README.md`](tests/README.md) and [`notes/testing.md`](notes/testing.md) for the full set of flags, markers, and per-component conventions.
+Common markers: `uses_gpu`, `uses_cpu`, `slow`, `integration`, `skip_ci`. See [`tests/README.md`](tests/README.md) and [`notes/testing.md`](notes/testing.md) for the full set of flags, markers, and per-component conventions.
 
-CI runs the unit tests and `checks.yml` (`ruff check`, `ruff format --check`, `mypy proto_language/`, and export validation) on non-draft PRs. Add the `skip-tests` label to skip the unit-test run on docs-only or submodule-pointer-bump PRs. Integration tests run on a schedule or via manual dispatch.
+CI runs the unit tests and `checks.yml` (`ruff check`, `ruff format --check`, `mypy proto_language/`, and export validation) on non-draft PRs. Add the `skip-tests` label to skip the unit-test run on docs-only or submodule-pointer-bump PRs. Integration tests run on a schedule, via manual dispatch, or on a PR with the `run-integration` label (see [Pull Requests](#pull-requests)).
 
 ## Implementing components
 
@@ -93,6 +93,14 @@ Use descriptive branch names with a category prefix:
 - `refactor/description`: code restructuring without behavior change
 - `docs/description`: documentation-only changes
 - `test/description`: test additions or fixes
+
+## Pull Requests
+
+Keep the title under 70 characters, in the imperative mood ("Add GC-window constraint", not "Added" or "Adds"). The body follows [`.github/pull_request_template.md`](.github/pull_request_template.md): a **Summary** of what changed and why, a **Problem** section for bug fixes, and a **Test plan** checklist. Reference issues with `Closes #123` / `Fixes #123` (closes on merge) or `Related to #123`.
+
+Unit tests run with `--no-envs`, so tests that build a tool env do not run on every push. To run the integration suite on a PR, add the `run-integration` label: it runs `pytest --integration --cpu-only` when the label is added and again on each push while it stays. Remove the label to stop.
+
+Issues use the bug report, feature request, and component request (new constraint, generator, or optimizer) templates. Requests for a new tool wrapper belong in proto-tools.
 
 ## Questions?
 

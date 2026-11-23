@@ -425,7 +425,7 @@ class TestGeneratorRegistry:
         """Decorator must reject classes that omit ``input_type``."""
         from pydantic import BaseModel
 
-        from proto_language import generator
+        from proto_language.generator import generator
 
         class _Cfg(BaseModel):
             pass
