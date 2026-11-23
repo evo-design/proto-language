@@ -63,6 +63,12 @@ from proto_language.utils.io import (
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.serialization import (
+    decode_floats,
+    encode_floats,
+    random_state_from_json,
+    random_state_to_json,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +132,9 @@ class Optimizer(ABC):
     _require_non_empty_constraints: bool = True
     _allow_unpopulated_constraint_inputs_without_generators: bool = False
     _supports_early_stop: bool = False  # Opt-in once run() checks _should_stop(); else deadline is between stages
+    # Why config.checkpoint_interval is refused; None once run() calls _maybe_checkpoint and resumes from
+    # _restore_mid_stage_state (see notes/filesystem.md, Checkpoints).
+    _mid_stage_checkpoint_refusal: str | None = "it does not implement mid-stage checkpoint state"
     config: BaseOptimizerConfig
 
     @abstractmethod
@@ -189,6 +198,8 @@ class Optimizer(ABC):
         self._stop_reason: Literal["deadline", "plateau"] | None = None  # Set by _should_stop
         self._plateau_best = math.inf  # Best (lowest) min energy this stage
         self._plateau_wait = 0  # Completed iterations since the last improvement
+        self._checkpoint_hook: Callable[[int], None] | None = None  # Armed by Program.run for mid-stage checkpoints
+        self._resume_state: dict[str, Any] | None = None  # Mid-stage state run() continues from, set on resume
 
         # Per-proposal tracking (set by score_energy / optimizer-specific logic)
         self._proposal_outcomes: list[str] = []
@@ -214,6 +225,7 @@ class Optimizer(ABC):
 
         if self.num_results is not None:
             self._resolve_num_results(self.num_results)
+        self._check_checkpoint_interval()
 
         logger.debug(
             f"Optimizer initialized: {self.__class__.__name__}, proposals={num_proposals}, results={num_results}"
@@ -981,6 +993,148 @@ class Optimizer(ABC):
             self._stop_reason = "plateau"
             return True
         return False
+
+    def _check_checkpoint_interval(self) -> None:
+        """Refuse ``config.checkpoint_interval`` when this stage cannot resume mid-stage.
+
+        Called at construction and again by ``Program.run``, since the config field can be
+        assigned later.
+
+        Raises:
+            ValueError: If an interval is set and the optimizer or one of its generators keeps
+                run state a mid-stage checkpoint cannot restore; the message gives the reason.
+        """
+        interval = self.config.checkpoint_interval
+        if interval is None:
+            return
+        reasons = [self._mid_stage_checkpoint_refusal] if self._mid_stage_checkpoint_refusal else []
+        reasons += [r for g in self.generators if (r := g._mid_stage_checkpoint_refusal()) is not None]
+        if reasons:
+            raise ValueError(
+                f"{self.__class__.__name__} checkpoint_interval={interval} is not supported: {'; '.join(reasons)}. "
+                "Leave checkpoint_interval unset to checkpoint only completed stages."
+            )
+
+    def _maybe_checkpoint(self, iteration: int, *, last: bool) -> None:
+        """Write a mid-stage checkpoint after a completed iteration when one is due.
+
+        Loops call this at the end of each iteration that did not stop the stage (after its
+        snapshot and the ``_should_stop()`` check). The final iteration is skipped, since the
+        stage-boundary checkpoint follows it.
+
+        Args:
+            iteration (int): Number of completed iterations (1-indexed).
+            last (bool): Whether this was the stage's final iteration.
+        """
+        interval = self.config.checkpoint_interval
+        if self._checkpoint_hook is None or interval is None or last or iteration % interval:
+            return
+        self._checkpoint_hook(iteration)
+
+    def _mid_stage_state(self, iteration: int) -> dict[str, Any]:
+        """Capture everything a resumed run needs to continue this stage after ``iteration``.
+
+        Covers the stage-start state (``_initial_state``), both sequence pools with their
+        metadata, logits and structures, energies, history, the optimizer RNG, every
+        generator's seed stream, every constraint's seed cursors, plateau counters, and the
+        optimizer-specific extras from ``_extra_mid_stage_state``. Non-finite floats are kept.
+
+        Args:
+            iteration (int): Completed iterations the state reflects.
+
+        Returns:
+            dict[str, Any]: JSON-safe state for ``_load_mid_stage_state``.
+        """
+        assert self._initial_state is not None  # noqa: S101 -- captured by _prepare_run
+        initial = {**self._initial_state, "energy_scores": encode_floats(self._initial_state["energy_scores"])}
+        return {
+            "iteration": iteration,
+            "initial_state": initial,
+            "segments": [
+                {
+                    "result": [s.to_dict(include_logits=True, include_structure=True) for s in seg.result_sequences],
+                    "proposals": [
+                        s.to_dict(include_logits=True, include_structure=True) for s in seg.proposal_sequences
+                    ],
+                }
+                for seg in self.segments
+            ],
+            "energy_scores": encode_floats(self.energy_scores),
+            "proposal_outcomes": list(self._proposal_outcomes),
+            "proposal_energy_scores": encode_floats(self._proposal_energy_scores),
+            "num_proposals": self.num_proposals,
+            "history": self.history,
+            "rng": random_state_to_json(self._rng),
+            "plateau": {"best": encode_floats([self._plateau_best])[0], "wait": self._plateau_wait},
+            "generators": [g._seed_stream_state() for g in self.generators],
+            "constraints": [c._seed_cursor_state() for c in self.constraints],
+            "optimizer": self._extra_mid_stage_state(),
+        }
+
+    def _load_mid_stage_state(self, state: dict[str, Any]) -> None:
+        """Arm a resume from ``_mid_stage_state`` output: the next ``run()`` continues after it.
+
+        Args:
+            state (dict[str, Any]): Saved mid-stage state.
+
+        Raises:
+            ValueError: If this optimizer does not support mid-stage checkpoints.
+        """
+        if self._mid_stage_checkpoint_refusal is not None:
+            raise ValueError(f"{self.__class__.__name__} cannot resume mid-stage: {self._mid_stage_checkpoint_refusal}")
+        initial = state["initial_state"]
+        self._initial_state = {**initial, "energy_scores": decode_floats(initial["energy_scores"])}
+        self._resume_state = state
+
+    def _restore_mid_stage_state(self) -> int:
+        """Restore the armed mid-stage state after ``_prepare_run`` and consume it.
+
+        ``_prepare_run`` has already reset the seed streams and restored the stage-start
+        pools; this moves every stream and pool to where the checkpointed run left them.
+
+        Returns:
+            int: Completed iterations; the loop continues at the next one.
+        """
+        state = self._resume_state
+        assert state is not None  # noqa: S101 -- callers check _resume_state
+        self._resume_state = None
+        for segment, pools in zip(self.segments, state["segments"], strict=True):
+            segment.result_sequences = [Sequence.from_dict(d) for d in pools["result"]]
+            segment.proposal_sequences = [Sequence.from_dict(d) for d in pools["proposals"]]
+        self.energy_scores = decode_floats(state["energy_scores"])
+        self._proposal_outcomes = list(state["proposal_outcomes"])
+        self._proposal_energy_scores = decode_floats(state["proposal_energy_scores"])
+        self.num_proposals = state["num_proposals"]
+        self.history = list(state["history"])
+        rng = random_state_from_json(state["rng"])
+        assert rng is not None  # noqa: S101 -- the optimizer RNG always exists
+        self._rng = rng
+        self._plateau_best = float(state["plateau"]["best"])
+        self._plateau_wait = state["plateau"]["wait"]
+        for generator, stream in zip(self.generators, state["generators"], strict=True):
+            generator._restore_seed_stream_state(stream)
+        for constraint, offsets in zip(self.constraints, state["constraints"], strict=True):
+            constraint._restore_seed_cursor_state(offsets)
+        self._restore_extra_mid_stage_state(state["optimizer"])
+        iteration = int(state["iteration"])
+        logger.info(f"{self.__class__.__name__}: resuming after iteration {iteration} from a mid-stage checkpoint")
+        return iteration
+
+    def _extra_mid_stage_state(self) -> dict[str, Any]:
+        """Optimizer-specific run state for a mid-stage checkpoint, beyond the shared state.
+
+        Returns:
+            dict[str, Any]: JSON-safe state (empty by default).
+        """
+        return {}
+
+    def _restore_extra_mid_stage_state(self, state: dict[str, Any]) -> None:
+        """Restore ``_extra_mid_stage_state`` output.
+
+        Args:
+            state (dict[str, Any]): Saved optimizer-specific state.
+        """
+        del state
 
     def _save_progress_snapshot(
         self,

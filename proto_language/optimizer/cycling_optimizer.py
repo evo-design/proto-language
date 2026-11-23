@@ -284,6 +284,7 @@ class CyclingOptimizerConfig(PlateauStopConfig):
         verbose (bool): Whether to print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+        checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
 
         plateau_patience (int | None): Non-improving cycles before stopping (the first sets the baseline); None disables it.
             Constraints here are filters, so the best energy is ``inf`` until a trajectory first
@@ -402,6 +403,7 @@ class CyclingOptimizer(Optimizer):
 
     config_class = CyclingOptimizerConfig
     config: CyclingOptimizerConfig
+    _mid_stage_checkpoint_refusal = "its pipelines keep per-cycle structures and a fold-seed RNG inside run()"
     _supports_early_stop = True
     _require_non_empty_constraints = False
 
