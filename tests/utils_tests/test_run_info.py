@@ -25,7 +25,9 @@ def test_collect_run_info_records_versions_and_tools(monkeypatch: pytest.MonkeyP
     git_state = {"git_sha": "abc123", "git_dirty": False, "git_unavailable": None}
     monkeypatch.setattr(run_info, "_git_state", lambda package_dir: git_state)
 
-    info = run_info.collect_run_info(["random-nucleotide-sample", "random-nucleotide-sample"])
+    recorded = run_info.StageTools(tools={"random-nucleotide-sample": "1.0.0"}, recorded=True)
+    declared = run_info.declared_stage_tools(["random-nucleotide-sample", "random-nucleotide-sample"])
+    info = run_info.collect_run_info([recorded, declared])
 
     # code_digest summarizes exactly the per-file hashes a checkpoint stores as code_version.
     code = run_info.code_version()
@@ -41,10 +43,13 @@ def test_collect_run_info_records_versions_and_tools(monkeypatch: pytest.MonkeyP
     }
     assert info["python"].count(".") == 2
     # The version outputs carry: the versions.yaml entry, plus "+dirty" if the toolkit source changed.
-    assert list(info["tools"]) == ["random-nucleotide-sample"]
-    assert info["tools"]["random-nucleotide-sample"].split("+")[0] == ToolRegistry.get_version(
-        "random-nucleotide-sample"
-    )
+    assert list(info["tools"]) == ["random-nucleotide-sample"], "duplicates collapse"
+    declared_version = info["tools"]["random-nucleotide-sample"]
+    assert declared_version.split("+")[0] == ToolRegistry.get_version("random-nucleotide-sample"), "later stage wins"
+    assert info["tools_by_stage"] == [
+        {"recorded": True, "tools": {"random-nucleotide-sample": "1.0.0"}},
+        {"recorded": False, "tools": {"random-nucleotide-sample": declared_version}},
+    ]
 
 
 def test_code_digest_changes_with_any_file_and_ignores_order() -> None:
@@ -55,9 +60,9 @@ def test_code_digest_changes_with_any_file_and_ignores_order() -> None:
     assert run_info.code_digest(files) != run_info.code_digest({**files, "d.py": "4444"})
 
 
-def test_collect_run_info_rejects_unknown_tool() -> None:
+def test_declared_stage_tools_rejects_unknown_tool() -> None:
     with pytest.raises(ValueError, match="Unknown tool"):
-        run_info.collect_run_info(["not-a-tool"])
+        run_info.declared_stage_tools(["not-a-tool"])
 
 
 @needs_git
