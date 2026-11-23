@@ -473,6 +473,32 @@ class TestRFD4Backend:
         assert spec.fixed_coordinates is None
         assert spec.hotspots is None
 
+    @pytest.mark.parametrize(("backbone_model", "implementation"), [("rfd4", "original"), ("rfdiffusion3", "foundry")])
+    def test_ligandmpnn_default_implementation_follows_backbone_model(
+        self, sample_pdb_content: str, backbone_model: str, implementation: str
+    ) -> None:
+        # rfd4-design leaves generated residues' B-factors NaN, which Foundry's LigandMPNN cannot
+        # write to PDB; the original implementation reads them, so it is the default with rfd4.
+        config = RFdiffusionMPNNBinderGeneratorConfig(
+            target_structure=sample_pdb_content, backbone_model=backbone_model, inverse_folding="ligandmpnn"
+        )
+        assert config.ligandmpnn_config is not None
+        assert config.ligandmpnn_config.implementation == implementation
+
+    def test_rfd4_refuses_foundry_ligandmpnn(self, sample_pdb_content: str) -> None:
+        foundry = LigandMPNNSampleConfig(implementation="foundry")
+        with pytest.raises(ValueError, match="NaN B-factors"):
+            RFdiffusionMPNNBinderGeneratorConfig(
+                target_structure=sample_pdb_content,
+                backbone_model="rfd4",
+                inverse_folding="ligandmpnn",
+                ligandmpnn_config=foundry,
+            )
+        # RFdiffusion3 backbones carry finite B-factors, so Foundry stays allowed there.
+        RFdiffusionMPNNBinderGeneratorConfig(
+            target_structure=sample_pdb_content, inverse_folding="ligandmpnn", ligandmpnn_config=foundry
+        )
+
     def test_rfd4_rejects_non_protein_target_chain(self, monkeypatch, sample_pdb_content: str) -> None:
         # The rigid group selects protein backbone atoms, so a DNA chain would be left free.
         _patch_rfd4(monkeypatch, sample_pdb_content, ["A", "B", "C"])
