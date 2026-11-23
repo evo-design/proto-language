@@ -21,7 +21,11 @@ from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.core import ConstraintOutput, Sequence
-from proto_language.generator.mpnn_mutation_generator import ProteinMPNNModelChoice
+from proto_language.generator.mpnn_mutation_generator import (
+    LIGANDMPNN_BUNDLED_CHECKPOINT,
+    ProteinMPNNModelChoice,
+    ligandmpnn_checkpoint_kwargs,
+)
 from proto_language.utils.base import BaseConfig, ConfigField
 
 MPNNSequenceProbabilityModel = Literal["ligandmpnn", "proteinmpnn"]
@@ -58,7 +62,8 @@ class MPNNSequenceProbabilityConfig(BaseConfig):
             used by LigandMPNN scoring.
         ligand_mpnn_model_type (LigandMPNNModelType): LigandMPNN implementation
             used for LigandMPNN scoring.
-        ligand_mpnn_checkpoint_path (str | None): Optional explicit LigandMPNN checkpoint path.
+        ligand_mpnn_model_checkpoint (str): LigandMPNN weights: ``"ligandmpnn"``, the published default of the
+            chosen model type, or a path to your own ``.pt`` checkpoint.
         seed (int | None): Optional random seed for MPNN scoring.
         device (str): Device for MPNN scoring, for example ``"cuda"``.
         verbose (bool): Whether to print MPNN scoring progress.
@@ -120,10 +125,11 @@ class MPNNSequenceProbabilityConfig(BaseConfig):
         title="LigandMPNN Model Type",
         description="LigandMPNN implementation used for scoring: Foundry-backed ligand_mpnn or original LigandMPNN.",
     )
-    ligand_mpnn_checkpoint_path: str | None = ConfigField(
-        default=None,
-        title="LigandMPNN Checkpoint Path",
-        description="Optional explicit LigandMPNN checkpoint path.",
+    ligand_mpnn_model_checkpoint: str = ConfigField(
+        default=LIGANDMPNN_BUNDLED_CHECKPOINT,
+        min_length=1,
+        title="LigandMPNN Model / Checkpoint",
+        description="LigandMPNN weights: bundled name ('ligandmpnn') or a path to a custom .pt checkpoint.",
     )
     seed: int | None = ConfigField(
         default=None,
@@ -402,8 +408,7 @@ def _run_score(
             scoring_config["use_side_chain_context"] = config.use_side_chain_context
         if "cutoff_for_score" in supported_fields:
             scoring_config["cutoff_for_score"] = config.cutoff_for_score
-        if "checkpoint_path" in supported_fields:
-            scoring_config["checkpoint_path"] = config.ligand_mpnn_checkpoint_path
+        scoring_config.update(ligandmpnn_checkpoint_kwargs(config.ligand_mpnn_model_checkpoint, supported_fields))
         output = run_ligandmpnn_score(
             inputs=LigandMPNNScoringInput(sequence_structure_pairs=[pair]),
             config=LigandMPNNScoringConfig(**scoring_config),

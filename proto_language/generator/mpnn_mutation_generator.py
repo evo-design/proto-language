@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal, final
 
 import numpy as np
@@ -31,6 +32,31 @@ from proto_language.utils.serialization import make_json_safe
 
 MPNNMutationModel = Literal["ligandmpnn", "proteinmpnn"]
 LigandMPNNModelType = Literal["ligand_mpnn", "original"]
+
+# LigandMPNN's bundled weights; any other LigandMPNN model_checkpoint is a path to your own .pt checkpoint.
+LIGANDMPNN_BUNDLED_CHECKPOINT = "ligandmpnn"
+
+
+def ligandmpnn_checkpoint_kwargs(model_checkpoint: str, supported_fields: Mapping[str, Any]) -> dict[str, str]:
+    """The LigandMPNN config keyword that selects ``model_checkpoint`` in the installed proto-tools.
+
+    proto-tools took ``checkpoint_path`` (``None`` for the bundled weights) before it moved to
+    one ``model_checkpoint`` field, so both are accepted until every install has the new field.
+
+    Args:
+        model_checkpoint (str): ``"ligandmpnn"`` or a path to your own ``.pt`` checkpoint.
+        supported_fields (Mapping[str, Any]): The LigandMPNN config class's ``model_fields``.
+
+    Returns:
+        dict[str, str]: Keyword arguments for the LigandMPNN config.
+    """
+    if "model_checkpoint" in supported_fields:
+        return {"model_checkpoint": model_checkpoint}
+    if "checkpoint_path" in supported_fields and model_checkpoint != LIGANDMPNN_BUNDLED_CHECKPOINT:
+        return {"checkpoint_path": model_checkpoint}
+    return {}
+
+
 MPNNMutationStructureSource = Literal["configured_structure_inputs", "proposal_structure"]
 ReplacementStrategy = Literal["sample", "argmax"]
 MutationRNGMode = Literal["derived_seed", "global"]
@@ -72,7 +98,8 @@ class MPNNMutationGeneratorConfig(BaseConfig):
         cutoff_for_score (float): Ligand-residue cutoff for LigandMPNN scoring.
         ligand_mpnn_model_type (LigandMPNNModelType): LigandMPNN implementation
             used for LigandMPNN scoring.
-        ligand_mpnn_checkpoint_path (str | None): Optional explicit LigandMPNN checkpoint path.
+        ligand_mpnn_model_checkpoint (str): LigandMPNN weights: ``"ligandmpnn"``, the published default of the
+            chosen model type, or a path to your own ``.pt`` checkpoint.
         ligand_mpnn_tool_seed (int | None): Optional seed passed directly to LigandMPNN scoring.
         rng_mode (MutationRNGMode): Random source for mutation-position and replacement sampling.
         rng_seed (int | None): Optional seed for rng_mode="global".
@@ -151,10 +178,11 @@ class MPNNMutationGeneratorConfig(BaseConfig):
         title="LigandMPNN Model Type",
         description="LigandMPNN implementation used for scoring: Foundry-backed ligand_mpnn or original LigandMPNN.",
     )
-    ligand_mpnn_checkpoint_path: str | None = ConfigField(
-        default=None,
-        title="LigandMPNN Checkpoint Path",
-        description="Optional explicit LigandMPNN checkpoint path.",
+    ligand_mpnn_model_checkpoint: str = ConfigField(
+        default=LIGANDMPNN_BUNDLED_CHECKPOINT,
+        min_length=1,
+        title="LigandMPNN Model / Checkpoint",
+        description="LigandMPNN weights: bundled name ('ligandmpnn') or a path to a custom .pt checkpoint.",
     )
     ligand_mpnn_tool_seed: int | None = ConfigField(
         default=None,
@@ -261,7 +289,7 @@ class MPNNMutationGenerator(Generator):
         self.use_side_chain_context = config.use_side_chain_context
         self.cutoff_for_score = config.cutoff_for_score
         self.ligand_mpnn_model_type = config.ligand_mpnn_model_type
-        self.ligand_mpnn_checkpoint_path = config.ligand_mpnn_checkpoint_path
+        self.ligand_mpnn_model_checkpoint = config.ligand_mpnn_model_checkpoint
         self.ligand_mpnn_tool_seed = config.ligand_mpnn_tool_seed
         self.rng_mode = config.rng_mode
         self.rng_seed = config.rng_seed
@@ -528,8 +556,7 @@ class MPNNMutationGenerator(Generator):
                 scoring_config["use_side_chain_context"] = self.use_side_chain_context
             if "cutoff_for_score" in supported_fields:
                 scoring_config["cutoff_for_score"] = self.cutoff_for_score
-            if "checkpoint_path" in supported_fields:
-                scoring_config["checkpoint_path"] = self.ligand_mpnn_checkpoint_path
+            scoring_config.update(ligandmpnn_checkpoint_kwargs(self.ligand_mpnn_model_checkpoint, supported_fields))
             result = run_ligandmpnn_score(
                 inputs=LigandMPNNScoringInput(sequence_structure_pairs=[pair]),
                 config=LigandMPNNScoringConfig(**scoring_config),

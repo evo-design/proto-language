@@ -17,6 +17,10 @@ from pydantic import field_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
+from proto_language.generator.mpnn_mutation_generator import (
+    LIGANDMPNN_BUNDLED_CHECKPOINT,
+    ligandmpnn_checkpoint_kwargs,
+)
 from proto_language.utils.base import BaseConfig, ConfigField
 
 LigandMPNNModelType = Literal["ligand_mpnn", "original"]
@@ -92,7 +96,8 @@ class LigandMPNNGeneratorConfig(BaseConfig):
         cutoff_for_score (float): Ligand-residue distance cutoff used
             by LigandMPNN. Default: ``8.0``.
 
-        checkpoint_path (str | None): Optional explicit LigandMPNN checkpoint path.
+        model_checkpoint (str): Weights: ``"ligandmpnn"``, the published default of the
+            chosen model type, or a path to your own ``.pt`` checkpoint.
         tool_seed (int | None): Optional seed passed directly to the LigandMPNN tool.
 
         batch_size (int): Number of sequences to process simultaneously on GPU.
@@ -179,10 +184,11 @@ class LigandMPNNGeneratorConfig(BaseConfig):
         title="LigandMPNN Ligand Cutoff",
         description="Ligand-residue distance cutoff (Å) used by LigandMPNN.",
     )
-    checkpoint_path: str | None = ConfigField(
-        default=None,
-        title="Checkpoint Path",
-        description="Optional explicit LigandMPNN checkpoint path.",
+    model_checkpoint: str = ConfigField(
+        default=LIGANDMPNN_BUNDLED_CHECKPOINT,
+        min_length=1,
+        title="Model / Checkpoint",
+        description="Bundled model name ('ligandmpnn') or a path to a custom .pt checkpoint.",
     )
     tool_seed: int | None = ConfigField(
         default=None,
@@ -290,7 +296,7 @@ class LigandMPNNGenerator(Generator):
         self.excluded_amino_acids = config.excluded_amino_acids
         self.use_side_chain_context = config.use_side_chain_context
         self.cutoff_for_score = config.cutoff_for_score
-        self.checkpoint_path = config.checkpoint_path
+        self.model_checkpoint = config.model_checkpoint
         self.tool_seed = config.tool_seed
         self.batch_size = config.batch_size
         self.device = config.device
@@ -360,8 +366,7 @@ class LigandMPNNGenerator(Generator):
             tool_config_kwargs["use_side_chain_context"] = self.use_side_chain_context
         if "cutoff_for_score" in supported_fields:
             tool_config_kwargs["cutoff_for_score"] = self.cutoff_for_score
-        if "checkpoint_path" in supported_fields:
-            tool_config_kwargs["checkpoint_path"] = self.checkpoint_path
+        tool_config_kwargs.update(ligandmpnn_checkpoint_kwargs(self.model_checkpoint, supported_fields))
         tool_config = LigandMPNNSampleConfig(**tool_config_kwargs)
 
         result = run_ligandmpnn_sample(
