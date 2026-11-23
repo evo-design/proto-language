@@ -25,7 +25,10 @@ from proto_language.constraint.protein_structure.dna_motif_specificity_constrain
 )
 from proto_language.constraint.protein_structure.dna_phosphate_contact_constraint import DNAPhosphateContactConfig
 from proto_language.constraint.protein_structure.ipsae_constraint import ProteinDNAIpsaeConfig
-from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
+from proto_language.constraint.protein_structure.structure_constraint_config import (
+    _NUCLEIC_ACID_REFUSALS,
+    StructureBasedConstraintConfig,
+)
 
 
 def test_protein_only_predictor_rejected_with_a_reason() -> None:
@@ -47,19 +50,21 @@ def test_chai1_rejected_because_its_wrapper_omits_dna() -> None:
         ProteinDNAIpsaeConfig(structure_tool="chai1")
 
 
-def _dna_constraint_configs() -> list[type[BaseModel]]:
-    """Configs of registered DNA constraints that narrow ``structure_tool`` to nucleic-acid predictors.
+def _dna_constraint_configs() -> list[type[StructureBasedConstraintConfig]]:
+    """Configs of registered constraints that narrow ``structure_tool`` to nucleic-acid predictors.
 
-    The generic ``structure-*`` constraints keep the full predictor list, since they also score
-    protein-only inputs, so only configs that redeclare ``structure_tool`` are collected.
+    A config counts when it redeclares ``structure_tool`` and keeps the base config's nucleic-acid
+    refusal reasons. Configs that narrow for another reason (AF2-binder-only losses, ipTM, an aligned
+    PAE matrix) set their own ``_refused_tool_reasons``, and the generic ``structure-*`` constraints
+    keep the full predictor list, so neither is collected.
     """
     base = StructureBasedConstraintConfig.model_fields["structure_tool"].annotation
     configs = {
         spec.config_model
         for spec in ConstraintRegistry.list_all()
-        if "dna" in (spec.supported_sequence_types or [])
-        and "structure_tool" in spec.config_model.model_fields
+        if issubclass(spec.config_model, StructureBasedConstraintConfig)
         and spec.config_model.model_fields["structure_tool"].annotation != base
+        and spec.config_model._refused_tool_reasons is _NUCLEIC_ACID_REFUSALS
     }
     return sorted(configs, key=lambda config: config.__name__)
 

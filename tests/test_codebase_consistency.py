@@ -166,6 +166,41 @@ def test_structure_preparation_users_declare_its_tools():
     assert {"metal3d-probability", "mpnn-mutation"} <= set(users)
 
 
+def test_structure_tool_choices_are_in_tools_called():
+    """Every constraint with a ``structure_tool`` lists the tools each offered choice can call.
+
+    Configs narrow ``structure_tool`` to the predictors a constraint can run, so the choices are the
+    contract: ``auto`` can resolve to ESMFold2 or (for ligand chains) Boltz-2, a predictor to its
+    ``-prediction`` tool, and the AF2 binder backend to its de novo or template-redesign gradient tool.
+    """
+    from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
+
+    from proto_language.constraint.protein_structure.structure_constraint_config import (
+        AUTO_DEFAULT_TOOL,
+        AUTO_LIGAND_TOOL,
+    )
+
+    af2_binder_tools = {"alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"}
+    # The distogram loss compares against a binder template, so only the redesign tool can run.
+    only_redesign = {"structure-distogram-cce"}
+    checked, missing = [], {}
+    for spec in ConstraintRegistry.list_all():
+        field = spec.config_model.model_fields.get("structure_tool")
+        if field is None:
+            continue
+        checked.append(spec.key)
+        expected: set[str] = set()
+        for choice in get_args(field.annotation):
+            predictors = [AUTO_DEFAULT_TOOL, AUTO_LIGAND_TOOL] if choice == "auto" else [choice]
+            expected |= {f"{tool}-prediction" for tool in predictors if tool in SP_TOOL_MAP}
+            if choice == "alphafold2_binder":
+                expected |= {"alphafold2-binder-redesign-gradient"} if spec.key in only_redesign else af2_binder_tools
+        if expected - set(spec.tools_called):
+            missing[spec.key] = sorted(expected - set(spec.tools_called))
+    assert {"protein-dna-ipsae", "structure-rmsd", "structure-plddt", "structure-contact"} <= set(checked)
+    assert not missing, f"tools_called omits tools an offered structure_tool can call: {missing}"
+
+
 def test_constraint_categories_are_snake_case():
     """Registered constraint categories must be snake_case (``^[a-z_]+$``), no whitespace."""
     offenders = [

@@ -4,7 +4,7 @@ supporting multiple structure prediction tools (ESMFold, ESMFold2, AlphaFold3, B
 """
 
 from logging import getLogger
-from typing import Literal
+from typing import ClassVar, Literal
 
 from proto_tools import (
     Complex,
@@ -124,6 +124,20 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
     """
 
     # Target specification (mutually exclusive):
+    _refused_tool_reasons: ClassVar[dict[str, str]] = {
+        "alphafold2_binder": (
+            "cannot fold structures for similarity scoring: the AF2 binder backend designs against a fixed "
+            "target and cannot fold proposals or targets; use 'alphafold2' or another predictor"
+        )
+    }
+
+    structure_tool: Literal[
+        "auto", "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"
+    ] = ConfigField(
+        title="Structure Prediction Tool",
+        default="auto",
+        description="Predictor that folds proposals and targets; the AF2 binder backend is refused.",
+    )
     target_chains: tuple[str, ...] | Complex | None = ConfigField(
         title="Target Chains",
         default=None,
@@ -164,16 +178,6 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
         provided = sum(s is not None for s in sources)
         if provided != 1:
             raise ValueError("Exactly one of 'target_chains' or 'target_structure' must be provided.")
-        return self
-
-    @model_validator(mode="after")
-    def reject_binder_backend(self) -> "StructureSimilarityConfig":
-        """Reject the AF2 binder backend, which ``predict_structures`` cannot run."""
-        if self.structure_tool == "alphafold2_binder":
-            raise ValueError(
-                "structure_tool='alphafold2_binder' cannot fold structures for similarity scoring; "
-                "use 'alphafold2' or another predictor."
-            )
         return self
 
 
@@ -349,6 +353,7 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str:
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "pymol-rmsd-alignment",
@@ -439,6 +444,7 @@ def _count_pdb_chains(pdb_text: str) -> int:
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "tmalign-alignment",

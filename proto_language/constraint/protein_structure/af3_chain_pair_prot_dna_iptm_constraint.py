@@ -251,6 +251,7 @@ def _select_chain_pair_iptm(
     ),
     uses_gpu=True,
     tools_called=[
+        "esmfold2-prediction",
         "alphafold3-prediction",
         "boltz2-prediction",
         "protenix-prediction",
