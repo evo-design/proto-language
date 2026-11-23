@@ -6,6 +6,7 @@ import pytest
 from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
 from pydantic import BaseModel, ValidationError
 
+from proto_language.constraint import ConstraintRegistry
 from proto_language.constraint.protein_structure.af3_chain_pair_prot_dna_iptm_constraint import (
     AF3ChainPairProtDNAIPTMConfig,
 )
@@ -24,6 +25,7 @@ from proto_language.constraint.protein_structure.dna_motif_specificity_constrain
 )
 from proto_language.constraint.protein_structure.dna_phosphate_contact_constraint import DNAPhosphateContactConfig
 from proto_language.constraint.protein_structure.ipsae_constraint import ProteinDNAIpsaeConfig
+from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
 
 
 def test_protein_only_predictor_rejected_with_a_reason() -> None:
@@ -45,18 +47,30 @@ def test_chai1_rejected_because_its_wrapper_omits_dna() -> None:
         ProteinDNAIpsaeConfig(structure_tool="chai1")
 
 
-_DNA_CONSTRAINT_CONFIGS = [
-    AF3OffTargetIPTMSpecificityConfig,
-    ConsensusSpecificityConfig,
-    DBPDesignMetricsConfig,
-    DNABaseContactQualityConfig,
-    DNAMotifContactCountConfig,
-    NAMPNNMotifSpecificityConfig,
-    DeepPBSMotifSpecificityConfig,
-    DNAPhosphateContactConfig,
-    ProteinDNAIpsaeConfig,
-    AF3ChainPairProtDNAIPTMConfig,
-]
+def _dna_constraint_configs() -> list[type[BaseModel]]:
+    """Configs of registered DNA constraints that narrow ``structure_tool`` to nucleic-acid predictors.
+
+    The generic ``structure-*`` constraints keep the full predictor list, since they also score
+    protein-only inputs, so only configs that redeclare ``structure_tool`` are collected.
+    """
+    base = StructureBasedConstraintConfig.model_fields["structure_tool"].annotation
+    configs = {
+        spec.config_model
+        for spec in ConstraintRegistry.list_all()
+        if "dna" in (spec.supported_sequence_types or [])
+        and "structure_tool" in spec.config_model.model_fields
+        and spec.config_model.model_fields["structure_tool"].annotation != base
+    }
+    return sorted(configs, key=lambda config: config.__name__)
+
+
+_DNA_CONSTRAINT_CONFIGS = _dna_constraint_configs()
+
+
+def test_dna_constraint_configs_are_collected() -> None:
+    """The registry scan finds the narrowed DNA configs, so the predictor check below is not vacuous."""
+    assert ProteinDNAIpsaeConfig in _DNA_CONSTRAINT_CONFIGS
+    assert len(_DNA_CONSTRAINT_CONFIGS) >= 10
 
 
 @pytest.mark.parametrize("config_class", _DNA_CONSTRAINT_CONFIGS)
