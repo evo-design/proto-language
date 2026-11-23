@@ -105,13 +105,14 @@ Layout:
 ├── optimization.<fmt>
 ├── sequences.fasta
 ├── run_info.json    Program.export only: code versions (see Run Info)
+├── program.json     Program.export only: the program definition (see Program Definition)
 └── assets/
     ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}
     ├── res{i}_con{c}_seg{s}_logits.npy
     └── *.csv        nested row-shaped metadata sidecars
 ```
 
-Supported table formats are `csv`, `tsv`, `json`, and `xlsx`. For `xlsx`, the four tables are sheets in `<export-dir>/results.xlsx`; `sequences.fasta`, `run_info.json`, and `assets/` are still written separately. Empty tables are materialized as empty files for non-XLSX formats.
+Supported table formats are `csv`, `tsv`, `json`, and `xlsx`. For `xlsx`, the four tables are sheets in `<export-dir>/results.xlsx`; `sequences.fasta`, `run_info.json`, `program.json`, and `assets/` are still written separately. Empty tables are materialized as empty files for non-XLSX formats.
 
 Useful public helpers:
 
@@ -151,6 +152,18 @@ A stage cut short by `run(deadline=...)` is not checkpointed, so resume reruns i
 - `tools` maps every `tools_called` key of the program's registered constraints, generators, and optimizers to the toolkit version its outputs carry as `tool_version`, including the `+dirty` suffix (`proto-tools/notes/versioning.md`). Unregistered components (ad-hoc `Constraint(function=...)`) and tools reached outside `tools_called`, such as a cycling pipeline's folding calls, are not listed; an unknown key raises.
 
 An export records the process that exports, so an export after a resume that warned about differing code records only the current code; the warning is in the log.
+
+## Program Definition
+
+`Program.export` also writes `program.json`, the program as it was configured, in the `constructs` / `optimization_stages` format the proto-language API parses and `examples/jsons/` uses (`serialize_program` in `proto_language/utils/program_json.py`):
+
+- Segments are named `construct{i}-segment{j}`; generators, constraints, and single-segment optimizers reference them by that id.
+- Each generator, constraint, and optimizer appears by registry key with its **full** config, defaults included, so the file states every setting, for example a constraint's `structure_tool` even when it was left at its default. A constraint also carries its `backward_config`, `label`, `threshold`, and `weight` where set.
+- The top level carries `num_results`, `verbose`, and the program `seed`. Optimizer configs show the seed each stage was given, which a program seed derives.
+- Credential fields (proto-tools `ConfigField(credential=...)`, such as `ncbi_api_key`) are left out at every depth. They fall back to environment variables, so dumping them would copy secrets into the export; a loader that omits them reads the environment again.
+- An unregistered component (an ad-hoc `Constraint(function=...)`) is written with `"key": null` and its `"function"` (module and name). It is recorded but cannot be parsed back; `serialize_program(program)` (strict, the default) raises on one instead.
+
+Together with `run_info.json`, it answers which predictor and settings produced a result and at which code version.
 
 ## Persistent Storage
 
