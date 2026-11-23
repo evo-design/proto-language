@@ -19,6 +19,18 @@ python .github/scripts/validate_exports.py --verbose  # export-chain consistency
 
 Follow [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup) for the editable install of `proto-language` plus the `proto-tools` submodule. It is the source of truth; don't duplicate setup steps here.
 
+### Which Checkout the Environment Imports
+
+`pip install -e` records an absolute path, so an environment imports the checkout it was last installed from, whichever directory you run from. A shared environment such as the `proto-language` conda env may therefore import another clone or worktree, with a different proto-tools submodule pin. Check at the start of a session and after switching branch or worktree:
+
+```bash
+python -c "import proto_language, proto_tools; print(proto_language.__file__, proto_tools.__file__)"
+```
+
+Both paths should sit inside the checkout you are editing (`<checkout>/proto_language/` and `<checkout>/proto-tools/proto_tools/`). The symptoms of a mismatch do not point at the cause: an `ImportError` for a module plainly present in your tree (for example `No module named 'proto_tools.tools.masked_models.codonfm'`, raised because the env imports a different clone whose proto-tools has no CodonFM), a Pydantic error about a model you never touched, or a fix that has no effect. The file paths in the traceback name the checkout that was actually imported.
+
+Fix it by installing this checkout (`pip install -e ".[dev]"`, then `pip install -e "./proto-tools[dev]"`, as in CONTRIBUTING.md), or by using an environment of your own. Installing into a shared environment repoints it for everyone who uses it. Do not prepend `PYTHONPATH`: setuptools' editable finders stay installed after `sys.path`, so any module your tree lacks still imports from the other checkout (an editable `proto_language.storage` namespace left from an old layout, or a package you never put on the path, such as an editable `proto_training`), mixing two trees in one process. `run_info.json` records the checkout a run actually imported (`notes/filesystem.md`, Run Info).
+
 ## Submodule Sync
 
 `proto-tools` is a git submodule tracking `main` (`.gitmodules` sets `branch = main`, `ignore = dirty`).
@@ -72,6 +84,8 @@ git worktree add ../proto-language-feature feature-branch
 cd ../proto-language-feature
 git submodule update --init --recursive
 ```
+
+A new worktree is not what your environment imports until you install it or use an environment of its own; check with the command in [Which Checkout the Environment Imports](#which-checkout-the-environment-imports).
 
 Submodule (independent of any parent worktree):
 

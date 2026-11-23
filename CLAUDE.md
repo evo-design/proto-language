@@ -21,8 +21,25 @@ repo instructions, notes, tests, and CI.
 
 ## Development Setup
 
-Use the `proto-language` conda environment setup from `README.md`. 
+Use the `proto-language` conda environment setup from `README.md`.
 Project configurations live in `pyproject.toml`.
+
+At the start of a session, and after switching branch or worktree, confirm the
+environment imports the checkout you are editing:
+
+```bash
+python -c "import proto_language, proto_tools; print(proto_language.__file__, proto_tools.__file__)"
+```
+
+`pip install -e` records an absolute path, so a shared environment (such as the
+`proto-language` conda env) imports whichever clone or worktree was installed
+last, together with that checkout's proto-tools submodule pin. The symptoms do
+not point at the cause: expect an `ImportError` for a module plainly present in
+your tree (e.g. `No module named 'proto_tools.tools.masked_models.codonfm'`), or
+a `pydantic` error about a model you never touched. Fix it by installing this
+checkout (see `notes/dev.md`), not by prepending `PYTHONPATH`: the editable
+finders stay active, so modules missing from your tree still import from the
+other checkout and both trees end up in one process.
 
 See `notes/dev.md` for setup, submodules, export validation, and CI. See
 `notes/testing.md` for markers, fixtures, placement, and mocks.
