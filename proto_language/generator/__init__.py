@@ -15,6 +15,12 @@ from proto_language.generator.gradient_guided_mutation_generator import (
     GradientGuidedMutationGenerator,
     GradientGuidedMutationGeneratorConfig,
 )
+from proto_language.generator.iglm_generator import (
+    IgLMGenerator,
+    IgLMGeneratorConfig,
+    IgLMInfillGenerator,
+    IgLMInfillGeneratorConfig,
+)
 from proto_language.generator.ligandmpnn_generator import LigandMPNNGenerator, LigandMPNNGeneratorConfig
 from proto_language.generator.mpnn_mutation_generator import MPNNMutationGenerator, MPNNMutationGeneratorConfig
 from proto_language.generator.msa_generator import MSAGenerator, MSAGeneratorConfig
@@ -70,6 +76,8 @@ __all__ = [
     "ESM3GeneratorConfig",
     "GradientGuidedMutationGenerator",
     "GradientGuidedMutationGeneratorConfig",
+    "IgLMInfillGenerator",
+    "IgLMInfillGeneratorConfig",
     "MPNNMutationGenerator",
     "MPNNMutationGeneratorConfig",
     "MSAGenerator",
@@ -85,6 +93,8 @@ __all__ = [
     "Evo1GeneratorConfig",
     "Evo2Generator",
     "Evo2GeneratorConfig",
+    "IgLMGenerator",
+    "IgLMGeneratorConfig",
     "ProGen2Generator",
     "ProGen2GeneratorConfig",
     "ProGen3Generator",

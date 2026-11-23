@@ -1198,8 +1198,15 @@ class TestOptimizerRegistry:
     """Tests for OptimizerRegistry metadata fields."""
 
     def test_beam_search_compatible_generators_match_autoregressive(self):
+        # IgLM picks each chain's length and discards candidates that hit its token budget, so it
+        # cannot extend a beam by a fixed number of residues.
+        not_beam_searchable = {"iglm"}
         spec = OptimizerRegistry.get("beam-search")
-        autoregressive_keys = sorted(s.key for s in GeneratorRegistry.list_all() if s.category == "autoregressive")
+        autoregressive_keys = sorted(
+            s.key
+            for s in GeneratorRegistry.list_all()
+            if s.category == "autoregressive" and s.key not in not_beam_searchable
+        )
         assert sorted(spec.compatible_generators) == autoregressive_keys
 
     def test_general_optimizers_accept_all_generators(self):
