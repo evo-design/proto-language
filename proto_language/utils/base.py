@@ -70,8 +70,9 @@ class BaseOptimizerConfig(BaseConfig):
 
     Optimizer instances single-source their effective ``seed`` from this config.
     Program-level seeds overwrite this field with optimizer-specific child
-    seeds during program initialization. Generators and constraints have no
-    ``seed`` field of their own; they inherit this seed at run time.
+    seeds during program initialization. Generators and constraints derive their
+    seeds from it at run time; any ``seed`` field in their own configs is
+    overwritten when a seed is set (see ``notes/seeding.md``).
 
     Attributes:
         seed (int | None): Random seed for reproducible optimization, generator,
