@@ -20,6 +20,9 @@ behavior.
 - `error-handling.md`: when to raise vs. return a worst-score output inside
   `Constraint.evaluate`, `Generator.sample`, `Optimizer.run`, and their helpers.
 - `filesystem.md`: where files live and where runtime artifacts are written.
+- `seeding.md`: how a program seed flows to optimizers, generators, and
+  constraints, how per-call seeds advance, what a seed does and does not
+  reproduce, and how resume interacts with seeds.
 
 ## Contributing
 

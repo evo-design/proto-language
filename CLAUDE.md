@@ -14,6 +14,7 @@ repo instructions, notes, tests, and CI.
   - `notes/batching.md`: batching across pools, generators, constraints, scorers, backends.
   - `notes/error-handling.md`: raise vs. worst-score contracts in evaluate/sample/run.
   - `notes/filesystem.md`: where files live and where runtime artifacts are written.
+  - `notes/seeding.md`: how program seeds reach components, what they reproduce, and resume.
   - `notes/testing.md`: markers, fixtures, placement, mocks, and component coverage.
   - `notes/biological-design-loop.md`, `notes/planning-quick-reference.md`,
     `notes/component-planning-example.md`: design-planning guidance and a worked example.
@@ -89,7 +90,8 @@ check field titles/descriptions and docstrings repo-wide), `ruff check`,
 - Framework helpers raise by default. Per-proposal failures inside a scoring
   batch may soft-fail only when the local contract allows it. See
   `notes/error-handling.md`.
-- Program-level seeds own run determinism and derive downstream seeds.
+- Program-level seeds own run determinism and derive downstream seeds. See
+  `notes/seeding.md`.
 - Multi-stage programs reuse the same construct objects by identity across
   optimizers.
 

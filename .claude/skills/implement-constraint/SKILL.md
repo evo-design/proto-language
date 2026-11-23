@@ -365,6 +365,13 @@ Constraints that call GPU tools should include `batch_size` in their config and 
 through to the tool config. The tool layer handles the actual batching loop — constraints
 should NOT implement their own sequence chunking. Default `batch_size = 1` for safety.
 
+### Seeding Note
+
+Constraints have no seed stream. A seeded optimizer overwrites every `seed` field (and sets
+every `seeds` list to `[seed]`) in the constraint's configs, nested proto-tools configs
+included, once per run, so a stochastic tool sees the same seed on every evaluation. See
+`notes/seeding.md` for the per-evaluation `_evaluation_seed_offset` pattern.
+
 ## Export Chain
 
 1. **Category `__init__.py`**: `proto_language/constraint/{category}/__init__.py`
