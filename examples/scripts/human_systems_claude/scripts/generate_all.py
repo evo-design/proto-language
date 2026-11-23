@@ -26,6 +26,35 @@ sys.path.insert(0, PROJECT_ROOT)
 # Import stoichiometry directly to avoid loading heavy dependencies
 from lib.stoichiometry import get_stoichiometry
 
+# lib/base_program.py folds every protein with ESMFold while building a program, and proto-tools rejects
+# chains longer than this (ESMFoldInput.validate_complexes in proto_tools/.../esmfold/esmfold.py). Rows
+# with a longer protein would crash before their first step, so they get no config or program and are
+# listed under the manifest's excluded_programs instead.
+ESMFOLD_MAX_RESIDUES = 2400
+REPO_ROOT = os.path.abspath(os.path.join(PROJECT_ROOT, "..", "..", ".."))
+HUMAN_GENES_TSV = os.path.join(REPO_ROOT, "examples", "data", "human_genes.tsv")
+HUMAN_GENES_FASTA = os.path.join(REPO_ROOT, "examples", "data", "human_genes.fasta")
+
+
+def load_protein_lengths() -> dict[str, int]:
+    """Map each gene symbol to its UniProt sequence length, as lib/base_program.py resolves sequences.
+
+    Returns:
+        dict[str, int]: Gene symbol to protein length for every gene in both the TSV and the FASTA.
+    """
+    gene_to_uniprot = dict(pd.read_csv(HUMAN_GENES_TSV, sep="\t")[["From", "Entry"]].itertuples(index=False))
+    uniprot_lengths: dict[str, int] = {}
+    uniprot_id = None
+    with open(HUMAN_GENES_FASTA) as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith(">"):
+                uniprot_id = line.split("|")[1]
+                uniprot_lengths[uniprot_id] = 0
+            elif uniprot_id is not None:
+                uniprot_lengths[uniprot_id] += len(line)
+    return {gene: uniprot_lengths[u] for gene, u in gene_to_uniprot.items() if u in uniprot_lengths}
+
 # Marker used to detect manual modifications
 # This is the exact content of the default constraint function body (without leading indent on first line)
 DEFAULT_CONSTRAINT_BODY = """constraints = []
@@ -437,8 +466,10 @@ def main():
     df_complexes["Category"] = df_complexes["Category"].ffill()
 
     # Generate configs and programs for each row
+    protein_lengths = load_protein_lengths()
     generated = []
     skipped_modified = []
+    excluded = []
 
     for row_idx, row in df_complexes.iterrows():
         # Skip rows without complexes
@@ -451,6 +482,21 @@ def main():
         # Skip if no genes
         if not config["all_gene_ids"]:
             print(f"Skipping row {row_idx} ({filename_base}): no genes parsed")
+            continue
+
+        too_long = [
+            (gene, protein_lengths[gene])
+            for gene in dict.fromkeys(config["all_gene_ids"])
+            if protein_lengths.get(gene, 0) > ESMFOLD_MAX_RESIDUES
+        ]
+        if too_long:
+            lengths = ", ".join(f"{gene} is {length} residues" for gene, length in too_long)
+            reason = (
+                f"{lengths}; lib/base_program.py folds each protein with ESMFold, "
+                f"which proto-tools caps at {ESMFOLD_MAX_RESIDUES}"
+            )
+            print(f"Excluding row {row_idx} ({filename_base}): {reason}")
+            excluded.append({"filename_base": filename_base, "reason": reason})
             continue
 
         config_path = os.path.join(configs_dir, f"{filename_base}.json")
@@ -519,6 +565,7 @@ def main():
                     "source_excel": os.path.abspath(args.excel),
                     "total_programs": len(generated),
                     "programs": generated,
+                    "excluded_programs": excluded,
                 },
                 f,
                 indent=2,
@@ -530,6 +577,7 @@ def main():
     print(f"Total programs: {len(generated)}")
     print(f"  - Regenerated: {sum(1 for g in generated if g.get('script_regenerated', True))}")
     print(f"  - Skipped (custom modifications): {len(skipped_modified)}")
+    print(f"Excluded (protein over ESMFold's {ESMFOLD_MAX_RESIDUES}-residue cap): {len(excluded)}")
     print(f"Total genes across all programs: {sum(g['n_genes'] for g in generated)}")
     print(f"Total complexes across all programs: {sum(g['n_complexes'] for g in generated)}")
 

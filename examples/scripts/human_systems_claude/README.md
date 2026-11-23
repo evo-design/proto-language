@@ -73,7 +73,7 @@ cd ~/proto-language
 ./examples/scripts/human_systems_claude/slurm/submit_all.sh --range 0-10
 ```
 
-Four programs are listed under `excluded_programs` in `manifest.json` instead of `programs`, so they are not submitted: each contains a protein longer than 2400 residues (MTOR, NIPBL, BRCA2, PRKDC), and `lib/base_program.py` folds every protein with ESMFold, which proto-tools caps at 2400 residues. `generate_all.py` does not know about this exclusion, so remove these entries from `programs` again after regenerating the manifest.
+`generate_all.py` skips any row with a protein longer than 2,400 residues (`ESMFOLD_MAX_RESIDUES`): `lib/base_program.py` folds every protein with ESMFold while building the program, and proto-tools rejects longer chains. Those rows get no config or program and are listed with the reason under `excluded_programs` in `manifest.json`. Today that is four rows (MTOR 2,549; NIPBL 2,804; BRCA2 3,418; PRKDC 4,128 residues). On an 80 GB H100, ESMFold itself runs out of memory on BRCA2 and PRKDC, and folds MTOR and NIPBL only at 12–15 minutes each, far too slow for a design loop; running them would need per-domain folding windows instead of whole-chain folds.
 
 ## Multiple Design Runs
 
