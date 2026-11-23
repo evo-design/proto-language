@@ -44,7 +44,8 @@
                 }
               }
             ],
-            "model_type": "original",
+            "implementation": "original",
+            "model_checkpoint": "ligandmpnn_v_32_020_25",
             "temperature": 0.5,
             "excluded_amino_acids": ["C"],
             "use_side_chain_context": true,
@@ -80,7 +81,8 @@
             "score_source": "proposal_metadata",
             "use_side_chain_context": true,
             "cutoff_for_score": 20.0,
-            "ligand_mpnn_model_type": "original",
+            "ligand_mpnn_implementation": "original",
+            "ligand_mpnn_model_checkpoint": "ligandmpnn_v_32_020_25",
             "device": "cuda",
             "verbose": false
           }
@@ -145,7 +147,8 @@
             "replacement_temperature": 1.0,
             "use_side_chain_context": true,
             "cutoff_for_score": 20.0,
-            "ligand_mpnn_model_type": "original",
+            "ligand_mpnn_implementation": "original",
+            "ligand_mpnn_model_checkpoint": "ligandmpnn_v_32_020_25",
             "ligand_mpnn_tool_seed": 0,
             "rng_mode": "global",
             "rng_seed": 0,
@@ -154,7 +157,8 @@
               "mode": "ligandmpnn_pack_from_proposal",
               "chain_ids": ["X"],
               "ligandmpnn_pack_config": {
-                "model_type": "original",
+                "implementation": "original",
+                "model_checkpoint": "ligandmpnn_v_32_020_25",
                 "temperature": 0.5,
                 "use_side_chain_context": true,
                 "cutoff_for_score": 20.0,
@@ -193,7 +197,8 @@
             "score_source": "model",
             "use_side_chain_context": true,
             "cutoff_for_score": 20.0,
-            "ligand_mpnn_model_type": "original",
+            "ligand_mpnn_implementation": "original",
+            "ligand_mpnn_model_checkpoint": "ligandmpnn_v_32_020_25",
             "device": "cuda",
             "verbose": false
           }

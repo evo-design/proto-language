@@ -72,6 +72,8 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     """Build and run a de novo monomer or motif-scaffolding design program."""
     args = parse_args()
+    if (args.motif_structure is None) != (args.contig is None):
+        raise SystemExit("--motif-structure and --contig must be given together.")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s")
 
     # Only the config of the selected inverse-folding model is used.

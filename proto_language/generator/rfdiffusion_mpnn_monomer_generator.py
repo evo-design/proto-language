@@ -253,11 +253,13 @@ def _parse_contig(contig: str) -> list[tuple[str | None, int, int]]:
 
     Raises:
         ValueError: If a segment is malformed, a designed length is a range, a motif range
-            runs backwards, the contig contains a chain break, or it names no motif residues.
+            runs backwards or repeats a residue, the contig contains a chain break, or it names
+            no motif residues.
     """
     if "/" in contig:
         raise ValueError(f"contig {contig!r} has a chain break; motif scaffolding designs a single chain.")
     segments: list[tuple[str | None, int, int]] = []
+    seen: set[tuple[str, int]] = set()
     for raw in contig.split(","):
         token = raw.strip()
         if motif := _MOTIF_SEGMENT.match(token):
@@ -265,6 +267,10 @@ def _parse_contig(contig: str) -> list[tuple[str | None, int, int]]:
             end = int(motif.group(3) or start)
             if end < start:
                 raise ValueError(f"contig motif range {token!r} runs backwards.")
+            residues = {(motif.group(1), n) for n in range(start, end + 1)}
+            if residues & seen:
+                raise ValueError(f"contig motif range {token!r} repeats a residue already in the contig.")
+            seen |= residues
             segments.append((motif.group(1), start, end))
         elif designed := _DESIGNED_SEGMENT.match(token):
             low, high = int(designed.group(1)), int(designed.group(2) or designed.group(1))
@@ -284,8 +290,9 @@ def _parse_contig(contig: str) -> list[tuple[str | None, int, int]]:
 class _RFdiffusionMPNNMonomerBase(Generator):
     """Shared backbone -> inverse-folding pipeline for single-chain designs.
 
-    Subclasses choose the RFdiffusion3 spec and the positions held fixed through
-    ``_design_spec`` and ``_motif``, and may swap the backbone model by overriding ``_diffuse``.
+    Subclasses choose the RFdiffusion3 spec through ``_design_spec``; the motif-scaffolding
+    subclass also fills ``_motif`` with the positions the inverse-folding model holds fixed,
+    and may swap the backbone model by overriding ``_diffuse``.
 
     Attributes:
         batch_size (int): Number of sequences to generate per batch (always 1; the backbone
@@ -311,25 +318,16 @@ class _RFdiffusionMPNNMonomerBase(Generator):
         self.inverse_folding = config.inverse_folding
         self.rfdiffusion3_config = config.rfdiffusion3_config
         self.if_config: InverseFoldingToolConfig = config.inverse_folding_config
+        # Fixed residues of the designed chain as {1-indexed position: residue}; empty for a free design.
+        self._motif: dict[int, str] = {}
 
-    def _design_spec(self, length: int) -> RFdiffusion3DesignSpec:
-        """Return the RFdiffusion3 spec for one design of ``length`` residues.
-
-        Args:
-            length (int): Length of the designed chain (the segment length).
+    def _design_spec(self) -> RFdiffusion3DesignSpec:
+        """Return the RFdiffusion3 spec for one design of the assigned segment.
 
         Returns:
             RFdiffusion3DesignSpec: The spec sent to RFdiffusion3.
         """
         raise NotImplementedError
-
-    def _motif(self) -> dict[int, str]:
-        """Return the fixed residues of the designed chain as ``{1-indexed position: residue}``.
-
-        Returns:
-            dict[int, str]: Positions the inverse-folding model must keep and their residues.
-        """
-        return {}
 
     def _contig(self) -> str | None:
         """Return the contig recorded in proposal metadata, or ``None`` for a free design."""
@@ -339,11 +337,10 @@ class _RFdiffusionMPNNMonomerBase(Generator):
         """Keep the diffused backbone written onto each proposal."""
         return True
 
-    def _diffuse(self, length: int, num_backbones: int) -> list[Structure]:
-        """Diffuse RFdiffusion3 backbones for one design of ``length`` residues.
+    def _diffuse(self, num_backbones: int) -> list[Structure]:
+        """Diffuse RFdiffusion3 backbones for one design of the assigned segment.
 
         Args:
-            length (int): Length of the designed chain (the segment length).
             num_backbones (int): Number of backbones wanted.
 
         Returns:
@@ -352,9 +349,7 @@ class _RFdiffusionMPNNMonomerBase(Generator):
         # n_batches fans out enough backbones within diffusion_batch_size.
         n_batches = ceil(num_backbones / self.rfdiffusion3_config.diffusion_batch_size)
         rfd_config = self.rfdiffusion3_config.model_copy(update={"n_batches": n_batches, "seed": self._next_seed()})
-        rfd_output = run_rfdiffusion3(
-            inputs=RFdiffusion3Input(design_specs=[self._design_spec(length)]), config=rfd_config
-        )
+        rfd_output = run_rfdiffusion3(inputs=RFdiffusion3Input(design_specs=[self._design_spec()]), config=rfd_config)
         return [design.structure for design in list(rfd_output.designed_structures[0])[:num_backbones]]
 
     def _sample(self) -> None:
@@ -375,10 +370,10 @@ class _RFdiffusionMPNNMonomerBase(Generator):
                 seq.set_placeholder(length)
         self._validate_generator()
 
-        motif = self._motif()
+        motif = self._motif
         # One inverse-folding run per backbone, num_sequences_per_structure sequences each.
         num_backbones = ceil(num_proposals / self.if_config.num_sequences_per_structure)
-        backbones = self._diffuse(length, num_backbones)
+        backbones = self._diffuse(num_backbones)
 
         structure_inputs = [self._structure_input(backbone, length, motif) for backbone in backbones]
         design_sets = self._inverse_fold(structure_inputs)
@@ -502,16 +497,13 @@ class RFdiffusionMPNNMonomerGenerator(_RFdiffusionMPNNMonomerBase):
         >>> gen.sample()  # each proposal gets a 70-residue Caliby sequence and its backbone
     """
 
-    def _design_spec(self, length: int) -> RFdiffusion3DesignSpec:
+    def _design_spec(self) -> RFdiffusion3DesignSpec:
         """Return an unconditional RFdiffusion3 spec of the segment's length.
-
-        Args:
-            length (int): Length of the designed chain (the segment length).
 
         Returns:
             RFdiffusion3DesignSpec: A ``length``-only spec.
         """
-        return RFdiffusion3DesignSpec(length=str(length))
+        return RFdiffusion3DesignSpec(length=str(self.segment.sequence_length))
 
 
 @generator(
@@ -545,6 +537,7 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
 
     Attributes:
         batch_size (int): Number of sequences to generate per batch (always 1).
+        design_length (int): Total designed-chain length the contig encodes.
 
     Example:
         >>> from proto_language.core import Segment
@@ -573,13 +566,14 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
         self.motif_structure = (
             motif_structure if isinstance(motif_structure, Structure) else Structure(structure=motif_structure)
         )
-        self._motif_residues = self._resolve_motif()
+        self._motif, self.design_length = self._resolve_motif()
 
-    def _resolve_motif(self) -> dict[int, str]:
+    def _resolve_motif(self) -> tuple[dict[int, str], int]:
         """Map each motif residue to its position in the designed chain.
 
         Returns:
-            dict[int, str]: ``{1-indexed design position: one-letter residue}``.
+            tuple[dict[int, str], int]: ``{1-indexed design position: one-letter residue}``
+                and the contig's total length.
 
         Raises:
             ValueError: If a motif chain or residue is missing from ``motif_structure``, or a
@@ -603,12 +597,7 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
                     raise ValueError(f"motif residue {chain_id}{residue_number} is not a standard amino acid.")
                 offset += 1
                 motif[offset] = residue
-        return motif
-
-    @property
-    def design_length(self) -> int:
-        """Total designed-chain length the contig encodes."""
-        return sum(end - start + 1 if chain else start for chain, start, end in _parse_contig(self.contig))
+        return motif, offset
 
     def assign(self, segments: Segment | Iterable[Segment]) -> None:
         """Assign the designed segment, whose length must equal the contig's total length.
@@ -626,11 +615,8 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
                 f"{self.segment.sequence_length}."
             )
 
-    def _design_spec(self, length: int) -> RFdiffusion3DesignSpec:  # noqa: ARG002 -- length is the contig's
+    def _design_spec(self) -> RFdiffusion3DesignSpec:
         """Return the motif-conditioned RFdiffusion3 spec.
-
-        Args:
-            length (int): Length of the designed chain (checked against the contig at assign).
 
         Returns:
             RFdiffusion3DesignSpec: The input structure and contig.
@@ -660,32 +646,23 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
             known_sequence=selections,
         )
 
-    def _diffuse(self, length: int, num_backbones: int) -> list[Structure]:
+    def _diffuse(self, num_backbones: int) -> list[Structure]:
         """Diffuse motif scaffolds with the selected backbone model.
 
         Args:
-            length (int): Length of the designed chain (the segment length).
             num_backbones (int): Number of backbones wanted.
 
         Returns:
             list[Structure]: At most ``num_backbones`` backbones.
         """
         if self.backbone_model != "rfd4":
-            return super()._diffuse(length, num_backbones)
+            return super()._diffuse(num_backbones)
         assert self.rfd4_config is not None  # noqa: S101 -- guaranteed by _default_rfd4_config
         rfd4_output = run_rfd4_design(
             inputs=RFD4Input(design_specs=[self._rfd4_spec()]),
             config=self.rfd4_config.model_copy(update={"num_replicates": num_backbones, "seed": self._next_seed()}),
         )
         return [design.structure for design in list(rfd4_output.designed_structures[0])[:num_backbones]]
-
-    def _motif(self) -> dict[int, str]:
-        """Return the motif residues by their designed-chain position.
-
-        Returns:
-            dict[int, str]: Positions the inverse-folding model must keep and their residues.
-        """
-        return self._motif_residues
 
     def _contig(self) -> str:
         """Return the contig recorded in proposal metadata."""
