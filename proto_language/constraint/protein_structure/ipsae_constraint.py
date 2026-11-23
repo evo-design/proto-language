@@ -294,9 +294,8 @@ def protein_dna_ipsae_constraint(
        DNA chain(s) as the targets, reading the binder-target ipSAE.
     5. Score: 0.0 (best) when ipSAE >= ``desired_ipsae``, 1.0 (worst) when 0.
 
-    When the predictor does not surface the PAE matrix (e.g. ``include_pae_matrix``
-    is unsupported), this logs a warning and returns ``MAX_ENERGY`` with
-    ``ipsae_error`` metadata for that candidate.
+    A fold returned without the requested PAE matrix is a backend failure and
+    raises, as in ``protein-protein-ipsae``.
 
     **Supported tools**: any DNA-capable ``StructureBasedConstraintConfig``
     predictor that emits the per-residue PAE matrix (AlphaFold3 / Boltz2 /
@@ -312,6 +311,11 @@ def protein_dna_ipsae_constraint(
             better) with ``ipsae`` / ``desired_ipsae`` / ``binder_chain`` /
             ``target_chains`` / ``structure_tool`` / ``pdb_output`` metadata and
             the predicted Structure on slot 0.
+
+    Raises:
+        ValueError: If a candidate lacks a protein or a DNA sequence.
+        RuntimeError: If the predictor returns the wrong number of structures, or a
+            structure without the requested PAE matrix.
 
     Examples:
         Programming a protein-DNA operator complex with AlphaFold3:
@@ -349,13 +353,9 @@ def protein_dna_ipsae_constraint(
         targets = [chain_ids[i] for i in dna_indices]
 
         if structure_obj.metrics.get("pae") is None:
-            logger.warning(
-                "Candidate %d: PAE matrix unavailable from %s; returning worst ipSAE score.",
-                cand_idx,
-                config.structure_tool,
+            raise RuntimeError(
+                f"Candidate {cand_idx}: {config.structure_tool} returned no PAE matrix although it was requested."
             )
-            results.append(ConstraintOutput(score=MAX_ENERGY, metadata={"ipsae_error": "pae matrix unavailable"}))
-            continue
 
         ipsae_out = run_ipsae_scoring(
             IPSAEScoringInput(
