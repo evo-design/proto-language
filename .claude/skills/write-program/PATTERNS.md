@@ -160,7 +160,7 @@ optimizer = MCMCOptimizer(..., custom_logging=custom_logging)
 program.run()
 
 # Always writes a folder:
-# 4 tables + sequences.fasta + run_info.json (code and tool versions) + assets/ (PDBs, .npy, nested CSV sidecars, etc.)
+# 4 tables + sequences.fasta + run_info.json (code and tool versions) + program.json (full program definition) + assets/ (PDBs, .npy, nested CSV sidecars, etc.)
 program.export(path="./results/", format="csv")
 
 # xlsx produces a single results.xlsx workbook inside the folder

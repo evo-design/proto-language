@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
+from proto_tools.tools.tool_registry import ToolRegistry
 from proto_tools.utils.tool_pool import ToolPool
 from pydantic import BaseModel
 
@@ -72,8 +73,8 @@ from proto_language.utils.io import (
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
 from proto_language.utils.run_info import code_version as _code_version
-from proto_language.utils.run_info import collect_run_info
 from proto_language.utils.serialization import make_json_safe
 
 logger = logging.getLogger(__name__)
@@ -378,6 +379,9 @@ class Program:
 
         self.current_stage = 0
         self._stage_results: list[dict[str, Any]] = []
+        # Tools each stage called (ToolRegistry.record_calls), by stage index. A completed stage without an
+        # entry (restored from a checkpoint written before calls were recorded) falls back to declared tools.
+        self._stage_tool_calls: dict[int, dict[str, str | None]] = {}
         self._validate_program()
         logger.debug(f"Program initialized: optimizers={len(self.optimizers)}, constructs={len(self.constructs)}")
 
@@ -695,6 +699,7 @@ class Program:
         # Reset stage tracking for fresh run
         self.current_stage = 0
         self._stage_results = []
+        self._stage_tool_calls = {}
 
         # Restore initial state on re-run (first optimizer captures pre-pipeline state)
         if self.optimizers[0]._initial_state is not None:
@@ -790,27 +795,46 @@ class Program:
         safe = make_json_safe(fingerprint)
         return dict(json.loads(json.dumps(safe, default=str)))
 
-    def _collect_run_info(self) -> dict[str, Any]:
+    def _collect_run_info(self, stage: int | None = None) -> dict[str, Any]:
         """Return the code and tool versions behind this program's run, for ``export``.
 
-        Tools are those named in ``tools_called`` by the registry specs of the stages'
-        constraints, generators, and optimizers; unregistered components contribute none.
-        See ``proto_language.utils.run_info``.
+        Each completed stage up to ``stage`` (all of them when ``None``) contributes the tools it
+        called, recorded by ``run_stage``. A stage without a record (restored from a checkpoint
+        written before calls were recorded), or a program whose stages never ran through
+        ``run``/``run_stage``, falls back to the ``tools_called`` its registered components declare,
+        flagged ``recorded: false``. See ``proto_language.utils.run_info``.
+
+        Args:
+            stage (int | None): Last stage to include, as in ``export``.
 
         Returns:
-            dict[str, Any]: ``collect_run_info`` output for the program's tools.
+            dict[str, Any]: ``collect_run_info`` output for the program's stages.
         """
+        completed = len(self._stage_results) if stage is None else stage + 1
+        if completed == 0:
+            return collect_run_info([declared_stage_tools(self._declared_tools(opt)) for opt in self.optimizers])
+        return collect_run_info(
+            [
+                StageTools(tools=calls, recorded=True)
+                if (calls := self._stage_tool_calls.get(index)) is not None
+                else declared_stage_tools(self._declared_tools(self.optimizers[index]))
+                for index in range(completed)
+            ]
+        )
+
+    @staticmethod
+    def _declared_tools(optimizer: Optimizer) -> list[str]:
+        """Return the ``tools_called`` of a stage's registered optimizer, generators, and constraints."""
         from proto_language.constraint.constraint_registry import ConstraintRegistry
         from proto_language.generator.generator_registry import GeneratorRegistry
         from proto_language.optimizer.optimizer_registry import OptimizerRegistry
 
         specs: list[Any] = []
-        for opt in self.optimizers:
-            if (key := OptimizerRegistry.find_key(opt)) is not None:
-                specs.append(OptimizerRegistry.get(key))
-            specs += [GeneratorRegistry.get(k) for g in opt.generators if (k := GeneratorRegistry.find_key(g))]
-            specs += [ConstraintRegistry.get(k) for c in opt.constraints if (k := ConstraintRegistry.find_key(c))]
-        return collect_run_info(tool for spec in specs for tool in spec.tools_called or [])
+        if (key := OptimizerRegistry.find_key(optimizer)) is not None:
+            specs.append(OptimizerRegistry.get(key))
+        specs += [GeneratorRegistry.get(k) for g in optimizer.generators if (k := GeneratorRegistry.find_key(g))]
+        specs += [ConstraintRegistry.get(k) for c in optimizer.constraints if (k := ConstraintRegistry.find_key(c))]
+        return [tool for spec in specs for tool in spec.tools_called or []]
 
     def _write_checkpoint(
         self,
@@ -828,6 +852,7 @@ class Program:
             "energy_scores": self.optimizers[stage_index].energy_scores,
             "stage_results": self._stage_results,
             "histories": [opt.history for opt in self.optimizers[: stage_index + 1]],
+            "stage_tool_calls": self._saved_tool_calls(stage_index),
         }
         path = self._replace_checkpoint(checkpoint_dir, f"stage_{stage_index}.json", payload)
         logger.info(f"Checkpoint written: {path}")
@@ -861,6 +886,8 @@ class Program:
             "code_version": code_version,
             "stage_results": self._stage_results[:stage_index],
             "histories": [opt.history for opt in self.optimizers[:stage_index]],
+            # The last entry is the running stage's calls so far.
+            "stage_tool_calls": self._saved_tool_calls(stage_index),
             "in_progress": optimizer._mid_stage_state(iteration),
         }
         path = self._replace_checkpoint(checkpoint_dir, f"stage_{stage_index}_iter_{iteration}.json", payload)
@@ -868,6 +895,10 @@ class Program:
             f"Mid-stage checkpoint written: {path} (stage {stage_index + 1}/{len(self.optimizers)}, "
             f"iteration {iteration})"
         )
+
+    def _saved_tool_calls(self, stage_index: int) -> list[dict[str, str | None] | None]:
+        """Return the tool calls of stages ``0..stage_index`` for a checkpoint, None for an unrecorded stage."""
+        return [self._stage_tool_calls.get(index) for index in range(stage_index + 1)]
 
     @staticmethod
     def _replace_checkpoint(checkpoint_dir: Path, name: str, payload: dict[str, Any]) -> Path:
@@ -936,6 +967,9 @@ class Program:
                 f"Resuming {path} with different code than wrote it ({'; '.join(changes)}). The resume check "
                 "compares settings, not code, so the result may differ from an uninterrupted run."
             )
+        # A checkpoint written before tool calls were recorded has none; those stages fall back to declared tools.
+        saved_calls = payload.get("stage_tool_calls") or []
+        self._stage_tool_calls = {index: calls for index, calls in enumerate(saved_calls) if calls is not None}
         if "in_progress" in payload:
             self._load_mid_stage_checkpoint(path, payload)
             return
@@ -1033,56 +1067,64 @@ class Program:
             if stage_index > self.current_stage:
                 raise RuntimeError(f"Cannot skip to stage {stage_index}. Current stage is {self.current_stage}.")
 
-            # Re-running a previous stage: restore state from that stage's optimizer
-            if stage_index < self.current_stage:
-                # Use the target stage's initial state (captured before it ran)
-                self.optimizers[stage_index]._restore_initial_state()
-                self._stage_results = self._stage_results[:stage_index]
-                # Clear stale initial states from subsequent optimizers
-                for opt in self.optimizers[stage_index + 1 :]:
-                    opt._initial_state = None
             optimizer = self.optimizers[stage_index]
             # A stage resuming from a mid-stage checkpoint restores its stage-start pools (promoted and
             # initialized when it first ran) from the checkpoint instead.
             resuming = optimizer._resume_state is not None
-            if stage_index > 0 and stage_index == self.current_stage and not resuming:
-                # A re-run restores the already-promoted pool, so promote only on first run.
-                self._promote_candidates(stage_index - 1)
+            # Record every tool the stage calls (promotion included) for run_info.json.
+            with ToolRegistry.record_calls() as tool_calls:
+                # Re-running a previous stage: restore state from that stage's optimizer
+                if stage_index < self.current_stage:
+                    # Use the target stage's initial state (captured before it ran)
+                    optimizer._restore_initial_state()
+                    self._stage_results = self._stage_results[:stage_index]
+                    self._stage_tool_calls = {i: c for i, c in self._stage_tool_calls.items() if i < stage_index}
+                    # Clear stale initial states from subsequent optimizers
+                    for opt in self.optimizers[stage_index + 1 :]:
+                        opt._initial_state = None
+                elif stage_index > 0 and not resuming:
+                    # A re-run restores the already-promoted pool, so promote only on first run.
+                    self._promote_candidates(stage_index - 1)
+                # The running stage's entry is the live record, so a mid-stage checkpoint saves its calls
+                # so far; a stage resumed mid-stage starts from the calls saved before its checkpoint.
+                if resuming:
+                    tool_calls.update(self._stage_tool_calls.get(stage_index, {}))
+                self._stage_tool_calls[stage_index] = tool_calls
 
-            stage_label = f"Stage {stage_index + 1}/{len(self.optimizers)}"
-            logger.info(f"{stage_label}: {optimizer.__class__.__name__}")
-            if not resuming:
-                optimizer._initialize_sequence_pools()
+                stage_label = f"Stage {stage_index + 1}/{len(self.optimizers)}"
+                logger.info(f"{stage_label}: {optimizer.__class__.__name__}")
+                if not resuming:
+                    optimizer._initialize_sequence_pools()
 
-            # Clear stale constraint metadata from previous stages
-            self._clear_sequence_metadata()
+                # Clear stale constraint metadata from previous stages
+                self._clear_sequence_metadata()
 
-            stage_start = time.perf_counter()
-            optimizer._arm_stop(deadline if optimizer._supports_early_stop else None)
-            try:
-                optimizer.run()
-            finally:
-                optimizer._stop_deadline = None
-            if optimizer._resume_state is not None:
-                raise RuntimeError(
-                    f"{stage_label}: {optimizer.__class__.__name__}.run() ignored its mid-stage resume state"
-                )
-            stage_elapsed = time.perf_counter() - stage_start
-            if optimizer._stop_reason == "deadline":
-                logger.warning(f"{stage_label} cut short by the deadline; its results are partial")
-            elif optimizer._stop_reason == "plateau":
-                logger.info(f"{stage_label} stopped early: best energy plateaued")
+                stage_start = time.perf_counter()
+                optimizer._arm_stop(deadline if optimizer._supports_early_stop else None)
+                try:
+                    optimizer.run()
+                finally:
+                    optimizer._stop_deadline = None
+                if optimizer._resume_state is not None:
+                    raise RuntimeError(
+                        f"{stage_label}: {optimizer.__class__.__name__}.run() ignored its mid-stage resume state"
+                    )
+                stage_elapsed = time.perf_counter() - stage_start
+                if optimizer._stop_reason == "deadline":
+                    logger.warning(f"{stage_label} cut short by the deadline; its results are partial")
+                elif optimizer._stop_reason == "plateau":
+                    logger.info(f"{stage_label} stopped early: best energy plateaued")
 
-            stage_result = self.extract_results(optimizer.energy_scores)
+                stage_result = self.extract_results(optimizer.energy_scores)
 
-            if self.verbose:
-                self._log_stage_results(stage_index, stage_result["results"])
+                if self.verbose:
+                    self._log_stage_results(stage_index, stage_result["results"])
 
-            finite = [s for s in optimizer.energy_scores if math.isfinite(s)]
-            best_str = f"best_energy={min(finite):.4f}" if finite else "no proposals accepted"
-            logger.info(f"{stage_label} complete in {stage_elapsed:.1f}s, {best_str}")
+                finite = [s for s in optimizer.energy_scores if math.isfinite(s)]
+                best_str = f"best_energy={min(finite):.4f}" if finite else "no proposals accepted"
+                logger.info(f"{stage_label} complete in {stage_elapsed:.1f}s, {best_str}")
 
-            self._stage_results.append(stage_result)
+                self._stage_results.append(stage_result)
             self.current_stage = stage_index + 1
 
     @staticmethod
@@ -1117,7 +1159,6 @@ class Program:
             compute = self.compute
             return compute
 
-        from proto_tools.tools.tool_registry import ToolRegistry
         from proto_tools.utils.tool_pool import ToolPool
 
         if ToolRegistry.dispatch_backend_configured():
@@ -1308,6 +1349,7 @@ class Program:
             ├── optimization.<fmt>     one row per (timepoint, result) — from history
             ├── sequences.fasta
             ├── run_info.json          code and tool versions (see ``proto_language.utils.run_info``)
+            ├── program.json           the program definition: every component's key and full config
             ├── assets/
             │   ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}    seq.structure
             │   ├── res{i}_con{c}_seg{s}_logits.npy             seq.logits via np.save
@@ -1339,7 +1381,11 @@ class Program:
             constraints=constraints,
             project=project,
         )
-        (out / "run_info.json").write_text(json.dumps(self._collect_run_info(), indent=2) + "\n")
+        (out / "run_info.json").write_text(json.dumps(self._collect_run_info(stage), indent=2) + "\n")
+        from proto_language.utils.program_json import serialize_program
+
+        program_json = serialize_program(self, strict=False)
+        (out / "program.json").write_text(json.dumps(program_json, indent=2) + "\n")
         return out
 
     def to_dataframe(

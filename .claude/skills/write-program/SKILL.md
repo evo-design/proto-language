@@ -163,6 +163,10 @@ For detailed examples of common patterns, use the `Read` tool to load:
 
 Covers: multi-stage (Rejection Sampling -> MCMC), program-level num_results, stage candidate promotion, checkpoints/deadline/plateau stop, multi-segment (fixed flanks + variable region), multi-constraint protein design, gradient-based optimization (GradientOptimizer), incremental execution, custom logging, export results, and accessing results.
 
+## JSON Programs
+
+A program can also be written as JSON in the `constructs` / `optimization_stages` format (`examples/jsons/`): each component by registry key with its config, segments referenced by id. `proto-language program validate <file>` builds it without running (catches unknown keys, bad configs, dangling segment ids); `proto-language program run <file> --out <dir>` runs and exports it; `parse_program` / `serialize_program` in `proto_language/utils/program_json.py` convert in Python. Every export writes the program it ran as `program.json` in this format. See `notes/filesystem.md` (Program Definition).
+
 ## Validation Checklist
 
 Copy this and check off as you go:
