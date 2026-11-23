@@ -128,7 +128,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         reference_path (str): Path to the JSON reference margin mean/std distribution.
         na_mpnn_config (NAMPNNSpecificityConfig): Tool config for na-mpnn-specificity predictions.
         deeppbs_config (DeepPBSSpecificityConfig): Tool config for deeppbs-specificity predictions.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde']): Structure-prediction tool; defaults to a DNA-capable predictor.
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3']): Structure-prediction tool; defaults to a DNA-capable predictor.
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -138,6 +138,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
     target_motif: str = ConfigField(
@@ -179,7 +180,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         default_factory=DeepPBSSpecificityConfig,
         description="Tool config for deeppbs-specificity predictions.",
     )
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde"] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",

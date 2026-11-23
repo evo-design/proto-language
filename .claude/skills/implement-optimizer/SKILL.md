@@ -102,6 +102,7 @@ Summary of the workflow:
 | `config` | `Type[BaseModel]` | Yes | Pydantic config class |
 | `description` | `str` | Yes | What this optimizer does |
 | `uses_gpu` | `bool` | No | Default `False`. Set `True` if the optimizer requires GPU resources |
+| `tools_called` | `list[str] \| None` | No | Default `None` (none). proto-tools keys the optimizer calls itself, beyond its constraints' and generators' (e.g. cycling's structure predictors) |
 | `targets_single_segment` | `bool` | No | Default `False`. Set `True` for optimizers that operate on one segment (BeamSearch, Cycling, Gradient) |
 | `compatible_generators` | `list[str] \| None` | No | Default `None` (any generator). Restrict to specific generator keys |
 | `required_constraint_mode` | `"discrete" \| "gradient" \| None` | No | Default `None`. `"gradient"` accepts `gradient`/`dual` constraints; `"discrete"` accepts `discrete`/`dual` |

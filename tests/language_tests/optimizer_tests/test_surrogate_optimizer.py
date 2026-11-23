@@ -174,3 +174,25 @@ def test_stops_early(config: dict[str, Any], deadline: float | None, reason: str
             program.run(deadline=time.time() + deadline)
 
     assert (opt.history[-1]["time_step"], opt.history[-1]["optimizer"]["stop_reason"]) == (last_round, reason)
+
+
+@pytest.mark.parametrize("unique_results", [False, True])
+def test_unique_results_replaces_duplicate_results(unique_results: bool) -> None:
+    """Starting copies of the optimum stay as duplicates unless unique_results frees their slots."""
+    segment = Segment(sequence="G" * 12, sequence_type="dna")
+    gen = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=2)))
+    gen.assign(segment)
+    constraint = Constraint(inputs=[segment], function=_non_g_constraint, function_config=_EmptyConfig())
+    config = SurrogateOptimizerConfig(
+        num_rounds=1, candidates_per_round=20, evaluations_per_round=5, num_results=3, unique_results=unique_results
+    )
+    opt = SurrogateOptimizer(
+        constructs=[Construct([segment])], generators=[gen], constraints=[constraint], config=config
+    )
+
+    Program(optimizers=[opt], num_results=3, seed=0).run()
+
+    sequences = [seq.sequence for seq in segment.result_sequences]
+    assert sequences[0] == "G" * 12
+    assert len(set(sequences)) == (3 if unique_results else 1)
+    assert opt.energy_scores == sorted(opt.energy_scores)

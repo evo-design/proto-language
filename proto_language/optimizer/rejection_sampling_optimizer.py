@@ -122,6 +122,10 @@ class RejectionSamplingOptimizerConfig(PlateauStopConfig):
             energy or by NSGA-II Pareto rank over scoring constraints. ``"nsga2"``
             is incompatible with ``energy_threshold``.
 
+        unique_results (bool): Keep at most one copy of each candidate (compared by its sequence in
+            every segment) in the results. A proposal identical to a retained result does not enter
+            the top-k, so fewer than ``num_results`` are returned when too few distinct candidates pass.
+
         verbose (bool): Print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
@@ -173,6 +177,11 @@ class RejectionSamplingOptimizerConfig(PlateauStopConfig):
         default="energy",
         title="Survivor Selection",
         description="Retain candidates by scalar energy or NSGA-II Pareto rank over scoring constraints.",
+    )
+    unique_results: bool = ConfigField(
+        default=False,
+        title="Unique Results",
+        description="Keep one copy of each candidate (all segments compared) in the results; may return fewer.",
     )
 
     @model_validator(mode="after")
@@ -423,6 +432,11 @@ class RejectionSamplingOptimizer(Optimizer):
         for segment in self.segments:
             segment.result_sequences.insert(pos, copy.deepcopy(segment.proposal_sequences[proposal_idx]))
 
+    def _repeats_a_result(self, proposal_idx: int) -> bool:
+        """Whether the proposal has the same sequence in every segment as a retained result."""
+        [key] = self._candidate_keys([[segment.proposal_sequences[proposal_idx]] for segment in self.segments])
+        return key in set(self._candidate_keys([segment.result_sequences for segment in self.segments]))
+
     def _remove_worst_result(self) -> None:
         """Remove the worst (last) entry from the sorted results."""
         self._result_energies.pop()
@@ -433,6 +447,17 @@ class RejectionSamplingOptimizer(Optimizer):
         """Retain the top ``num_results`` of current results plus accepted proposals by NSGA-II rank."""
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         accepted = [i for i in range(batch_size) if self._proposal_outcomes[i] == "accepted"]
+        if self.config.unique_results:
+            # Results are already distinct, so drop accepted proposals that repeat a result or each other.
+            candidates = [
+                [*segment.result_sequences, *(segment.proposal_sequences[i] for i in accepted)]
+                for segment in self.segments
+            ]
+            kept = set(self._first_distinct(candidates, list(range(len(candidates[0])))))
+            for pool_idx, proposal_idx in enumerate(accepted, start=len(self._result_energies)):
+                if pool_idx not in kept:
+                    self._proposal_outcomes[proposal_idx] = DID_NOT_ENTER_TOP_K
+            accepted = [i for i in accepted if self._proposal_outcomes[i] == "accepted"]
         pools = [
             [*segment.result_sequences, *(copy.deepcopy(segment.proposal_sequences[i]) for i in accepted)]
             for segment in self.segments
@@ -494,7 +519,9 @@ class RejectionSamplingOptimizer(Optimizer):
             proposal_number = first_proposal_number + proposal_idx
             if use_energy and self._proposal_outcomes[proposal_idx] == "accepted":
                 energy = self.energy_scores[proposal_idx]
-                if len(self._result_energies) < self.num_results:
+                if self.config.unique_results and self._repeats_a_result(proposal_idx):
+                    self._proposal_outcomes[proposal_idx] = DID_NOT_ENTER_TOP_K
+                elif len(self._result_energies) < self.num_results:
                     pos = bisect.bisect_left(self._result_energies, energy)
                     self._insert_into_results(pos, proposal_idx, energy)
                 elif energy < self._result_energies[-1]:
