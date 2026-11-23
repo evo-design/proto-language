@@ -1,12 +1,15 @@
 """Run provenance: which code produced a program's results.
 
 ``collect_run_info`` records the proto-language and proto-tools versions, git commits, and
-source digests, the Python version, and the version of every proto-tools toolkit a program
-calls; ``Program.export`` writes it as ``run_info.json``. ``code_version`` hashes every source
-file of both packages; stage checkpoints store it so resume can name the files that changed.
+source digests, the Python version, and, per program stage, the proto-tools tools that stage
+called with their versions; ``Program.export`` writes it as ``run_info.json``. A stage run by
+``Program`` records its calls (``ToolRegistry.record_calls``); one that was not (an older
+checkpoint) falls back to the tools its components declare, flagged ``recorded: false``.
+``code_version`` hashes every source file of both packages; stage checkpoints store it so
+resume can name the files that changed.
 
 Examples:
-    >>> info = collect_run_info(["random-nucleotide-sample"])
+    >>> info = collect_run_info([declared_stage_tools(["random-nucleotide-sample"])])
     >>> info["tools"]  # {'random-nucleotide-sample': '1.0.0'}
 """
 
@@ -15,7 +18,8 @@ import logging
 import platform
 import shutil
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -155,27 +159,72 @@ def _tool_version(key: str) -> str | None:
     return version
 
 
-def collect_run_info(tool_keys: Iterable[str]) -> dict[str, Any]:
-    """Collect the code versions behind a run.
+@dataclass(frozen=True)
+class StageTools:
+    """The tools behind one program stage, with their versions.
+
+    Attributes:
+        tools (Mapping[str, str | None]): ``ToolRegistry`` key to the version its outputs carry.
+        recorded (bool): True when ``tools`` lists the calls the stage made; False when the stage was
+            not recorded and ``tools`` lists what its components declare in ``tools_called``.
+    """
+
+    tools: Mapping[str, str | None]
+    recorded: bool
+
+
+def recorded_stage_tools(calls: Mapping[str, str | None]) -> StageTools:
+    """Return a stage's tools from the calls ``ToolRegistry.record_calls`` saw.
 
     Args:
-        tool_keys (Iterable[str]): ``ToolRegistry`` keys the program's components call.
+        calls (Mapping[str, str | None]): Tool key to the version recorded when it was called.
 
     Returns:
-        dict[str, Any]: ``proto_language`` and ``proto_tools`` (each ``version``, ``git_sha``,
-            ``git_dirty``, ``git_unavailable``, ``code_digest``), ``python`` (version string), and ``tools``
-            (tool key to the version its outputs carry as ``tool_version``).
+        StageTools: The recorded tools.
+    """
+    return StageTools(tools=dict(calls), recorded=True)
+
+
+def declared_stage_tools(tool_keys: Iterable[str]) -> StageTools:
+    """Return a stage's tools from what its components declare, for a stage with no record.
+
+    Args:
+        tool_keys (Iterable[str]): ``ToolRegistry`` keys the stage's components declare.
+
+    Returns:
+        StageTools: The declared tools at their current versions.
 
     Raises:
         ValueError: If a key is not a registered tool.
+    """
+    return StageTools(tools={key: _tool_version(key) for key in sorted(set(tool_keys))}, recorded=False)
+
+
+def collect_run_info(stages: Sequence[StageTools]) -> dict[str, Any]:
+    """Collect the code versions behind a run.
+
+    Args:
+        stages (Sequence[StageTools]): The tools behind each stage, in stage order.
+
+    Returns:
+        dict[str, Any]: ``proto_language`` and ``proto_tools`` (each ``version``, ``git_sha``,
+            ``git_dirty``, ``git_unavailable``, ``code_digest``), ``python`` (version string), ``tools``
+            (every stage's tools, key to version; a later stage's version wins), and ``tools_by_stage``
+            (per stage, ``recorded`` and its ``tools``).
     """
     import proto_tools
 
     import proto_language
 
+    tools: dict[str, str | None] = {}
+    for stage in stages:
+        tools.update(stage.tools)
     return {
         "proto_language": _package_info(proto_language),
         "proto_tools": _package_info(proto_tools),
         "python": platform.python_version(),
-        "tools": {key: _tool_version(key) for key in sorted(set(tool_keys))},
+        "tools": dict(sorted(tools.items())),
+        "tools_by_stage": [
+            {"recorded": stage.recorded, "tools": dict(sorted(stage.tools.items()))} for stage in stages
+        ],
     }
