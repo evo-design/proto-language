@@ -45,14 +45,12 @@ Examples:
     >>> program.export(path="run_out")  # PosixPath('run_out')
 """
 
-import importlib.metadata
+import hashlib
 import json
 import logging
 import math
 import os
 import re
-import shutil
-import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -132,63 +130,49 @@ def _without_excluded_fields(value: Any) -> Any:
     return value
 
 
-def _source_version(package_dir: Path, distribution: str) -> str | None:
-    """Identify the code in ``package_dir``: its git commit (``-dirty`` with uncommitted edits), else its version.
+def _source_files(package_dir: Path) -> dict[str, str]:
+    """Short SHA-256 of every ``.py`` file under ``package_dir``, keyed by path relative to it.
 
-    The commit is used only when the package's own files are tracked in a git checkout, so a
-    pip-installed copy that happens to sit inside another repository reports its version instead.
-    Uncommitted edits are flagged but not told apart, so two different dirty trees compare equal.
+    Hashing the files themselves identifies the code whether it is a clean checkout, has
+    uncommitted or untracked edits, or is an installed copy.
 
     Args:
-        package_dir (Path): Directory of the imported package.
-        distribution (str): Installed distribution name, for the version fallback.
+        package_dir (Path): Directory of an imported package.
 
     Returns:
-        str | None: ``"<commit>[-dirty]"``, ``"version <x>"``, or None when neither is known.
+        dict[str, str]: ``{relative_path: sha256_prefix}``.
     """
-    git = shutil.which("git")
-    if git is not None:
-        try:
-            # Arguments are fixed and the package path comes from an imported module, not user input.
-            subprocess.run(  # noqa: S603
-                [git, "-C", str(package_dir), "ls-files", "--error-unmatch", "__init__.py"],
-                capture_output=True,
-                timeout=10,
-                check=True,
-            )
-            commit = subprocess.run(  # noqa: S603
-                [git, "-C", str(package_dir), "rev-parse", "HEAD"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=True,
-            ).stdout.strip()
-            dirty = subprocess.run(  # noqa: S603
-                [git, "-C", str(package_dir), "status", "--porcelain", "--untracked-files=no", "--", "."],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=True,
-            ).stdout.strip()
-            return f"{commit}-dirty" if dirty else commit
-        except (OSError, subprocess.SubprocessError):
-            pass
-    try:
-        return f"version {importlib.metadata.version(distribution)}"
-    except importlib.metadata.PackageNotFoundError:
-        return None
+    return {
+        path.relative_to(package_dir).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        for path in sorted(package_dir.rglob("*.py"))
+        if "__pycache__" not in path.parts
+    }
 
 
-def _code_version() -> dict[str, str | None]:
-    """The proto-language and proto-tools code a checkpoint was written with (see ``_source_version``)."""
+def _code_version() -> dict[str, dict[str, str]]:
+    """The proto-language and proto-tools source a checkpoint was written with (see ``_source_files``)."""
     import proto_tools
 
     import proto_language
 
     return {
-        "proto_language": _source_version(Path(proto_language.__file__).resolve().parent, "proto-language"),
-        "proto_tools": _source_version(Path(proto_tools.__file__).resolve().parent, "proto-tools"),
+        "proto_language": _source_files(Path(proto_language.__file__).resolve().parent),
+        "proto_tools": _source_files(Path(proto_tools.__file__).resolve().parent),
     }
+
+
+def _code_changes(saved: dict[str, Any], current: dict[str, dict[str, str]]) -> list[str]:
+    """Describe, per package, the source files added, removed, or edited since ``saved``."""
+    changes = []
+    for package, files in current.items():
+        old = saved.get(package)
+        if not isinstance(old, dict):
+            continue
+        changed = sorted(path for path in files.keys() | old.keys() if files.get(path) != old.get(path))
+        if changed:
+            shown = ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "")
+            changes.append(f"{len(changed)} {package} file(s) differ: {shown}")
+    return changes
 
 
 def _settings(config: Any) -> Any:
@@ -804,7 +788,11 @@ class Program:
         return dict(json.loads(json.dumps(safe, default=str)))
 
     def _write_checkpoint(
-        self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any], code_version: dict[str, str | None]
+        self,
+        checkpoint_dir: Path,
+        stage_index: int,
+        fingerprint: dict[str, Any],
+        code_version: dict[str, dict[str, str]],
     ) -> None:
         """Atomically write the cumulative checkpoint for a completed stage and drop older ones."""
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
@@ -829,7 +817,7 @@ class Program:
         logger.info(f"Checkpoint written: {path}")
 
     def _load_checkpoint(
-        self, checkpoint_dir: Path, fingerprint: dict[str, Any], code_version: dict[str, str | None]
+        self, checkpoint_dir: Path, fingerprint: dict[str, Any], code_version: dict[str, dict[str, str]]
     ) -> None:
         """Restore the last completed stage from ``checkpoint_dir``, if any.
 
@@ -846,15 +834,11 @@ class Program:
         if diffs:
             more = f" (+{len(diffs) - 5} more)" if len(diffs) > 5 else ""
             raise ValueError(f"Checkpoint {path} does not match this program: {'; '.join(diffs[:5])}{more}")
-        saved_code = payload.get("code_version") or {}
-        changed = [
-            f"{name} {saved_code[name]} -> {now}"
-            for name, now in code_version.items()
-            if saved_code.get(name) and now and saved_code[name] != now
-        ]
-        if changed:
+        if "code_version" not in payload:
+            logger.warning(f"Checkpoint {path} records no code version, so unchanged code cannot be confirmed")
+        elif changes := _code_changes(payload["code_version"], code_version):
             logger.warning(
-                f"Resuming {path} with different code than wrote it ({'; '.join(changed)}). The resume check "
+                f"Resuming {path} with different code than wrote it ({'; '.join(changes)}). The resume check "
                 "compares settings, not code, so the result may differ from an uninterrupted run."
             )
         stage = payload["stage"]
