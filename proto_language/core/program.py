@@ -58,6 +58,7 @@ from typing import Any, Literal
 
 import pandas as pd
 from proto_tools.utils.tool_pool import ToolPool
+from pydantic import BaseModel
 
 from proto_language.core.generator import Generator, GeneratorInputType
 from proto_language.core.optimizer import Optimizer, derive_seeds
@@ -126,6 +127,13 @@ def _without_excluded_fields(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_excluded_fields(v) for v in value]
     return value
+
+
+def _settings(config: Any) -> Any:
+    """A config's non-default fields, so adding a defaulted field does not change old fingerprints."""
+    if isinstance(config, BaseModel):
+        return config.model_dump(mode="json", exclude_defaults=True)
+    return config
 
 
 def _fingerprint_differences(saved: Any, current: Any, path: str = "fingerprint") -> list[str]:
@@ -695,15 +703,17 @@ class Program:
         Covers everything that changes results: seed, ``num_results``, promotion,
         segments, and per stage the optimizer, generator, and constraint configs
         (minus ``_FINGERPRINT_EXCLUDED_FIELDS``, which running a stage may rewrite, so the
-        same ``Program`` can resume after a ``TimeoutError``). Returned in the JSON form a
-        checkpoint stores, so a saved and a fresh fingerprint compare equal.
+        same ``Program`` can resume after a ``TimeoutError``). Configs list only fields set
+        away from their defaults, so a field added later with a default keeps earlier
+        checkpoints resumable. Returned in the JSON form a checkpoint stores, so a saved and
+        a fresh fingerprint compare equal.
         """
         stages = [
             {
                 "optimizer": opt.__class__.__name__,
-                "config": opt.config,
+                "config": _settings(opt.config),
                 "generators": [
-                    {"generator": gen.__class__.__name__, "config": getattr(gen, "config", None)}
+                    {"generator": gen.__class__.__name__, "config": _settings(getattr(gen, "config", None))}
                     for gen in opt.generators
                 ],
                 "constraints": [
@@ -712,8 +722,8 @@ class Program:
                         "function": getattr(con.function, "__name__", None),
                         "weight": con.weight,
                         "threshold": con.threshold,
-                        "function_config": con.function_config,
-                        "backward_config": con.backward_config,
+                        "function_config": _settings(con.function_config),
+                        "backward_config": _settings(con.backward_config),
                     }
                     for con in opt.constraints
                 ],
@@ -723,7 +733,7 @@ class Program:
         fingerprint = {
             "seed": self.seed,
             "num_results": self.num_results,
-            "promotion": self.promotion,
+            "promotion": _settings(self.promotion),
             "segments": [[seg.label, seg.sequence_length] for c in self.constructs for seg in c.segments],
             "stages": _without_excluded_fields(make_json_safe(stages)),
         }

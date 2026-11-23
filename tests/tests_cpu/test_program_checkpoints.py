@@ -157,6 +157,20 @@ def test_resume_fingerprint_mismatch_names_the_difference(
         _make_program(**changed).run(checkpoint_dir=tmp_path, resume=True)  # type: ignore[arg-type]
 
 
+def test_fingerprint_lists_only_non_default_config_fields(tmp_path: Path) -> None:
+    """A field left at its default is not fingerprinted, so adding one keeps checkpoints resumable."""
+    program = _make_program()
+    stage_config = program._checkpoint_fingerprint()["stages"][0]["config"]
+    assert "plateau_patience" not in stage_config
+    assert stage_config["num_steps"] == 5
+
+    program.run(checkpoint_dir=tmp_path)
+    changed = _make_program()
+    changed.optimizers[0].config.plateau_patience = 3
+    with pytest.raises(ValueError, match=r"stages\[0\]\.config\.plateau_patience: checkpoint='<missing>', program=3"):
+        changed.run(checkpoint_dir=tmp_path, resume=True)
+
+
 def test_resume_ignores_run_environment_fields(tmp_path: Path) -> None:
     _make_program().run(checkpoint_dir=tmp_path)
     resumed = _make_program()
