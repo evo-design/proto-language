@@ -30,7 +30,7 @@ This is outer proposal batching. It does not guarantee that every downstream GPU
 
 These generators expose a user-facing `batch_size` config field, defaulting to `1`, and pass it to proto-tools:
 
-- `ESM2Generator`, `ESM3Generator`, `Evo1Generator`, `Evo2Generator`, `ProGen2Generator`, and `ProGen3Generator` pass `batch_size` to the language-model sampling tool.
+- `AbLangGenerator`, `ESM2Generator`, `ESM3Generator`, `Evo1Generator`, `Evo2Generator`, `ProGen2Generator`, and `ProGen3Generator` pass `batch_size` to the language-model sampling tool.
 - `IgLMGenerator` and `IgLMInfillGenerator` pass `batch_size` to IgLM, where it counts candidate draws per forward pass for one input rather than inputs per pass. Both request one sequence per proposal, so IgLM draws at most two candidates per pass (`_sample_unique` in proto-tools' IgLM standalone) and a larger value only matters when candidates are rejected.
 - `ProteinMPNNGenerator` and `LigandMPNNGenerator` pass `batch_size` to inverse folding configs. With one input structure, they request `num_proposals` sequences and let the tool chunk by `batch_size`; with one structure per proposal, they force `num_sequences_per_structure=1` and `batch_size=1`.
 

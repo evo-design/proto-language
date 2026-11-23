@@ -3,6 +3,7 @@
 from proto_tools.transforms.masking import MaskingStrategy
 
 from proto_language.core.generator import GeneratorInputType
+from proto_language.generator.ablang_generator import AbLangGenerator, AbLangGeneratorConfig
 from proto_language.generator.codonfm_generator import CodonFMGenerator, CodonFMGeneratorConfig
 from proto_language.generator.esm2_generator import ESM2Generator, ESM2GeneratorConfig
 from proto_language.generator.esm3_generator import ESM3Generator, ESM3GeneratorConfig
@@ -68,6 +69,8 @@ __all__ = [
     # Generator input contract enum
     "GeneratorInputType",
     # Mutation generators
+    "AbLangGenerator",
+    "AbLangGeneratorConfig",
     "CodonFMGenerator",
     "CodonFMGeneratorConfig",
     "ESM2Generator",
