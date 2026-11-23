@@ -155,7 +155,9 @@ def pyrosetta_interface_constraint(
             raise ValueError(f"pyrosetta-interface: target_chains {listed_targets} leave no chain for the binder.")
         targets = config.target_chains or [c for c in chain_ids if c != binder]
         resolved.append((binder, targets))
-        interface_inputs.append(InterfaceStructureInput(structure=structure, target_chains=targets, binder_chain=binder))
+        interface_inputs.append(
+            InterfaceStructureInput(structure=structure, target_chains=targets, binder_chain=binder)
+        )
 
     output = run_pyrosetta_interface_analyzer(
         PyRosettaInterfaceAnalyzerInput(inputs=interface_inputs),
