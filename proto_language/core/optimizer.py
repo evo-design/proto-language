@@ -401,9 +401,7 @@ class Optimizer(ABC):
             >>> len(optimizer.energy_scores) == len(segment.proposal_sequences)  # True
         """
         pools = [segment.proposal_sequences for segment in self.segments]
-        keys = [
-            (i // group_size if group_size else 0, *(pool[i].sequence for pool in pools)) for i in range(len(pools[0]))
-        ]
+        keys = [(i // group_size if group_size else 0, *key) for i, key in enumerate(self._candidate_keys(pools))]
         first: dict[tuple[Any, ...], int] = {}
         unique: list[int] = []
         for i, key in enumerate(keys):
