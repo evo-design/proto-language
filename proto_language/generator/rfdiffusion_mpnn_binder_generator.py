@@ -47,7 +47,6 @@ from typing import Any, Literal, final
 from proto_tools import (
     InverseFoldingInput,
     InverseFoldingStructureInput,
-    LigandMPNNImplementation,
     LigandMPNNSampleConfig,
     ProteinMPNNSampleConfig,
     RFD4DesignConfig,
@@ -123,9 +122,7 @@ class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
         ligandmpnn_config (LigandMPNNSampleConfig | None): Advanced LigandMPNN
             sequence-design settings; used when ``inverse_folding="ligandmpnn"``.
             ``num_sequences_per_structure`` is the per-backbone count and ``seed`` is
-            managed by the generator. With ``backbone_model="rfd4"`` it defaults to
-            ``implementation="original"`` and refuses ``"foundry"``, which cannot write
-            out RFD4's NaN B-factors.
+            managed by the generator.
     """
 
     target_structure: Structure | str = ConfigField(
@@ -195,39 +192,13 @@ class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
 
     @model_validator(mode="after")
     def _default_tool_configs(self) -> "RFdiffusionMPNNBinderGeneratorConfig":
-        """Default the selected backbone and inverse-folding configs when omitted.
-
-        With ``backbone_model="rfd4"`` the LigandMPNN default is the ``"original"``
-        implementation; see ``_refuse_foundry_ligandmpnn_on_rfd4``.
-        """
+        """Default the selected backbone and inverse-folding configs when omitted."""
         if self.inverse_folding == "proteinmpnn" and self.proteinmpnn_config is None:
             self.proteinmpnn_config = ProteinMPNNSampleConfig()
         elif self.inverse_folding == "ligandmpnn" and self.ligandmpnn_config is None:
-            implementation: LigandMPNNImplementation = "original" if self.backbone_model == "rfd4" else "foundry"
-            self.ligandmpnn_config = LigandMPNNSampleConfig(implementation=implementation)
+            self.ligandmpnn_config = LigandMPNNSampleConfig()
         if self.backbone_model == "rfd4" and self.rfd4_config is None:
             self.rfd4_config = RFD4DesignConfig()
-        return self
-
-    @model_validator(mode="after")
-    def _refuse_foundry_ligandmpnn_on_rfd4(self) -> "RFdiffusionMPNNBinderGeneratorConfig":
-        """Refuse Foundry LigandMPNN on RFD4 backbones, which it cannot write back out.
-
-        rfd4-design leaves the B-factors of the residues it generates NaN, and Foundry's
-        LigandMPNN fails writing such a structure to PDB. The ``"original"`` implementation
-        redesigns the same backbones.
-        """
-        if (
-            self.backbone_model == "rfd4"
-            and self.inverse_folding == "ligandmpnn"
-            and self.ligandmpnn_config is not None
-            and self.ligandmpnn_config.implementation == "foundry"
-        ):
-            raise ValueError(
-                "ligandmpnn_config.implementation='foundry' cannot redesign backbone_model='rfd4' backbones: "
-                "rfd4-design writes NaN B-factors for the residues it generates, which Foundry's LigandMPNN "
-                "cannot write to PDB. Set implementation='original' (the default with rfd4) or use proteinmpnn."
-            )
         return self
 
 
