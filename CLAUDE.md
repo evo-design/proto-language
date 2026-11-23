@@ -27,6 +27,13 @@ Project configurations live in `pyproject.toml`.
 See `notes/dev.md` for setup, submodules, export validation, and CI. See
 `notes/testing.md` for markers, fixtures, placement, and mocks.
 
+Before finishing a change, run what CI runs, not only the touched test folder:
+`pytest --cpu-only --no-envs` (or the folder plus `tests/test_codebase_consistency.py`,
+`tests/test_schema_metadata.py` and `tests/test_docstring_consistency.py`, which
+check field titles/descriptions and docstrings repo-wide), `ruff check`,
+`ruff format --check`, `mypy proto_language/`, and
+`python .github/scripts/validate_exports.py`.
+
 ## Repository Map
 
 - `proto_language/core/`: data model, ABCs, program orchestration, export, and

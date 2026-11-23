@@ -1,5 +1,9 @@
 """Public API surface for proto-language."""
 
+# The registry decorators (`constraint`, `generator`, `optimizer`) are deliberately
+# not re-exported: binding those names here would shadow the subpackages of the
+# same name and break `import proto_language.constraint.<module>`. Import them
+# from their subpackages, e.g. `from proto_language.constraint import constraint`.
 from proto_language.constraint import (
     AbLangPerplexityConfig,
     AF3ChainPairProtDNAIPTMConfig,
@@ -52,6 +56,7 @@ from proto_language.constraint import (
     Primer3ThermodynamicsConstraintConfig,
     ProGenPerplexityConfig,
     ProteinDNAIpsaeConfig,
+    ProteinProteinIpsaeConfig,
     PuffinPromoterActivityConfig,
     PyRosettaInterfaceConfig,
     PyRosettaSAPConstraintConfig,
@@ -81,7 +86,6 @@ from proto_language.constraint import (
     codonfm_perplexity_constraint,
     codonfm_perplexity_gradient_backward,
     consensus_operator_specificity_constraint,
-    constraint,
     crispr_array_constraint,
     crispr_tracr_rna_constraint,
     dbp_design_metrics_constraint,
@@ -147,6 +151,7 @@ from proto_language.constraint import (
     protein_max_identity_constraint,
     protein_nearest_neighbor_gap_gini_constraint,
     protein_profile_hmm_constraint,
+    protein_protein_ipsae_constraint,
     protein_repetitiveness_constraint,
     protein_symmetry_ring_constraint,
     puffin_promoter_activity_constraint,
@@ -247,7 +252,6 @@ from proto_language.generator import (
     SemigreedyMutationGenerator,
     SemigreedyMutationGeneratorConfig,
     SequenceLogitBiasConfig,
-    generator,
 )
 from proto_language.optimizer import (
     BeamSearchOptimizer,
@@ -271,7 +275,6 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizerConfig,
     SurrogateOptimizer,
     SurrogateOptimizerConfig,
-    optimizer,
 )
 from proto_language.utils.base import ConfigField
 
@@ -299,7 +302,6 @@ __all__ = [
     # Constraint registry
     "ConstraintRegistry",
     "ConstraintSpec",
-    "constraint",
     # Sequence composition constraints
     "sequence_length_constraint",
     "gc_content_constraint",
@@ -374,6 +376,8 @@ __all__ = [
     "operator_site_constraint",
     "ProteinDNAIpsaeConfig",
     "protein_dna_ipsae_constraint",
+    "ProteinProteinIpsaeConfig",
+    "protein_protein_ipsae_constraint",
     "DSSPSecondaryStructureConstraintConfig",
     "dssp_secondary_structure_constraint",
     "PyRosettaSAPConstraintConfig",
@@ -484,7 +488,6 @@ __all__ = [
     # Generator registry
     "GeneratorRegistry",
     "GeneratorSpec",
-    "generator",
     # Mutation generators
     "RandomProteinGenerator",
     "RandomProteinGeneratorConfig",
@@ -529,7 +532,6 @@ __all__ = [
     # Optimizer registry
     "OptimizerRegistry",
     "OptimizerSpec",
-    "optimizer",
     # Optimizers
     "MCMCOptimizer",
     "MCMCOptimizerConfig",

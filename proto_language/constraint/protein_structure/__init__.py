@@ -58,7 +58,9 @@ from proto_language.constraint.protein_structure.foldseek_novelty_constraint imp
 from proto_language.constraint.protein_structure.gyration_radius_constraint import gyration_radius_constraint
 from proto_language.constraint.protein_structure.ipsae_constraint import (
     ProteinDNAIpsaeConfig,
+    ProteinProteinIpsaeConfig,
     protein_dna_ipsae_constraint,
+    protein_protein_ipsae_constraint,
 )
 from proto_language.constraint.protein_structure.metal3d_probability_constraint import (
     Metal3DProbabilityConfig,
@@ -175,6 +177,8 @@ __all__ = [
     "dbp_design_metrics_constraint",
     "ProteinDNAIpsaeConfig",
     "protein_dna_ipsae_constraint",
+    "ProteinProteinIpsaeConfig",
+    "protein_protein_ipsae_constraint",
     "Metal3DProbabilityConfig",
     "metal3d_probability_constraint",
     "DSSPSecondaryStructureConstraintConfig",

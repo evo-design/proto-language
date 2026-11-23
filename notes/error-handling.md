@@ -79,7 +79,7 @@ Soft-failing these cases hides real framework bugs.
 
 ## Tool-Side Policy
 
-proto-tools also raises by default. `PROTO_CAPTURE_ERRORS=1` switches tool wrapper failures into `success=False` outputs, but language code should not depend on capture mode unless it explicitly opts into that contract.
+proto-tools also raises by default. `PROTO_CAPTURE_ERRORS=1` switches tool wrapper failures into `success=False` outputs, but language code should not depend on capture mode unless it explicitly opts into that contract. The test suite clears the variable for every test (`_default_raise_mode` in `tests/conftest.py`), so a value leaked from the shell cannot change what tests see.
 
 `MissingAssetError` always raises in proto-tools, regardless of `PROTO_CAPTURE_ERRORS`, so unprovisioned gated weights or large databases can be reported or skipped by the caller.
 

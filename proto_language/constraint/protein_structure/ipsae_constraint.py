@@ -1,19 +1,26 @@
-"""Protein-DNA ipSAE interface constraint.
+"""Protein-DNA and protein-protein ipSAE interface constraints.
 
-Scores protein-DNA interface confidence with ipSAE (Dunbrack 2025), a PAE-derived
+Scores interface confidence with ipSAE (Dunbrack 2025), a PAE-derived
 interface-quality metric that is more selective than overall ipTM: it restricts to
 residue pairs whose predicted aligned error is below a cutoff and rewards a tight,
 low-error binder-target interface rather than an inflated whole-complex score.
 
-The constraint folds each candidate's protein chain(s) (duplicated to
-``num_protein_copies``) plus its DNA chain(s) (optionally appending the reverse
-complement when a single DNA strand is supplied) into one complex, enabling the
-PAE matrix on the structure tool, then runs the ``ipsae-scoring`` tool with the
-protein chain as the binder and the DNA chain(s) as targets. The binder-target
-ipSAE in ``[0, 1]`` (higher is better) is mapped to a cost where lower is better.
+Both constraints fold each candidate into one complex with the structure tool's
+PAE matrix enabled, run the ``ipsae-scoring`` tool with one binder chain against
+the target chain(s), and map the binder-target ipSAE in ``[0, 1]`` (higher is
+better) to a cost where lower is better.
+
+- ``protein-dna-ipsae`` folds the protein chain(s) (duplicated to
+  ``num_protein_copies``) plus the DNA chain(s) (optionally appending the reverse
+  complement when a single DNA strand is supplied), with the first protein chain
+  as the binder and the DNA chain(s) as targets.
+- ``protein-protein-ipsae`` folds the first input as the binder chain and every
+  other input as a target chain. ipSAE is asymmetric, so it reads both directions
+  from the tool's per-chain-pair rows and scores the one ``ipsae_direction`` picks.
 
 Constraints:
 - protein-dna-ipsae: Binder protein vs. target DNA ipSAE interface scoring.
+- protein-protein-ipsae: Binder protein vs. target protein ipSAE interface scoring.
 
 Examples:
     Reward strong protein-DNA interface confidence for a homodimer with AF3:
@@ -26,10 +33,21 @@ Examples:
     ...     function=protein_dna_ipsae_constraint,
     ...     function_config={"structure_tool": "alphafold3", "num_protein_copies": 2},
     ... )
+
+    Reward a confident binder-target interface with Boltz-2:
+
+    >>> binder = Segment(length=80, sequence_type="protein")
+    >>> target = Segment(length=90, sequence_type="protein")
+    >>> ipsae = Constraint(
+    ...     inputs=[binder, target],
+    ...     function=protein_protein_ipsae_constraint,
+    ...     function_config={"structure_tool": "boltz2"},
+    ... )
 """
 
+from collections.abc import Sequence as SequenceABC
 from logging import getLogger
-from typing import Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 from proto_tools import (
@@ -47,6 +65,7 @@ from proto_language.constraint.protein_structure.structure_constraint_config imp
     PredictorConfig,
     StructureBasedConstraintConfig,
     predictor_config,
+    resolve_structure_tool,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY
@@ -201,21 +220,23 @@ def _build_chain_layout(
     return chains, protein_indices, dna_indices
 
 
-def _tool_config_with_pae(config: ProteinDNAIpsaeConfig) -> PredictorConfig:
-    """Return the active tool config with the PAE matrix enabled when supported.
+def _tool_config_with_pae(config: StructureBasedConstraintConfig, tool: str | None = None) -> PredictorConfig:
+    """Return a tool config with the PAE matrix enabled when supported.
 
     ipSAE needs ``structure.metrics['pae']``, which predictors only emit when
-    ``include_pae_matrix=True`` — and AlphaFold3, Boltz2, and Protenix all default
-    it off, so this copies the active tool config and flips the field on when present.
+    ``include_pae_matrix=True`` — and every predictor defaults it off, so this
+    copies the tool config and flips the field on when present.
 
     Args:
-        config (ProteinDNAIpsaeConfig): Validated constraint config.
+        config (StructureBasedConstraintConfig): Validated constraint config.
+        tool (str | None): Concrete predictor whose config to use; ``None`` uses the
+            active tool config.
 
     Returns:
-        PredictorConfig: The active tool config, with ``include_pae_matrix=True`` if the
-            field exists on it; otherwise the unmodified active tool config.
+        PredictorConfig: The tool config, with ``include_pae_matrix=True`` if the field
+            exists on it; otherwise the unmodified tool config.
     """
-    tool_config = predictor_config(config.tool_config)
+    tool_config = predictor_config(config.tool_config if tool is None else config.config_for_tool(tool))
     if "include_pae_matrix" in type(tool_config).model_fields:
         return tool_config.model_copy(update={"include_pae_matrix": True})
     return tool_config
@@ -372,6 +393,284 @@ def protein_dna_ipsae_constraint(
                 score=score,
                 metadata=metadata,
                 structures=(structure_obj,) + (None,) * (n_segments - 1),
+            )
+        )
+
+    return results
+
+
+# ============================================================================
+# protein-protein-ipsae
+# ============================================================================
+
+# Predictors refused for protein-protein ipSAE, with the reason; every other choice emits
+# a per-residue PAE matrix for protein complexes when ``include_pae_matrix=True``.
+_NO_ALIGNED_PAE_TOOLS: dict[str, str] = {
+    "esmfold": "its multi-chain PAE matrix includes the inter-chain linker, so it does not align with the residues",
+    "alphafold2_binder": "it is a template-based binder backend, not a predict_structures predictor",
+    "rf3": "it emits no per-token PAE matrix (RF3Config rejects include_pae_matrix)",
+}
+
+
+class ProteinProteinIpsaeConfig(StructureBasedConstraintConfig):
+    """Config for the protein-protein ipSAE interface constraint.
+
+    Folds the binder (first input) with the target chain(s) (every other input),
+    with the PAE matrix enabled, and scores the binder-target interface with ipSAE
+    (Dunbrack 2025). ipSAE is asymmetric: ``binder_to_target`` aligns on each binder
+    residue and averages over target residues whose PAE is below ``pae_cutoff``
+    (the IPSAE ``asym`` row binder, target); ``target_to_binder`` is the reverse.
+    ``max`` is the ipsae-scoring tool's headline value; ``min`` requires both
+    directions to be confident. With several target chains the best-scoring target
+    is used. The value in ``[0, 1]`` (higher = better) is compared against
+    ``desired_ipsae`` to produce a cost in ``[0, 1]`` (lower = better).
+
+    Attributes:
+        desired_ipsae (float): Target binder-target ipSAE. The score is 0.0
+            (best) once this value is reached.
+        ipsae_direction (Literal['max', 'min', 'binder_to_target', 'target_to_binder']): Which ipSAE
+            direction drives the score.
+        pae_cutoff (float): PAE threshold (Å) for interface residue detection,
+            forwarded to the ipSAE tool.
+        distance_cutoff (float): CA-CA distance cutoff (Å) for contact detection,
+            forwarded to the ipSAE tool.
+        structure_tool (Literal['auto', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'alphafold2']): Structure-prediction tool; must emit a per-residue PAE matrix (auto resolves to esmfold2).
+        esmfold_config (ESMFoldConfig): Unused; ESMFold's multi-chain PAE matrix includes its linker.
+        esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2" or "auto").
+        alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
+        boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
+        chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
+        protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
+        opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        alphafold2_config (AlphaFold2Config): AlphaFold2 multimer config (used when structure_tool="alphafold2").
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; the AF2 binder backend is refused.
+        rf3_config (RF3Config): Unused; RF3 emits no PAE matrix.
+    """
+
+    desired_ipsae: float = ConfigField(
+        title="Desired ipSAE",
+        default=0.5,
+        gt=0.0,
+        le=1.0,
+        description="Target binder-target ipSAE in (0,1]. Score is 0 when achieved.",
+    )
+    ipsae_direction: Literal["max", "min", "binder_to_target", "target_to_binder"] = ConfigField(
+        title="ipSAE Direction",
+        default="max",
+        description="ipSAE direction to score: max/min of both, binder_to_target, or target_to_binder.",
+    )
+    pae_cutoff: float = ConfigField(
+        title="PAE Cutoff",
+        default=10.0,
+        gt=0.0,
+        description="PAE threshold (Angstrom) for ipSAE interface residue detection.",
+    )
+    distance_cutoff: float = ConfigField(
+        title="Distance Cutoff",
+        default=10.0,
+        gt=0.0,
+        description="CA-CA distance cutoff (Angstrom) for ipSAE contact detection.",
+    )
+    structure_tool: Literal[
+        "auto", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "alphafold2"
+    ] = ConfigField(
+        title="Structure Prediction Tool",
+        default="auto",
+        description="Complex predictor that emits a per-residue PAE matrix; auto uses esmfold2.",
+    )
+
+    @field_validator("structure_tool", mode="before")
+    @classmethod
+    def _explain_protein_only_tool(cls, value: Any) -> Any:
+        """Say why a predictor without an aligned PAE matrix is refused.
+
+        Overrides the base validator, whose message is about nucleic-acid complexes.
+        """
+        if value in _NO_ALIGNED_PAE_TOOLS:
+            allowed = get_args(cls.model_fields["structure_tool"].annotation)
+            raise ValueError(
+                f"{value!r} cannot score protein-protein ipSAE: {_NO_ALIGNED_PAE_TOOLS[value]}. "
+                f"Use one of: {', '.join(allowed)}."
+            )
+        return value
+
+
+def _directional_ipsae(
+    chain_pair_results: SequenceABC[Any],
+    binder: str,
+    targets: list[str],
+) -> dict[str, dict[str, float]]:
+    """Read both ipSAE directions per target chain from the tool's ``asym`` rows.
+
+    The IPSAE ``asym`` row ``(chain1, chain2)`` holds ipSAE aligned on ``chain1``
+    residues and scored over ``chain2`` residues, so ``(binder, target)`` is
+    binder-to-target and ``(target, binder)`` is target-to-binder.
+
+    Args:
+        chain_pair_results (SequenceABC[Any]): The tool's ``ChainPairScores`` rows.
+        binder (str): Binder chain ID.
+        targets (list[str]): Target chain IDs.
+
+    Returns:
+        dict[str, dict[str, float]]: Per target chain, its ``binder_to_target``,
+            ``target_to_binder``, ``max`` and ``min`` ipSAE.
+
+    Raises:
+        RuntimeError: If the tool output lacks a directional row for a binder-target pair.
+    """
+    asym = {(row.chain1, row.chain2): float(row.ipsae) for row in chain_pair_results if row.pair_type == "asym"}
+    per_target: dict[str, dict[str, float]] = {}
+    for target in targets:
+        if (binder, target) not in asym or (target, binder) not in asym:
+            raise RuntimeError(
+                f"ipsae: no asym rows for binder {binder!r} and target {target!r}; got pairs {sorted(asym)}."
+            )
+        forward, reverse = asym[(binder, target)], asym[(target, binder)]
+        per_target[target] = {
+            "binder_to_target": forward,
+            "target_to_binder": reverse,
+            "max": max(forward, reverse),
+            "min": min(forward, reverse),
+        }
+    return per_target
+
+
+@constraint(
+    key="protein-protein-ipsae",
+    label="Protein-Protein ipSAE",
+    config=ProteinProteinIpsaeConfig,
+    description=(
+        "Score protein-protein interface confidence with ipSAE (Dunbrack 2025), folding the binder "
+        "(first input) with the target chain(s) and scoring the binder-target interface."
+    ),
+    uses_gpu=True,
+    tools_called=[
+        "esmfold2-prediction",
+        "alphafold3-prediction",
+        "boltz2-prediction",
+        "chai1-prediction",
+        "protenix-prediction",
+        "opendde-prediction",
+        "alphafold2-prediction",
+        "ipsae-scoring",
+    ],
+    category="protein_structure",
+    supported_sequence_types=["protein"],
+    input_labels=None,
+)
+def protein_protein_ipsae_constraint(
+    input_sequences: list[tuple[Sequence, ...]],
+    config: ProteinProteinIpsaeConfig,
+) -> list[ConstraintOutput]:
+    """Score protein-protein interface confidence with ipSAE.
+
+    For each candidate:
+
+    1. Fold the first input (binder) and every other input (one target chain each)
+       as one complex with the configured predictor, PAE matrix enabled.
+    2. Run ``ipsae-scoring`` with the binder chain against the target chains.
+    3. Read both ipSAE directions per target from the tool's ``asym`` rows, take the
+       ``ipsae_direction`` value, and keep the best target chain.
+    4. Score: 0.0 (best) when ipSAE >= ``desired_ipsae``, 1.0 (worst) when 0.
+
+    **Supported tools**: ESMFold2 (``auto``), AlphaFold3, Boltz2, Chai1, Protenix,
+    OpenDDE, AlphaFold2 multimer; ``include_pae_matrix`` is enabled automatically.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples of the
+            binder followed by one or more target protein sequences.
+        config (ProteinProteinIpsaeConfig): Validated constraint config.
+
+    Returns:
+        list[ConstraintOutput]: Per-proposal score in ``[0, 1]`` (lower is better)
+            with ``ipsae`` / ``ipsae_direction`` / ``ipsae_binder_to_target`` /
+            ``ipsae_target_to_binder`` / ``desired_ipsae`` / ``binder_chain`` /
+            ``target_chains`` / ``ipsae_target_chain`` / ``structure_tool`` /
+            ``pdb_output`` metadata and the predicted Structure on slot 0.
+
+    Raises:
+        ValueError: If a proposal has fewer than two inputs.
+        RuntimeError: If the predictor returns the wrong number of structures or
+            chains or no PAE matrix, or the ipSAE output lacks or contradicts the
+            directional rows.
+
+    Examples:
+        Scoring a designed binder against a fixed target with Boltz-2:
+
+        >>> from proto_language.core import Constraint, Segment
+        >>> binder = Segment(length=80, sequence_type="protein")
+        >>> target = Segment(length=90, sequence_type="protein")
+        >>> ipsae = Constraint(
+        ...     inputs=[binder, target],
+        ...     function=protein_protein_ipsae_constraint,
+        ...     function_config={"structure_tool": "boltz2", "ipsae_direction": "min"},
+        ... )
+    """
+    if not input_sequences:
+        return []
+    for cand_idx, candidate in enumerate(input_sequences):
+        if len(candidate) < 2:
+            raise ValueError(
+                f"Candidate {cand_idx}: protein-protein-ipsae needs a binder and at least one target input, "
+                f"got {len(candidate)} input(s)."
+            )
+
+    complexes = [
+        Complex.model_validate({"chains": [{"sequence": seq.sequence, "entity_type": "protein"} for seq in candidate]})
+        for candidate in input_sequences
+    ]
+    tool = resolve_structure_tool(config.structure_tool, complexes)
+    output = predict_structures(complexes, tool, _tool_config_with_pae(config, tool), msas=None)
+    if len(output.structures) != len(input_sequences):
+        raise RuntimeError(f"ipSAE: expected {len(input_sequences)} predictions, got {len(output.structures)}.")
+
+    scoring_config = IPSAEScoringConfig(pae_cutoff=config.pae_cutoff, distance_cutoff=config.distance_cutoff)
+    results: list[ConstraintOutput] = []
+    for cand_idx, (structure_obj, candidate) in enumerate(zip(output.structures, input_sequences, strict=True)):
+        chain_ids = structure_obj.get_chain_ids()
+        if len(chain_ids) != len(candidate):
+            raise RuntimeError(
+                f"Candidate {cand_idx}: {tool} returned chains {chain_ids} for {len(candidate)} input chains."
+            )
+        if structure_obj.metrics.get("pae") is None:
+            raise RuntimeError(f"Candidate {cand_idx}: {tool} returned no PAE matrix although it was requested.")
+        binder, targets = chain_ids[0], list(chain_ids[1:])
+
+        ipsae_out = run_ipsae_scoring(
+            IPSAEScoringInput(
+                structure=structure_obj,
+                binder_chain=SingleChainSelection(chain=binder),
+                target_chains=ChainSelection(chains=targets),
+            ),
+            scoring_config,
+        )
+        per_target = _directional_ipsae(ipsae_out.metrics.chain_pair_results, binder, targets)
+        headline = float(ipsae_out.metrics.ipsae)
+        best_max = max(values["max"] for values in per_target.values())
+        if abs(best_max - headline) > 1e-6:
+            raise RuntimeError(
+                f"Candidate {cand_idx}: ipsae asym rows give max {best_max:.6f} but the tool reports {headline:.6f}."
+            )
+
+        best_target = max(targets, key=lambda target: per_target[target][config.ipsae_direction])
+        ipsae = per_target[best_target][config.ipsae_direction]
+        metadata: dict[str, object] = {
+            "ipsae": ipsae,
+            "ipsae_direction": config.ipsae_direction,
+            "ipsae_binder_to_target": per_target[best_target]["binder_to_target"],
+            "ipsae_target_to_binder": per_target[best_target]["target_to_binder"],
+            "desired_ipsae": config.desired_ipsae,
+            "binder_chain": binder,
+            "target_chains": targets,
+            "ipsae_target_chain": best_target,
+            "structure_tool": tool,
+            "pdb_output": structure_obj.structure_pdb,
+        }
+        results.append(
+            ConstraintOutput(
+                score=_ipsae_score(ipsae, config.desired_ipsae),
+                metadata=metadata,
+                structures=(structure_obj,) + (None,) * (len(candidate) - 1),
             )
         )
 
