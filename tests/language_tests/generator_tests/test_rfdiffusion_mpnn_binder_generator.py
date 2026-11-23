@@ -111,6 +111,21 @@ def _patch_tools(
     )
 
 
+def _patch_rfd4(monkeypatch: pytest.MonkeyPatch, base_pdb: str, output_chain_ids: list[str]) -> dict[str, Any]:
+    """Patch ``run_rfd4_design`` (and the inverse-folding runners); return the capture dict."""
+    captured: dict[str, Any] = {}
+    _patch_tools(monkeypatch, captured, output_chain_ids=output_chain_ids, base_pdb=base_pdb)
+    module = import_module("proto_language.generator.rfdiffusion_mpnn_binder_generator")
+    backbone = Structure(structure=_multi_chain_pdb(base_pdb, output_chain_ids))
+
+    def fake_rfd4(*, inputs, config):
+        captured["rfd4_inputs"], captured["rfd4_config"] = inputs, config
+        return SimpleNamespace(designed_structures=[[SimpleNamespace(structure=backbone)] * config.num_replicates])
+
+    monkeypatch.setattr(module, "run_rfd4_design", fake_rfd4)
+    return captured
+
+
 def _binder_segment(length: int = 5, num_proposals: int = 1) -> Segment:
     """Length-only protein segment with the requested number of empty proposals."""
     segment = Segment(length=length, sequence_type="protein")
@@ -428,3 +443,51 @@ class TestRFD4Backend:
         assert len(if_inputs) == 2
         assert all(i.structure is backbone and i.chain_ids_to_redesign == ["B"] for i in if_inputs)
         assert len({p.sequence for p in gen.segment.proposal_sequences}) == 3
+
+    @pytest.mark.parametrize(
+        ("target_chains", "output_chain_ids"),
+        [(["A"], ["A", "B"]), (["A", "B"], ["A", "B", "C"])],
+    )
+    def test_rfd4_spec_conditions_target_geometry_and_sequence(
+        self, monkeypatch, sample_pdb_content: str, target_chains: list[str], output_chain_ids: list[str]
+    ) -> None:
+        # An RFD4 contig only places the target residues; without conditions RFD4 generates the
+        # target's coordinates and sequence from scratch. Upstream's binder default gives it the
+        # target backbone as one rigid group (shared by every target chain) and the target sequence.
+        captured = _patch_rfd4(monkeypatch, sample_pdb_content, output_chain_ids)
+        gen = RFdiffusionMPNNBinderGenerator(
+            RFdiffusionMPNNBinderGeneratorConfig(
+                target_structure=_multi_chain_pdb(sample_pdb_content, target_chains),
+                target_chains=target_chains,
+                backbone_model="rfd4",
+            )
+        )
+        gen.assign(_binder_segment(length=5))
+        gen.sample()
+
+        spec = captured["rfd4_inputs"].design_specs[0]
+        assert spec.rigid_groups == {
+            1: [f"sel('{chain}/*/*/[N,CA,C,O]') and not has_nan_coord()" for chain in target_chains]
+        }
+        assert spec.known_sequence == [f"sel('{chain}')" for chain in target_chains]
+        assert spec.fixed_coordinates is None
+        assert spec.hotspots is None
+
+    def test_rfd4_rejects_non_protein_target_chain(self, monkeypatch, sample_pdb_content: str) -> None:
+        # The rigid group selects protein backbone atoms, so a DNA chain would be left free.
+        _patch_rfd4(monkeypatch, sample_pdb_content, ["A", "B", "C"])
+        protein = "\n".join(line for line in sample_pdb_content.splitlines() if line.startswith("ATOM"))
+        dna = "\n".join(
+            [
+                "ATOM    901  P    DA B   1      10.000   0.000   0.000  1.00 90.00           P  ",
+                "ATOM    902  P    DT B   2      13.800   0.000   0.000  1.00 90.00           P  ",
+            ]
+        )
+        gen = RFdiffusionMPNNBinderGenerator(
+            RFdiffusionMPNNBinderGeneratorConfig(
+                target_structure=f"{protein}\n{dna}\nEND\n", target_chains=["A", "B"], backbone_model="rfd4"
+            )
+        )
+        gen.assign(_binder_segment(length=5))
+        with pytest.raises(ValueError, match="protein target chains only"):
+            gen.sample()
