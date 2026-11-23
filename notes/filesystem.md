@@ -141,7 +141,8 @@ A stage cut short by `run(deadline=...)` is not checkpointed, so resume reruns i
   "proto_language": {"version": "0.1.0", "git_sha": "<40-hex>", "git_dirty": false, "git_unavailable": null, "code_digest": "<16-hex>"},
   "proto_tools": {"version": "0.1.0", "git_sha": "<40-hex>", "git_dirty": false, "git_unavailable": null, "code_digest": "<16-hex>"},
   "python": "3.12.13",
-  "tools": {"random-nucleotide-sample": "1.0.0"}
+  "tools": {"random-nucleotide-sample": "1.0.0"},
+  "tools_by_stage": [{"recorded": true, "tools": {"random-nucleotide-sample": "1.0.0"}}]
 }
 ```
 
@@ -149,7 +150,8 @@ A stage cut short by `run(deadline=...)` is not checkpointed, so resume reruns i
 - `version` is the package's `__version__` (proto-language's is also its `pyproject.toml` version).
 - `git_sha` / `git_dirty` come from the git checkout whose root holds the package; untracked files count as dirty. Outside such a checkout (a wheel install, or a package installed inside some other repository) both are `null` and `git_unavailable` says why; a git command that fails inside a checkout is logged as a warning and recorded the same way.
 - `code_digest` is one short hash over the package's per-file source hashes (the checkpoint `code_version`), so it changes with any edit, committed or not, and equals across runs exactly when every `.py` file matches; two dirty checkouts at the same commit share a `git_sha` but not a digest.
-- `tools` maps every `tools_called` key of the program's registered constraints, generators, and optimizers to the toolkit version its outputs carry as `tool_version`, including the `+dirty` suffix (`proto-tools/notes/versioning.md`). Unregistered components (ad-hoc `Constraint(function=...)`) and tools reached outside `tools_called`, such as a cycling pipeline's folding calls, are not listed; an unknown key raises.
+- `tools` maps every tool the exported stages called to the version its outputs carried (`tool_version`, including the `+dirty` suffix; `proto-tools/notes/versioning.md`). `run_stage` records each stage's calls with `ToolRegistry.record_calls`, so the map holds what actually ran: the predictor a constraint's `structure_tool` selected, not every predictor it offers, plus tools reached outside `tools_called` (a cycling pipeline's folds, ad-hoc `Constraint(function=...)` components). Cache hits and calls sent to Modal count; a stage's records are saved in its checkpoint, so a resumed run keeps those of the stages it skipped. `export(stage=i)` covers stages `0..i`; `program.json` still lists every stage, since it records the program's definition.
+- `tools_by_stage` lists each exported stage's tools with `recorded`. A stage restored from a checkpoint written before calls were recorded, or a program whose optimizers ran outside `Program.run`/`run_stage`, has `recorded: false` and lists the `tools_called` its registered components declare instead; an unknown declared key raises.
 
 An export records the process that exports, so an export after a resume that warned about differing code records only the current code; the warning is in the log.
 
