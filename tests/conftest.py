@@ -91,18 +91,16 @@ def pytest_addoption(parser):
         help="Skip tests marked with skip_ci (mimics CI environment behavior)",
     )
     parser.addoption(
+        "--no-envs",
+        action="store_true",
+        default=False,
+        help="Skip tests that build or run a tool env (marked uses_env, which every uses_gpu test is too).",
+    )
+    parser.addoption(
         "--integration",
         action="store_true",
         default=False,
         help="Include integration tests (require external tools like MAFFT). Skipped by default.",
-    )
-    parser.addoption(
-        "--extensive",
-        "--ext",
-        action="store_true",
-        default=False,
-        dest="extensive",
-        help="Include extensive combinatorial tests (e.g., every constraint x optimizer). Skipped by default.",
     )
     parser.addoption(
         "--no-log-console",
@@ -213,10 +211,14 @@ def pytest_collection_modifyitems(config, items):
     """Modify test collection based on command line options and auto-mark tests."""
     # Auto-mark CPU tests — skip if already tagged (uses_gpu or explicit uses_cpu(n))
     # so we don't stack a zero-arg duplicate on top of an explicit count.
+    # A GPU or integration test always runs a tool env, so it is marked uses_env too.
     for item in items:
         markers = list(item.iter_markers())
         if not any(m.name == "uses_gpu" for m in markers) and not any(m.name == "uses_cpu" for m in markers):
             item.add_marker(pytest.mark.uses_cpu)
+        runs_a_tool = any(m.name in ("uses_gpu", "integration") for m in markers)
+        if runs_a_tool and not any(m.name == "uses_env" for m in markers):
+            item.add_marker(pytest.mark.uses_env)
 
     # Skip tests marked with skip_ci when running in GitHub Actions or --skip-ci is specified
     if os.getenv("GITHUB_ACTIONS") == "true" or config.getoption("--skip-ci"):
@@ -249,12 +251,19 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if "slow" not in item.keywords:
                 item.add_marker(skip_non_slow)
-    elif not run_all and not config.getoption("extensive"):
-        # By default (no --all / no --ext flag), skip slow tests
+    elif not run_all:
+        # By default (no --all flag), skip slow tests
         skip_slow = pytest.mark.skip(reason="slow test (use --all to run, or --slow to run only slow tests)")
         for item in items:
             if "slow" in item.keywords:
                 item.add_marker(skip_slow)
+
+    # Skip tests that build or run a tool env when --no-envs is specified
+    if config.getoption("--no-envs"):
+        skip_env = pytest.mark.skip(reason="builds or runs a tool env; --no-envs specified")
+        for item in items:
+            if "uses_env" in item.keywords:
+                item.add_marker(skip_env)
 
     # Skip integration tests unless --integration or --all
     if not config.getoption("--integration") and not run_all:
@@ -262,13 +271,6 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if "integration" in item.keywords:
                 item.add_marker(skip_integration)
-
-    # Skip extensive tests unless --ext (or --extensive) is specified
-    if not config.getoption("extensive"):
-        skip_extensive = pytest.mark.skip(reason="extensive test (use --ext to run)")
-        for item in items:
-            if "extensive" in item.keywords:
-                item.add_marker(skip_extensive)
 
     # Skip uses_gpu(n) tests when fewer than n GPUs are visible. Bare uses_gpu = count=1.
     # Helpers come from proto-tools (shared runtime), keeping count detection identical across layers.
@@ -355,6 +357,41 @@ def setup_test_logging(request):
         logging.getLogger(logger_name).setLevel(logging.WARNING)
 
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_env_builds(request, monkeypatch):
+    """Under ``--no-envs``, fail any test that reaches a tool env.
+
+    ``--no-envs`` skips ``uses_env`` tests; an unmarked test that still calls a real tool would
+    otherwise build (or start) that tool's env silently, which CI's unit run must never do.
+    ``ToolInstance._ensure_env`` is the step every env-backed dispatch, run, and ``ensure_ready``
+    goes through before it builds or starts an env, so it raises here instead. Mock the tool, or
+    mark the test ``uses_env``.
+    """
+    if not request.config.getoption("--no-envs"):
+        return
+    from proto_tools.utils.tool_instance import ToolInstance
+
+    def _refuse_env(self: ToolInstance) -> None:
+        raise RuntimeError(
+            f"{request.node.nodeid} reached the {self.toolkit!r} tool env under --no-envs; "
+            "mock the tool call or mark the test uses_env"
+        )
+
+    monkeypatch.setattr(ToolInstance, "_ensure_env", _refuse_env)
+
+
+@pytest.fixture(autouse=True)
+def _default_raise_mode(monkeypatch):
+    """Run every test in proto-tools' default raise mode.
+
+    If ``PROTO_CAPTURE_ERRORS`` leaks in from the shell or CI, tool wrappers return
+    ``success=False`` outputs instead of raising, and a test asserting the error a tool raises
+    sees a different one (or none) instead. A test that needs capture mode sets it with
+    ``monkeypatch.setenv("PROTO_CAPTURE_ERRORS", "1")``.
+    """
+    monkeypatch.delenv("PROTO_CAPTURE_ERRORS", raising=False)
 
 
 # Sample PDB content for testing (minimal valid structure)

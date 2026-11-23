@@ -31,7 +31,7 @@ from proto_tools import (
     run_parade_stability,
     run_parade_stability_gradient,
 )
-from proto_tools.utils import SigmoidGoal, compose_terms
+from proto_tools.utils import NucleotideSequenceLogits, SigmoidGoal, compose_terms
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.rna_expression.parade_utils import batch_parade_logits
@@ -138,7 +138,8 @@ def parade_utr_stability_gradient_backward(
     for batch in batch_parade_logits(input_sequences, config.batch_size):
         output = run_parade_stability_gradient(
             ParadeStabilityGradientInput(
-                inputs=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
+                inputs=[NucleotideSequenceLogits(proposal_logits) for _, proposal_logits in batch],
+                temperature=effective_temperature,
             ),
             ParadeStabilityGradientConfig(compute_gradient=True, device=config.device, soft=soft, hard=hard),
         )

@@ -181,7 +181,7 @@ def _prepare_target_structure(
     if residue_range is not None:
         pdb_content = _extract_residue_range_from_pdb(pdb_content, residue_range[0], residue_range[1])
 
-    return pdb_content  # type: ignore[no-any-return]
+    return pdb_content
 
 
 def _extract_chain_from_pdb(pdb_text: str, chain_id: str) -> str:
@@ -462,7 +462,9 @@ def structure_ensemble_rmsd_constraint(
                     logger.info(f"Using residue range {start_res}-{end_res}: {len(proposal_sequence)} residues")
 
             bioemu_input = BioEmuInput(
-                complexes=[Complex(chains=[{"sequence": proposal_sequence, "entity_type": "protein"}])]
+                complexes=[
+                    Complex.model_validate({"chains": [{"sequence": proposal_sequence, "entity_type": "protein"}]})
+                ]
             )
 
             if config.verbose:

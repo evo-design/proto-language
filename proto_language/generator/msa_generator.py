@@ -65,7 +65,7 @@ class MSAGeneratorConfig(BaseConfig):
         if isinstance(v, MSA):
             return v
         if isinstance(v, list):
-            return MSA(aligned_sequences=v)
+            return MSA.model_validate(v)
         raise ValueError(f"msa must be an MSA object or list of aligned sequences, got {type(v)}")
 
 

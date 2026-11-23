@@ -17,14 +17,16 @@ Constraints:
 
 from dataclasses import dataclass
 from logging import getLogger
-from typing import Any
+from typing import Any, ClassVar, Literal
 
 from proto_tools import Complex, Structure, predict_structures
 from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSAs
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    AF2BinderStructureConstraintConfig,
     StructureBasedConstraintConfig,
+    predictor_config,
     resolve_metric,
     resolve_structure_tool,
 )
@@ -34,6 +36,7 @@ from proto_language.utils.alphafold2_binder import (
     af2_binder_confidence_output_metadata,
     evaluate_af2_binder_confidence_predictions,
 )
+from proto_language.utils.base import ConfigField
 
 logger = getLogger(__name__)
 
@@ -60,6 +63,83 @@ COMPOSITE_REQUIRED_METRICS: frozenset[str] = frozenset({"avg_plddt", "iptm", "pt
 COMPOSITE_SUPPORTED_TOOLS: frozenset[str] = frozenset(
     {"auto", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"}
 )
+
+_NO_IPTM_REASON = "reports no ipTM: it folds a complex as one chain joined by a linker, and scores pTM only"
+
+
+class StructureIPTMConfig(StructureBasedConstraintConfig):
+    """Configuration for ``structure-iptm``: every predictor that reports ipTM.
+
+    ESMFold is refused when the config is built, since it reports no ipTM.
+
+    Attributes:
+        structure_tool (Literal['auto', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3', 'alphafold2', 'alphafold2_binder']): Predictor reporting ipTM; "auto" resolves as on the base config.
+        esmfold_config (ESMFoldConfig): Inherited; unused (ESMFold is refused).
+        esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2" or "auto").
+        alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
+        boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2", or "auto" with ligands).
+        chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
+        protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
+        opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
+        alphafold2_config (AlphaFold2Config): AlphaFold2 multimer config (used when structure_tool="alphafold2").
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder backend config (used when
+            structure_tool="alphafold2_binder").
+    """
+
+    _refused_tool_reasons: ClassVar[dict[str, str]] = {"esmfold": _NO_IPTM_REASON}
+
+    structure_tool: Literal[
+        "auto",
+        "esmfold2",
+        "alphafold3",
+        "boltz2",
+        "chai1",
+        "protenix",
+        "opendde",
+        "rf3",
+        "alphafold2",
+        "alphafold2_binder",
+    ] = ConfigField(
+        title="Structure Prediction Tool",
+        default="auto",
+        description="Predictor that reports ipTM; ESMFold is refused because it reports none.",
+    )
+
+
+class StructureCompositeConfig(StructureBasedConstraintConfig):
+    """Configuration for ``structure-composite``: predictors reporting pLDDT, pTM, ipTM and PAE in one call.
+
+    ESMFold (no ipTM) and the AF2 binder backend (whose interface TM is a differentiable objective, not
+    this forward confidence metric) are refused when the config is built.
+
+    Attributes:
+        structure_tool (Literal['auto', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3', 'alphafold2']): Predictor reporting all four metrics; "auto" resolves as on the base config.
+        esmfold_config (ESMFoldConfig): Inherited; unused (ESMFold is refused).
+        esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2" or "auto").
+        alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
+        boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2", or "auto" with ligands).
+        chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
+        protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
+        opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
+        alphafold2_config (AlphaFold2Config): AlphaFold2 multimer config (used when structure_tool="alphafold2").
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Inherited; unused (the AF2 binder
+            backend is refused).
+    """
+
+    _refused_tool_reasons: ClassVar[dict[str, str]] = {
+        "esmfold": _NO_IPTM_REASON,
+        "alphafold2_binder": "exposes interface TM as a differentiable objective, not the forward ipTM used here",
+    }
+
+    structure_tool: Literal[
+        "auto", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"
+    ] = ConfigField(
+        title="Structure Prediction Tool",
+        default="auto",
+        description="Predictor reporting pLDDT, pTM, ipTM and PAE; ESMFold and AF2 binder are refused.",
+    )
 
 
 @dataclass(frozen=True)
@@ -124,10 +204,10 @@ def _predict_confidence_records(
     complexes = []
     for proposal_tuple in proposals:
         chains = [{"sequence": seq.sequence, "entity_type": seq.sequence_type} for seq in proposal_tuple]
-        complexes.append(Complex(chains=chains))
+        complexes.append(Complex.model_validate({"chains": chains}))
 
     tool = resolve_structure_tool(config.structure_tool, complexes)
-    tool_config = config.config_for_tool(tool)
+    tool_config = predictor_config(config.config_for_tool(tool))
     if needs_pae and tool == "opendde":
         tool_config = tool_config.model_copy(update={"include_pae_matrix": True})
     output = predict_structures(complexes, tool, tool_config, msas=precomputed_msas)
@@ -236,6 +316,7 @@ def _assemble_result(
         "rf3-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
+        "alphafold2-binder-redesign-gradient",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "rna", "dna", "ligand"],
@@ -314,6 +395,7 @@ def structure_plddt_constraint(
         "rf3-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
+        "alphafold2-binder-redesign-gradient",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "rna", "dna", "ligand"],
@@ -372,7 +454,7 @@ def structure_ptm_constraint(
 @constraint(
     key="structure-iptm",
     label="Structure ipTM Score",
-    config=StructureBasedConstraintConfig,
+    config=StructureIPTMConfig,
     description="Evaluate interface quality using predicted interface TM score",
     uses_gpu=True,
     tools_called=[
@@ -385,6 +467,7 @@ def structure_ptm_constraint(
         "rf3-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
+        "alphafold2-binder-redesign-gradient",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "rna", "dna", "ligand"],
@@ -476,6 +559,7 @@ def structure_iptm_constraint(
         "rf3-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
+        "alphafold2-binder-redesign-gradient",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "rna", "dna", "ligand"],
@@ -541,10 +625,10 @@ def structure_pae_constraint(
 @constraint(
     key="structure-iplddt",
     label="Structure Interface pLDDT",
-    config=StructureBasedConstraintConfig,
+    config=AF2BinderStructureConstraintConfig,
     description="Evaluate AF2 binder pLDDT over design_positions (requires design_positions).",
     uses_gpu=True,
-    tools_called=["alphafold2-binder-redesign-gradient"],
+    tools_called=["alphafold2-binder-redesign-gradient", "alphafold2-binder-gradient"],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,
@@ -594,10 +678,10 @@ def structure_iplddt_constraint(
 @constraint(
     key="structure-ipae",
     label="Structure Interface pAE",
-    config=StructureBasedConstraintConfig,
+    config=AF2BinderStructureConstraintConfig,
     description="Evaluate AF2 binder interface PAE confidence.",
     uses_gpu=True,
-    tools_called=["alphafold2-binder-gradient"],
+    tools_called=["alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"],
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,
@@ -647,7 +731,7 @@ def structure_ipae_constraint(
 @constraint(
     key="structure-composite",
     label="Structure Composite Confidence",
-    config=StructureBasedConstraintConfig,
+    config=StructureCompositeConfig,
     description="Score structure quality using a composite of plddt/iptm/ptm/pae from a single prediction call",
     uses_gpu=True,
     tools_called=[

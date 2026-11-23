@@ -30,6 +30,7 @@ from proto_tools.tools.causal_models.progen3.progen3_score import (
     ProGen3ScoringInput,
     run_progen3_score,
 )
+from typing_extensions import TypeIs
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.constraint.sequence_scoring.language_model_score_utils import (
@@ -38,6 +39,18 @@ from proto_language.constraint.sequence_scoring.language_model_score_utils impor
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils.base import ConfigField
+
+
+def _is_progen2_checkpoint(checkpoint: str) -> TypeIs[PROGEN2_MODEL_CHECKPOINTS]:
+    """Return whether ``checkpoint`` names a ProGen2 model (otherwise it is a ProGen3 checkpoint).
+
+    Args:
+        checkpoint (str): A validated ``ProGenPerplexityConfig.model_checkpoint``.
+
+    Returns:
+        TypeIs[PROGEN2_MODEL_CHECKPOINTS]: True for a ProGen2 checkpoint.
+    """
+    return checkpoint in get_args(PROGEN2_MODEL_CHECKPOINTS)
 
 
 class ProGenPerplexityConfig(CausalLMPerplexityConfig):
@@ -86,7 +99,7 @@ def progen_perplexity_constraint(
     if not input_sequences:
         return []
     sequences = [seq.sequence for (seq,) in input_sequences]
-    if config.model_checkpoint in get_args(PROGEN2_MODEL_CHECKPOINTS):
+    if _is_progen2_checkpoint(config.model_checkpoint):
         scores = run_progen2_score(
             ProGen2ScoringInput(sequences=sequences),
             ProGen2ScoringConfig(

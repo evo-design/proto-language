@@ -1,4 +1,7 @@
-"""Tests for the DSSP, PyRosetta SAP and pDockQ2 structure constraints (scoring tools mocked)."""
+"""Tests for the DSSP, PyRosetta SAP and pDockQ2 structure constraints (scoring tools mocked).
+
+``pyrosetta-interface`` shares their attached-structure check, so it joins the stale-structure test.
+"""
 
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -6,6 +9,10 @@ from unittest.mock import patch
 import pytest
 from proto_tools import BFactorType, Structure
 
+from proto_language.constraint.protein_structure.pyrosetta_interface_constraint import (
+    PyRosettaInterfaceConfig,
+    pyrosetta_interface_constraint,
+)
 from proto_language.constraint.protein_structure.structure_developability_constraint import (
     DSSPSecondaryStructureConstraintConfig,
     PDockQ2ConstraintConfig,
@@ -108,6 +115,33 @@ def test_pdockq2_resolves_binder_and_target_chains(config, binder, targets):
 
 
 @pytest.mark.parametrize(
+    "config,binder,targets",
+    [
+        # The binder defaults to the input's own chain however the complex was folded.
+        (PyRosettaInterfaceConfig(), "B", ["A", "C"]),
+        (PyRosettaInterfaceConfig(target_chains=["C"]), "B", ["C"]),
+        (PyRosettaInterfaceConfig(binder_chain="A"), "A", ["B", "C"]),
+        (PyRosettaInterfaceConfig(target_chains=["B"]), "A", ["B"]),
+    ],
+)
+def test_pyrosetta_interface_resolves_binder_and_target_chains(config, binder, targets):
+    metrics = SimpleNamespace(interface_dG=-5.0, model_dump=lambda mode="json": {"interface_dG": -5.0})
+    with patch(
+        "proto_language.constraint.protein_structure.pyrosetta_interface_constraint.run_pyrosetta_interface_analyzer",
+        return_value=SimpleNamespace(results=[metrics]),
+    ) as mock_run:
+        [result] = pyrosetta_interface_constraint([_carrier("ABC", "AY")], config)
+
+    [interface_input] = mock_run.call_args[0][0].inputs
+    assert interface_input.binder_chain == binder
+    assert interface_input.target_chains == targets
+    # interface_dG -5 against desired -10 with tolerance 10.
+    assert result.score == pytest.approx(0.5)
+    assert result.metadata["pyrosetta_interface_binder_chain"] == binder
+    assert result.metadata["pyrosetta_interface_target_chains"] == targets
+
+
+@pytest.mark.parametrize(
     "chain_ids,config,match",
     [
         ("A", PDockQ2ConstraintConfig(), "at least two"),
@@ -125,6 +159,7 @@ def test_pdockq2_rejects_complex_without_binder_and_target(chain_ids, config, ma
         (dssp_secondary_structure_constraint, DSSPSecondaryStructureConstraintConfig()),
         (pyrosetta_sap_constraint, PyRosettaSAPConstraintConfig()),
         (pdockq2_constraint, PDockQ2ConstraintConfig()),
+        (pyrosetta_interface_constraint, PyRosettaInterfaceConfig()),
     ],
 )
 def test_missing_or_stale_structure_raises(function, config):

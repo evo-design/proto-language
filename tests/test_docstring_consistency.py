@@ -527,117 +527,255 @@ def test_docstring_continuation_indentation(
     pytest.fail(f"{file_path}::{name} has continuation lines at entry indent (should be indented further):\n{details}")
 
 
-# ── Core documentation standard: module headers + class examples ─────────────
-# core/ component modules need a header with an Examples: section; public behavioral
-# classes need Examples:. Pydantic models, enums, and the package __init__ are exempt.
-# See CLAUDE.md and notes/dev.md.
+# ── Documentation standard: module headers + class examples ──────────────────
+# Every proto_language module (except package __init__ aggregators) has a header: summary,
+# blank line, role overview, and an Examples: section with a ``>>>`` snippet. Every public
+# behavioral class has an Examples: section with a ``>>>`` snippet; Pydantic models, enums,
+# and other data shapes (dataclasses, NamedTuples, TypedDicts) document via Attributes:/values
+# instead. See CLAUDE.md and notes/dev.md.
 
-_CORE_DIR = _REPO_ROOT / "proto_language" / "core"
+_PACKAGE_DIR = _REPO_ROOT / "proto_language"
 
-# Bases whose classes document via Attributes:/values rather than an Examples: section.
-_EXAMPLES_EXEMPT_BASES = {"BaseModel", "Enum"}
+# Bases (direct or inherited within proto_language) whose classes document via Attributes:/values.
+_EXAMPLES_EXEMPT_BASES = {"BaseModel", "Enum", "IntEnum", "StrEnum", "NamedTuple", "TypedDict"}
+
+# Shrinking ratchets of modules and classes that predate the package-wide standard. Delete an entry
+# once it meets the standard; never add one — document the new module or class instead. The tests
+# below keep both lists exact: an entry that now passes, or names nothing, fails the run.
+_KNOWN_UNDOCUMENTED_MODULES: frozenset[str] = frozenset(
+    {
+        "proto_language/__main__.py",
+        "proto_language/cli.py",
+        "proto_language/constraint/constraint_registry.py",
+        "proto_language/constraint/protein_quality/balanced_aa_constraint.py",
+        "proto_language/constraint/protein_quality/overall_protein_quality_constraint.py",
+        "proto_language/constraint/protein_quality/protein_complexity_constraint.py",
+        "proto_language/constraint/protein_quality/protein_diversity_constraint.py",
+        "proto_language/constraint/protein_quality/protein_domain_constraint.py",
+        "proto_language/constraint/protein_quality/protein_length_constraint.py",
+        "proto_language/constraint/protein_quality/protein_max_identity_constraint.py",
+        "proto_language/constraint/protein_quality/protein_nearest_neighbor_gap_gini_constraint.py",
+        "proto_language/constraint/protein_quality/protein_profile_hmm_constraint.py",
+        "proto_language/constraint/protein_quality/protein_repetitiveness_constraint.py",
+        "proto_language/constraint/protein_structure/boltz_binding_strength_constraint.py",
+        "proto_language/constraint/protein_structure/gyration_radius_constraint.py",
+        "proto_language/constraint/protein_structure/metal3d_probability_constraint.py",
+        "proto_language/constraint/protein_structure/protein_globularity_constraint.py",
+        "proto_language/constraint/protein_structure/protein_symmetry_ring_constraint.py",
+        "proto_language/constraint/protein_structure/pyrosetta_interface_constraint.py",
+        "proto_language/constraint/protein_structure/structure_confidence_constraint.py",
+        "proto_language/constraint/protein_structure/structure_constraint_config.py",
+        "proto_language/constraint/protein_structure/structure_ensemble_similarity_constraint.py",
+        "proto_language/constraint/protein_structure/structure_geometry_constraint.py",
+        "proto_language/constraint/protein_structure/structure_preparation.py",
+        "proto_language/constraint/protein_structure/structure_similarity_constraint.py",
+        "proto_language/constraint/rna_secondary_structure/structure_similarity_constraint.py",
+        "proto_language/constraint/rna_splicing/alphagenome_splice_junction.py",
+        "proto_language/constraint/rna_splicing/alphagenome_splice_site_usage.py",
+        "proto_language/constraint/rna_splicing/splice_transformer_intron_boundary.py",
+        "proto_language/constraint/rna_splicing/splice_transformer_specificity.py",
+        "proto_language/constraint/sequence_alignment/gap_gini_constraint.py",
+        "proto_language/constraint/sequence_annotation/alphagenome_interval_track_constraint.py",
+        "proto_language/constraint/sequence_annotation/borzoi_chromatin_accessibility_morse_constraint.py",
+        "proto_language/constraint/sequence_annotation/borzoi_track_activity_constraint.py",
+        "proto_language/constraint/sequence_annotation/chromatin_accessibility_morse_utils.py",
+        "proto_language/constraint/sequence_annotation/crispr_array_constraint.py",
+        "proto_language/constraint/sequence_annotation/enformer_chromatin_accessibility_morse_constraint.py",
+        "proto_language/constraint/sequence_annotation/malinois_activity_constraint.py",
+        "proto_language/constraint/sequence_annotation/mirna_specificity_constraint.py",
+        "proto_language/constraint/sequence_annotation/mmseqs_similarity_constraint.py",
+        "proto_language/constraint/sequence_annotation/orf_length_constraint.py",
+        "proto_language/constraint/sequence_annotation/promoter_strength_constraint.py",
+        "proto_language/constraint/sequence_annotation/puffin_promoter_activity_constraint.py",
+        "proto_language/constraint/sequence_annotation/seq_motif_constraint.py",
+        "proto_language/constraint/sequence_annotation/sigma70_promoter_constraint.py",
+        "proto_language/constraint/sequence_annotation/tracr_rna_constraint.py",
+        "proto_language/constraint/sequence_composition/gc_content_constraint.py",
+        "proto_language/constraint/sequence_composition/kmer_frequency_constraint.py",
+        "proto_language/constraint/sequence_composition/max_homopolymer_constraint.py",
+        "proto_language/constraint/sequence_composition/sequence_length_constraint.py",
+        "proto_language/constraint/sequence_composition/specific_kmer_constraint.py",
+        "proto_language/constraint/sequence_scoring/ablang_perplexity_constraint.py",
+        "proto_language/constraint/sequence_scoring/esm2_perplexity_constraint.py",
+        "proto_language/constraint/sequence_scoring/mpnn_perplexity_constraint.py",
+        "proto_language/constraint/sequence_scoring/mpnn_sequence_probability_constraint.py",
+        "proto_language/generator/esm2_generator.py",
+        "proto_language/generator/esm3_generator.py",
+        "proto_language/generator/evo1_generator.py",
+        "proto_language/generator/evo2_generator.py",
+        "proto_language/generator/fampnn_generator.py",
+        "proto_language/generator/generator_registry.py",
+        "proto_language/generator/ligandmpnn_generator.py",
+        "proto_language/generator/mpnn_mutation_generator.py",
+        "proto_language/generator/msa_generator.py",
+        "proto_language/generator/position_weight_generator.py",
+        "proto_language/generator/progen2_generator.py",
+        "proto_language/generator/proteinmpnn_generator.py",
+        "proto_language/generator/random_nucleotide_generator.py",
+        "proto_language/generator/random_protein_generator.py",
+        "proto_language/generator/semigreedy_mutation_generator.py",
+        "proto_language/modal.py",
+        "proto_language/optimizer/constraint_compiler/alphafold2_binder_provider.py",
+        "proto_language/optimizer/constraint_compiler/base.py",
+        "proto_language/optimizer/constraint_compiler/compiler.py",
+        "proto_language/optimizer/constraint_compiler/esmfold_provider.py",
+        "proto_language/optimizer/constraint_compiler/malinois_provider.py",
+        "proto_language/optimizer/constraint_compiler/protenix_provider.py",
+        "proto_language/optimizer/optimizer_registry.py",
+        "proto_language/utils/alphafold2_binder.py",
+        "proto_language/utils/base.py",
+        "proto_language/utils/docs_api.py",
+        "proto_language/utils/field_docs.py",
+        "proto_language/utils/io.py",
+        "proto_language/utils/logging_config.py",
+        "proto_language/utils/ml_optimizers.py",
+        "proto_language/utils/orf_selection.py",
+        "proto_language/utils/pareto.py",
+        "proto_language/utils/scheduling.py",
+        "proto_language/utils/scoring.py",
+        "proto_language/utils/sequence_matrices.py",
+        "proto_language/utils/serialization.py",
+    }
+)
+_KNOWN_CLASSES_WITHOUT_EXAMPLES: frozenset[str] = frozenset(
+    {
+        "proto_language/generator/fampnn_generator.py::FAMPNNGenerator",
+        "proto_language/generator/mpnn_mutation_generator.py::MPNNMutationGenerator",
+        "proto_language/generator/progen2_generator.py::ProGen2Generator",
+        "proto_language/optimizer/constraint_compiler/alphafold2_binder_provider.py::AF2BinderGradientProvider",
+        "proto_language/optimizer/constraint_compiler/base.py::GradientProvider",
+        "proto_language/optimizer/constraint_compiler/compiler.py::DirectGradientProvider",
+        "proto_language/optimizer/constraint_compiler/esmfold_provider.py::ESMFoldGradientProvider",
+        "proto_language/optimizer/constraint_compiler/malinois_provider.py::MalinoisGradientProvider",
+        "proto_language/utils/base.py::BaseRegistry",
+        "proto_language/utils/gradients.py::GradientMerger",
+        "proto_language/utils/gradients.py::MGDAMerger",
+        "proto_language/utils/gradients.py::PCGradMerger",
+        "proto_language/utils/gradients.py::WeightedSumMerger",
+        "proto_language/utils/logging_config.py::ProtoLanguageOnlyFilter",
+        "proto_language/utils/logging_config.py::SelectiveLevelFormatter",
+        "proto_language/utils/ml_optimizers.py::Adam",
+        "proto_language/utils/ml_optimizers.py::MLOptimizer",
+        "proto_language/utils/ml_optimizers.py::SGD",
+    }
+)
+
+
+def _module_header_problem(docstring: str | None) -> str | None:
+    """Return why a module header misses the standard, or None when it meets it."""
+    if docstring is None:
+        return "missing module-level docstring"
+    if "\n\n" not in docstring.strip():
+        return "module header needs an extended description (summary + body)"
+    if not _has_examples(docstring):
+        return "module header needs an 'Examples:' section with a '>>>' snippet"
+    return None
 
 
 def _has_examples(docstring: str) -> bool:
-    return "Examples:" in docstring or "Example:" in docstring
+    return ("Examples:" in docstring or "Example:" in docstring) and ">>>" in docstring
 
 
-def _collect_core_modules() -> list[tuple[str, str | None]]:
-    """Collect (rel_path, module_docstring) for each component module (excludes __init__)."""
-    results = []
-    for py_file in sorted(_CORE_DIR.glob("*.py")):
-        if py_file.name == "__init__.py":
+def _base_names(node: ast.ClassDef) -> list[str]:
+    """Return the bare names of a class's bases (``pkg.Base`` -> ``Base``, ``Base[T]`` -> ``Base``)."""
+    names = []
+    for base in node.bases:
+        target = base.value if isinstance(base, ast.Subscript) else base
+        if isinstance(target, ast.Name):
+            names.append(target.id)
+        elif isinstance(target, ast.Attribute):
+            names.append(target.attr)
+    return names
+
+
+def _is_dataclass(node: ast.ClassDef) -> bool:
+    """Return whether a class is decorated with ``@dataclass`` (bare, called, or module-qualified)."""
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if (isinstance(target, ast.Name) and target.id == "dataclass") or (
+            isinstance(target, ast.Attribute) and target.attr == "dataclass"
+        ):
+            return True
+    return False
+
+
+def _collect_documentation_targets() -> tuple[list[tuple[str, str | None]], list[tuple[str, str | None]]]:
+    """Return (module_rows, class_rows) for the package-wide documentation standard.
+
+    Module rows are ``(rel_path, module_docstring)`` for every module except ``__init__.py``.
+    Class rows are ``("rel_path::ClassName", class_docstring)`` for public top-level classes that
+    are not dataclasses and do not inherit, directly or through other proto_language classes, from
+    an exempt base.
+    """
+    trees = []
+    bases_by_class: dict[str, set[str]] = {}
+    dataclass_names: set[str] = set()
+    for py_file in sorted(_PACKAGE_DIR.rglob("*.py")):
+        if _SKIP_DIRS & set(py_file.parts):
             continue
-        rel_path = str(py_file.relative_to(_REPO_ROOT))
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        results.append((rel_path, ast.get_docstring(tree)))
-    return results
+        trees.append((py_file, tree))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                bases_by_class.setdefault(node.name, set()).update(_base_names(node))
+                if _is_dataclass(node):
+                    dataclass_names.add(node.name)
 
+    def is_exempt(name: str, seen: frozenset[str] = frozenset()) -> bool:
+        if name in _EXAMPLES_EXEMPT_BASES or name in dataclass_names:
+            return True
+        return name not in seen and any(is_exempt(b, seen | {name}) for b in bases_by_class.get(name, ()))
 
-def _collect_core_classes() -> list[tuple[str, str, list[str], str | None]]:
-    """Collect (rel_path, class_name, base_names, docstring) for public top-level core classes."""
-    results = []
-    for py_file in sorted(_CORE_DIR.glob("*.py")):
-        rel_path = str(py_file.relative_to(_REPO_ROOT))
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for node in tree.body:
-            if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
-                continue
-            bases = [b.id for b in node.bases if isinstance(b, ast.Name)]
-            bases += [b.attr for b in node.bases if isinstance(b, ast.Attribute)]
-            results.append((rel_path, node.name, bases, ast.get_docstring(node)))
-    return results
-
-
-_CORE_MODULES = _collect_core_modules()
-_CORE_CLASSES = _collect_core_classes()
-
-
-@pytest.mark.parametrize("file_path, docstring", _CORE_MODULES, ids=[fp for fp, _ in _CORE_MODULES])
-def test_core_module_header_documented(file_path: str, docstring: str | None):
-    """Every proto_language/core/*.py module has a detailed header with an Examples: section."""
-    assert docstring is not None, f"{file_path}: missing module-level docstring"
-    assert "\n\n" in docstring.strip(), f"{file_path}: module header needs an extended description (summary + body)"
-    assert _has_examples(docstring), f"{file_path}: module header needs an 'Examples:' section"
-
-
-@pytest.mark.parametrize(
-    "file_path, class_name, bases, docstring",
-    _CORE_CLASSES,
-    ids=[f"{fp}::{n}" for fp, n, *_ in _CORE_CLASSES],
-)
-def test_core_class_has_examples(file_path: str, class_name: str, bases: list[str], docstring: str | None):
-    """Public core classes carry an Examples: section (Pydantic models and enums are exempt)."""
-    if _EXAMPLES_EXEMPT_BASES & set(bases):
-        pytest.skip(f"{class_name}: Pydantic/Enum class documents via Attributes:")
-    assert docstring is not None, f"{file_path}::{class_name}: missing class docstring"
-    assert _has_examples(docstring), f"{file_path}::{class_name}: behavioral core class needs an 'Examples:' section"
-
-
-# ── Optimizer strategies: detailed behavioral docstrings + examples ──────────
-# Every Optimizer subclass needs an Examples: section, and each file defining one needs
-# a header with an Examples: section. Same standard as core/.
-
-_OPTIMIZER_DIR = _REPO_ROOT / "proto_language" / "optimizer"
-
-
-def _collect_optimizer_strategies() -> tuple[list[tuple[str, str | None]], list[tuple[str, str, str | None]]]:
-    """Return (module_rows, class_rows) for files defining an Optimizer subclass."""
     module_rows: list[tuple[str, str | None]] = []
-    class_rows: list[tuple[str, str, str | None]] = []
-    for py_file in sorted(_OPTIMIZER_DIR.glob("*.py")):
+    class_rows: list[tuple[str, str | None]] = []
+    for py_file, tree in trees:
         rel_path = str(py_file.relative_to(_REPO_ROOT))
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        strategies = [
-            node
+        if py_file.name != "__init__.py":
+            module_rows.append((rel_path, ast.get_docstring(tree)))
+        class_rows.extend(
+            (f"{rel_path}::{node.name}", ast.get_docstring(node))
             for node in tree.body
-            if isinstance(node, ast.ClassDef)
-            and any(isinstance(b, ast.Name) and b.id == "Optimizer" for b in node.bases)
-        ]
-        if not strategies:
-            continue
-        module_rows.append((rel_path, ast.get_docstring(tree)))
-        class_rows.extend((rel_path, node.name, ast.get_docstring(node)) for node in strategies)
+            if isinstance(node, ast.ClassDef) and not node.name.startswith("_") and not is_exempt(node.name)
+        )
     return module_rows, class_rows
 
 
-_OPTIMIZER_MODULES, _OPTIMIZER_CLASSES = _collect_optimizer_strategies()
+_DOC_MODULES, _DOC_CLASSES = _collect_documentation_targets()
 
 
-@pytest.mark.parametrize("file_path, docstring", _OPTIMIZER_MODULES, ids=[fp for fp, _ in _OPTIMIZER_MODULES])
-def test_optimizer_module_header_documented(file_path: str, docstring: str | None):
-    """Every optimizer-strategy module has a detailed header with an Examples: section."""
-    assert docstring is not None, f"{file_path}: missing module-level docstring"
-    assert "\n\n" in docstring.strip(), f"{file_path}: module header needs an extended description (summary + body)"
-    assert _has_examples(docstring), f"{file_path}: module header needs an 'Examples:' section"
+@pytest.mark.parametrize("file_path, docstring", _DOC_MODULES, ids=[fp for fp, _ in _DOC_MODULES])
+def test_module_header_documented(file_path: str, docstring: str | None):
+    """Every module has a header (summary, overview, Examples: with ``>>>``), bar the ratchet."""
+    problem = _module_header_problem(docstring)
+    if file_path in _KNOWN_UNDOCUMENTED_MODULES:
+        assert problem is not None, (
+            f"{file_path} now meets the module-header standard: delete it from _KNOWN_UNDOCUMENTED_MODULES."
+        )
+        return
+    assert problem is None, (
+        f"{file_path}: {problem}. Follow the module-header template in notes/dev.md; "
+        "do not add the module to _KNOWN_UNDOCUMENTED_MODULES."
+    )
 
 
-@pytest.mark.parametrize(
-    "file_path, class_name, docstring",
-    _OPTIMIZER_CLASSES,
-    ids=[f"{fp}::{n}" for fp, n, _ in _OPTIMIZER_CLASSES],
-)
-def test_optimizer_class_has_examples(file_path: str, class_name: str, docstring: str | None):
-    """Every registered optimizer strategy documents its behavior with an Examples: section."""
-    assert docstring is not None, f"{file_path}::{class_name}: missing class docstring"
-    assert _has_examples(docstring), f"{file_path}::{class_name}: optimizer strategy needs an 'Examples:' section"
+@pytest.mark.parametrize("target, docstring", _DOC_CLASSES, ids=[t for t, _ in _DOC_CLASSES])
+def test_class_has_examples(target: str, docstring: str | None):
+    """Public behavioral classes carry an Examples: section with ``>>>``, bar the ratchet."""
+    documented = docstring is not None and _has_examples(docstring)
+    if target in _KNOWN_CLASSES_WITHOUT_EXAMPLES:
+        assert not documented, f"{target} now has Examples: delete it from _KNOWN_CLASSES_WITHOUT_EXAMPLES."
+        return
+    assert documented, (
+        f"{target}: public behavioral class needs an 'Examples:' section with a '>>>' snippet "
+        "(Pydantic models and enums are exempt). Do not add it to _KNOWN_CLASSES_WITHOUT_EXAMPLES."
+    )
+
+
+def test_documentation_ratchets_name_existing_targets():
+    """Ratchet entries must name a current module or non-exempt class (catches renames and deletions)."""
+    stale_modules = sorted(_KNOWN_UNDOCUMENTED_MODULES - {fp for fp, _ in _DOC_MODULES})
+    stale_classes = sorted(_KNOWN_CLASSES_WITHOUT_EXAMPLES - {t for t, _ in _DOC_CLASSES})
+    assert not stale_modules, f"_KNOWN_UNDOCUMENTED_MODULES names no current module: {stale_modules}. Remove them."
+    assert not stale_classes, (
+        f"_KNOWN_CLASSES_WITHOUT_EXAMPLES names no current non-exempt class: {stale_classes}. Remove them."
+    )

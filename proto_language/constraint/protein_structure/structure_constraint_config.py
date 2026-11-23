@@ -7,7 +7,7 @@ AlphaFold2 binder-design backend).
 """
 
 from collections.abc import Mapping
-from typing import Any, Literal, get_args
+from typing import Any, ClassVar, Literal, get_args
 
 from proto_tools import (
     AlphaFold2Config,
@@ -37,6 +37,27 @@ AUTO_LIGAND_TOOL = "boltz2"  # any small-molecule ligand chain in the batch
 AUTO_DEFAULT_TOOL = "esmfold2"  # proteins, DNA and RNA, alone or in complexes
 # What it resolves to in a gradient-compiled check: the predictor with pLDDT/pTM/PAE gradient terms.
 AUTO_GRADIENT_TOOL = "esmfold"
+
+# Predictors whose proto-tools input rejects DNA/RNA chains (per each tool's ``SUPPORTED_ENTITY_TYPES``),
+# with the reason a nucleic-acid constraint gives when it refuses one.
+_NO_NUCLEIC_ACID_TOOLS: dict[str, str] = {
+    "esmfold": "folds protein chains only",
+    "alphafold2": "folds protein chains only",
+    "alphafold2_binder": "folds protein chains only",
+    "chai1": "folds protein, ligand and glycan chains only (the proto-tools Chai-1 wrapper omits DNA and RNA)",
+}
+
+# Why a nucleic-acid constraint that narrows ``structure_tool`` refuses one of the predictors above.
+_NUCLEIC_ACID_REFUSALS: dict[str, str] = {
+    tool: f"{reason}, and this constraint scores a complex containing nucleic acids"
+    for tool, reason in _NO_NUCLEIC_ACID_TOOLS.items()
+}
+
+# Predictors the AF2 binder backend's losses and interface metrics cannot come from.
+_AF2_BINDER_ONLY_REFUSALS: dict[str, str] = dict.fromkeys(
+    ("auto", "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"),
+    "cannot compute this quantity: only the AF2 binder backend (structure_tool='alphafold2_binder') does",
+)
 
 
 def resolve_structure_tool(structure_tool: str, complexes: list[Any] | None = None) -> str:
@@ -357,6 +378,38 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
         )
 
 
+# Configs ``predict_structures`` dispatches; the AF2 binder backend runs through its own path.
+PredictorConfig = (
+    ESMFoldConfig
+    | ESMFold2Config
+    | AlphaFold3Config
+    | Boltz2Config
+    | Chai1Config
+    | ProtenixConfig
+    | OpenDDEConfig
+    | RF3Config
+    | AlphaFold2Config
+)
+StructureToolConfig = PredictorConfig | AlphaFold2BinderStructureConfig
+
+
+def predictor_config(tool_config: StructureToolConfig) -> PredictorConfig:
+    """Narrow a structure tool config to one ``predict_structures`` accepts.
+
+    Args:
+        tool_config (StructureToolConfig): The active tool's configuration.
+
+    Returns:
+        PredictorConfig: ``tool_config`` itself.
+
+    Raises:
+        ValueError: If ``tool_config`` is the AF2 binder backend's, which ``predict_structures`` cannot run.
+    """
+    if isinstance(tool_config, AlphaFold2BinderStructureConfig):
+        raise ValueError("alphafold2_binder is not a predict_structures backend; it runs through the AF2 binder path.")
+    return tool_config
+
+
 class StructureBasedConstraintConfig(BaseConfig):
     """Base configuration for constraints using structure prediction tools.
 
@@ -490,33 +543,22 @@ class StructureBasedConstraintConfig(BaseConfig):
         description="Configuration for the AF2 binder-design backend.",
     )
 
+    #: Why a subclass that narrows ``structure_tool`` refuses each predictor it leaves out. The default
+    #: suits the nucleic-acid constraints; a subclass narrowing for another reason sets its own.
+    _refused_tool_reasons: ClassVar[dict[str, str]] = _NUCLEIC_ACID_REFUSALS
+
     @field_validator("structure_tool", mode="before")
     @classmethod
-    def _explain_protein_only_tool(cls, value: Any) -> Any:
-        """Say why a protein-only predictor is refused, where a subclass narrows the choices."""
+    def _explain_refused_tool(cls, value: Any) -> Any:
+        """Say why a predictor is refused, where a subclass narrows the choices."""
         allowed = get_args(cls.model_fields["structure_tool"].annotation)
-        if value in {"esmfold", "alphafold2", "alphafold2_binder"} and allowed and value not in allowed:
-            raise ValueError(
-                f"{value!r} folds protein chains only; this constraint scores a complex containing "
-                f"nucleic acids. Use one of: {', '.join(allowed)}."
-            )
+        reason = cls._refused_tool_reasons.get(value) if isinstance(value, str) else None
+        if reason is not None and allowed and value not in allowed:
+            raise ValueError(f"{value!r} {reason}. Use one of: {', '.join(allowed)}.")
         return value
 
     @property
-    def tool_config(
-        self,
-    ) -> (
-        ESMFoldConfig
-        | ESMFold2Config
-        | AlphaFold3Config
-        | Boltz2Config
-        | Chai1Config
-        | ProtenixConfig
-        | OpenDDEConfig
-        | RF3Config
-        | AlphaFold2Config
-        | AlphaFold2BinderStructureConfig
-    ):
+    def tool_config(self) -> StructureToolConfig:
         """Return the active tool configuration based on structure_tool.
 
         For ``"auto"`` this is the ESMFold2 configuration (what protein and nucleic-acid batches use); call
@@ -526,26 +568,13 @@ class StructureBasedConstraintConfig(BaseConfig):
             AUTO_DEFAULT_TOOL if self.structure_tool == AUTO_STRUCTURE_TOOL else self.structure_tool
         )
 
-    def config_for_tool(
-        self, tool: str
-    ) -> (
-        ESMFoldConfig
-        | ESMFold2Config
-        | AlphaFold3Config
-        | Boltz2Config
-        | Chai1Config
-        | ProtenixConfig
-        | OpenDDEConfig
-        | RF3Config
-        | AlphaFold2Config
-        | AlphaFold2BinderStructureConfig
-    ):
+    def config_for_tool(self, tool: str) -> StructureToolConfig:
         """Return the configuration for a concrete tool name.
 
         Args:
             tool (str): A concrete predictor name (not ``"auto"``).
         """
-        configs = {
+        configs: dict[str, StructureToolConfig] = {
             "esmfold": self.esmfold_config,
             "esmfold2": self.esmfold2_config,
             "alphafold3": self.alphafold3_config,
@@ -565,3 +594,36 @@ class StructureBasedConstraintConfig(BaseConfig):
         if self.structure_tool == "alphafold2_binder" and not self.alphafold2_binder_config.target_pdb:
             raise ValueError("alphafold2_binder_config.target_pdb must be a non-empty PDB string or file path.")
         return self
+
+
+class AF2BinderStructureConstraintConfig(StructureBasedConstraintConfig):
+    """Configuration for constraints only the AF2 binder backend can evaluate.
+
+    The geometry losses (contact, interface contact, radius of gyration, helix, beta strand, distogram
+    cross-entropy, termini distance) and the interface-local confidence metrics (ipLDDT, iPAE) come from
+    the AF2 binder backend alone, so ``structure_tool`` admits only ``"alphafold2_binder"``. Any other
+    predictor is refused when the config is built, not when the constraint first runs.
+
+    Attributes:
+        structure_tool (Literal['alphafold2_binder']): The AF2 binder backend, the only source of these
+            quantities. Defaults to it, so ``alphafold2_binder_config.target_pdb`` must be set.
+        esmfold_config (ESMFoldConfig): Inherited; unused.
+        esmfold2_config (ESMFold2Config): Inherited; unused.
+        alphafold3_config (AlphaFold3Config): Inherited; unused.
+        boltz2_config (Boltz2Config): Inherited; unused.
+        chai1_config (Chai1Config): Inherited; unused.
+        protenix_config (ProtenixConfig): Inherited; unused.
+        opendde_config (OpenDDEConfig): Inherited; unused.
+        rf3_config (RF3Config): Inherited; unused.
+        alphafold2_config (AlphaFold2Config): Inherited; unused.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder backend configuration
+            (target PDB, binder/target inputs, model settings).
+    """
+
+    _refused_tool_reasons: ClassVar[dict[str, str]] = _AF2_BINDER_ONLY_REFUSALS
+
+    structure_tool: Literal["alphafold2_binder"] = ConfigField(
+        title="Structure Prediction Tool",
+        default="alphafold2_binder",
+        description="The AF2 binder backend, the only source of these losses and interface metrics.",
+    )

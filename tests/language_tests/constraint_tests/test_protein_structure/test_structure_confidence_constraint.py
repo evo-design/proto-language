@@ -9,6 +9,12 @@ from proto_tools.entities.msa import MSA
 from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSAs
 
 from proto_language import AlphaFold2BinderStructureConfig, structure_contact_constraint
+from proto_language.constraint import (
+    structure_beta_strand_constraint,
+    structure_helix_constraint,
+    structure_radius_gyration_constraint,
+    structure_termini_distance_constraint,
+)
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
     PAE_MAXIMUM,
     TOOL_AVAILABLE_METRICS,
@@ -344,6 +350,10 @@ class TestToolDispatching:
             (structure_ipae_constraint, "ipae", "i_pae", 0.5, {}),
             (structure_iptm_constraint, "iptm", "i_ptm", 0.5, {}),
             (structure_contact_constraint, "con", "con", 0.5, {}),
+            (structure_radius_gyration_constraint, "rg", "rg", 0.5, {}),
+            (structure_helix_constraint, "helix", "helix", 0.5, {}),
+            (structure_beta_strand_constraint, "beta_strand", "beta_strand", 0.5, {}),
+            (structure_termini_distance_constraint, "NC", "NC", 0.5, {}),
         ],
     )
     def test_first_class_af2_terms(
@@ -1353,3 +1363,69 @@ class TestESMFold2:
             [result] = structure_composite_constraint([(protein_sequence, protein_sequence_b)], config)
             assert result.score == pytest.approx(0.175)
             assert mock_predict.call_args[0][1] == "alphafold2"
+
+
+_AF2_BINDER_ONLY_KEYS = [
+    "structure-contact",
+    "structure-interface-contact",
+    "structure-radius-gyration",
+    "structure-helix",
+    "structure-beta-strand",
+    "structure-distogram-cce",
+    "structure-termini-distance",
+    "structure-iplddt",
+    "structure-ipae",
+]
+
+
+@pytest.mark.parametrize("key", _AF2_BINDER_ONLY_KEYS)
+@pytest.mark.parametrize("structure_tool", ["auto", "esmfold2", "boltz2", "alphafold2"])
+def test_af2_binder_only_constraints_refuse_other_tools_at_config_time(key: str, structure_tool: str):
+    """Only the AF2 binder backend computes these losses and interface metrics, so others fail on construction."""
+    from pydantic import ValidationError
+
+    from proto_language.constraint import ConstraintRegistry
+
+    with pytest.raises(ValidationError, match="only the AF2 binder backend"):
+        ConstraintRegistry.get(key).config_model(structure_tool=structure_tool)
+
+
+@pytest.mark.parametrize("key", _AF2_BINDER_ONLY_KEYS)
+def test_af2_binder_only_constraints_default_to_the_binder_backend(key: str):
+    """The default is the one backend that works; without a target PDB the error names what is missing."""
+    from pydantic import ValidationError
+
+    from proto_language.constraint import ConstraintRegistry
+
+    config_model = ConstraintRegistry.get(key).config_model
+    with pytest.raises(ValidationError, match="target_pdb must be a non-empty PDB string"):
+        config_model()
+    config = config_model(alphafold2_binder_config=AlphaFold2BinderStructureConfig(target_pdb=PDL1_PDB.read_text()))
+    assert config.structure_tool == "alphafold2_binder"
+
+
+@pytest.mark.parametrize(
+    ("key", "structure_tool", "reason"),
+    [
+        ("structure-iptm", "esmfold", "reports no ipTM"),
+        ("structure-composite", "esmfold", "reports no ipTM"),
+        ("structure-composite", "alphafold2_binder", "differentiable objective"),
+    ],
+)
+def test_ipTM_constraints_refuse_tools_without_forward_iptm_at_config_time(key: str, structure_tool: str, reason: str):
+    """Predictors without a forward ipTM are refused on construction, with the reason."""
+    from pydantic import ValidationError
+
+    from proto_language.constraint import ConstraintRegistry
+
+    with pytest.raises(ValidationError, match=reason):
+        ConstraintRegistry.get(key).config_model(structure_tool=structure_tool)
+
+
+@pytest.mark.parametrize("key", ["structure-iptm", "structure-composite"])
+@pytest.mark.parametrize("structure_tool", ["auto", "esmfold2", "boltz2", "rf3"])
+def test_ipTM_constraints_accept_predictors_that_report_iptm(key: str, structure_tool: str):
+    """Narrowing must not drop a predictor that reports ipTM (control for the refusals above)."""
+    from proto_language.constraint import ConstraintRegistry
+
+    assert ConstraintRegistry.get(key).config_model(structure_tool=structure_tool).structure_tool == structure_tool

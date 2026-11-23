@@ -11,7 +11,7 @@ Examples:
 """
 
 import logging
-from typing import Literal
+from typing import Literal, Self
 
 import numpy as np
 from proto_tools import (
@@ -28,7 +28,6 @@ from proto_tools import (
     run_spliceai_predict,
 )
 from pydantic import field_validator, model_validator
-from typing_extensions import Self
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.rna_splicing.splice_positions import as_position_list, peak_windows

@@ -59,7 +59,7 @@ program = Program(optimizers=[opt1, opt2], num_results=5)
 
 ## Checkpoints, Deadline, and Plateau Stop
 
-`run(checkpoint_dir=...)` keeps the latest completed stage in `stage_{i}.json`; `resume=True` continues after it (same program and seed). `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively, and `plateau_patience` / `plateau_min_delta` (MCMC, GA, CMA-ES, cycling, gradient, rejection sampling, MAP-Elites, surrogate) end a stage once the best energy stops improving. Semantics: `notes/error-handling.md` (Time Limits); files: `notes/filesystem.md` (Checkpoints).
+`run(checkpoint_dir=...)` keeps the latest completed stage in `stage_{i}.json`; `resume=True` continues after it (same program and seed). `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively, and `plateau_patience` / `plateau_min_delta` (MCMC, GA, CMA-ES, cycling, gradient, rejection sampling, MAP-Elites, surrogate) end a stage once the best energy stops improving. Semantics: `notes/error-handling.md` (Time Limits); files: `notes/filesystem.md` (Checkpoints); what a seed reproduces on resume: `notes/seeding.md`. `run(device="modal")` sends GPU tool calls to Modal; local runs keep workers warm in a `ToolPool`, and programs that alternate GPU tools can reload models every iteration (`notes/execution.md`).
 
 ```python
 program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)  # TimeoutError if not finished
@@ -158,7 +158,7 @@ optimizer = MCMCOptimizer(..., custom_logging=custom_logging)
 program.run()
 
 # Always writes a folder:
-# 4 tables + sequences.fasta + assets/ (PDBs, .npy, nested CSV sidecars, etc.)
+# 4 tables + sequences.fasta + run_info.json (code and tool versions) + assets/ (PDBs, .npy, nested CSV sidecars, etc.)
 program.export(path="./results/", format="csv")
 
 # xlsx produces a single results.xlsx workbook inside the folder

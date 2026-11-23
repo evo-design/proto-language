@@ -12,6 +12,7 @@ proto-tools if the AF2 binder interface grows a predictor-shaped API.
 """
 
 import string
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -188,14 +189,17 @@ def _af2_binder_terms(loss_key: str, config: AlphaFold2BinderStructureConfig, bi
             config.inter_contact_cutoff != defaults["inter_contact_cutoff"].default
         )
         contacts = {"num_contacts": config.inter_contact_num, "cutoff": config.inter_contact_cutoff} if changed else {}
-        interface = AlphaFold2InterfaceContactTerm(positions=designed, **contacts)
+        interface = AlphaFold2InterfaceContactTerm.model_validate({"positions": designed, **contacts})
         if config.framework_contact_offset is None:
             return [interface]
         framework_positions = list(range(1, binder_len + 1)) if designed is None else framework
         if not framework_positions:
             return [interface]
-        return [interface, AlphaFold2FrameworkContactTerm(framework_positions=framework_positions, **contacts)]
-    terms: dict[str, type[AlphaFold2Term]] = {
+        framework_term = AlphaFold2FrameworkContactTerm.model_validate(
+            {"framework_positions": framework_positions, **contacts}
+        )
+        return [interface, framework_term]
+    terms: dict[str, Callable[[], AlphaFold2Term]] = {
         "plddt": AlphaFold2PlddtTerm,
         "pae": AlphaFold2PaeTerm,
         "ipae": AlphaFold2InterfacePaeTerm,
@@ -303,7 +307,7 @@ def run_af2_binder(
                 inputs=[
                     AlphaFold2BinderGradientCandidate(
                         logits=logits.tolist(),
-                        target_pdb=config.target_pdb,  # coerced from path or content
+                        target_pdb=Structure(structure=config.target_pdb),  # path or content
                         target_chain=",".join(config.target_chains),
                         target_hotspot=config.target_hotspot,
                     )
@@ -320,7 +324,7 @@ def run_af2_binder(
             )
         candidate = AlphaFold2BinderRedesignGradientCandidate(
             logits=logits.tolist(),
-            template_pdb=config.target_pdb,  # coerced from path or content
+            template_pdb=Structure(structure=config.target_pdb),  # path or content
             target_chain=",".join(config.target_chains),
             binder_chain=config.binder_chain,
             target_hotspot=config.target_hotspot,

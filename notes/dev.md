@@ -8,7 +8,8 @@ Dev workflow for `proto-language` contributors: commands, initial setup, submodu
 ruff check proto_language tests        # lint (mirrors checks.yml lint job)
 ruff format --check                    # formatting (mirrors checks.yml lint job)
 mypy proto_language/                   # types (mirrors checks.yml mypy job)
-pytest --cpu-only                      # CPU unit tests (mirrors unit-tests.yml)
+pytest --cpu-only                      # CPU tests, including ones that build tool envs
+pytest --cpu-only --no-envs            # CPU unit tests without tool envs (mirrors unit-tests.yml)
 pytest --cpu-only --skip-ci            # additionally skip skip_ci tests, hide CUDA
 pytest --integration --cpu-only -v --random-order  # external-tool tests (mirrors integration-tests.yml)
 python .github/scripts/validate_exports.py --verbose  # export-chain consistency
@@ -17,6 +18,18 @@ python .github/scripts/validate_exports.py --verbose  # export-chain consistency
 ## Initial Setup
 
 Follow [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup) for the editable install of `proto-language` plus the `proto-tools` submodule. It is the source of truth; don't duplicate setup steps here.
+
+### Which Checkout the Environment Imports
+
+`pip install -e` records an absolute path, so an environment imports the checkout it was last installed from, whichever directory you run from. A shared environment such as the `proto-language` conda env may therefore import another clone or worktree, with a different proto-tools submodule pin. Check at the start of a session and after switching branch or worktree:
+
+```bash
+python -c "import proto_language, proto_tools; print(proto_language.__file__, proto_tools.__file__)"
+```
+
+Both paths should sit inside the checkout you are editing (`<checkout>/proto_language/` and `<checkout>/proto-tools/proto_tools/`). The symptoms of a mismatch do not point at the cause: an `ImportError` for a module plainly present in your tree (for example `No module named 'proto_tools.tools.masked_models.codonfm'`, raised because the env imports a different clone whose proto-tools has no CodonFM), a Pydantic error about a model you never touched, or a fix that has no effect. The file paths in the traceback name the checkout that was actually imported.
+
+Fix it by installing this checkout (`pip install -e ".[dev]"`, then `pip install -e "./proto-tools[dev]"`, as in CONTRIBUTING.md), or by using an environment of your own. Installing into a shared environment repoints it for everyone who uses it. Do not prepend `PYTHONPATH`: setuptools' editable finders stay installed after `sys.path`, so any module your tree lacks still imports from the other checkout, mixing two trees in one process. `run_info.json` records the checkout a run actually imported (`notes/filesystem.md`, Run Info).
 
 ## Submodule Sync
 
@@ -47,6 +60,12 @@ git config submodule.recurse true
 
 `proto-bio/proto-tools-dev` is private, so every workflow that checks out the submodule passes a `CI_SUBMODULE_ACCESS` PAT to `actions/checkout`, and every workflow that installs the package configures the same token as a git credential first — `pyproject.toml` declares `proto_tools` as a `git+https` dependency on that private repo, which pip cannot fetch anonymously. The PAT (fine-grained or `repo`-scoped classic) needs access to both `proto-bio/proto-language-dev` and `proto-bio/proto-tools-dev`, and is stored under `Settings → Secrets and variables → Actions`.
 
+## Type Checking
+
+`mypy proto_language/` (strict, with the `dev` extra's pinned `mypy==1.20.2`) checks every call into proto-tools against the pinned submodule: `mypy_path` points at `proto-tools/`, and the `proto_tools.*` override uses `follow_imports = "silent"`, so proto-tools' signatures and Pydantic models are enforced at call sites while errors inside proto-tools are left to its own CI. This holds however proto-tools is installed (mypy cannot see through setuptools' import-hook editable installs), and a missing submodule falls back to the installed package or fails as an unresolved import rather than silently becoming `Any`.
+
+When a proto-tools bump breaks a call, fix the call. Pydantic coercions mypy cannot see — a path or PDB string for a `Structure`, a list for a `ChainSelection`, nested lists for `SequenceLogits`, dicts for `Complex` chains — are written out with the target type or `Model.model_validate(...)`; `Literal` narrowing uses `assert`/`TypeIs`, not a blanket ignore. Bare `np.ndarray` annotations report `[type-arg]` under older numpy stubs (seen with numpy 2.0.1, not with CI's current numpy), so match CI's numpy before chasing those.
+
 ## Git Worktrees
 
 Worktrees check out multiple branches into separate directories without stashing the current branch.
@@ -65,6 +84,8 @@ git worktree add ../proto-language-feature feature-branch
 cd ../proto-language-feature
 git submodule update --init --recursive
 ```
+
+A new worktree is not what your environment imports until you install it or use an environment of its own; check with the command in [Which Checkout the Environment Imports](#which-checkout-the-environment-imports).
 
 Submodule (independent of any parent worktree):
 
@@ -103,10 +124,10 @@ Exit code is `0` on pass, `1` on errors. The script's module docstring is the ca
 
 | Workflow | Trigger | What it runs |
 |---|---|---|
-| `unit-tests.yml` | non-draft PR + manual `workflow_dispatch` | `pytest --cpu-only -q --override-ini="log_cli=false" --cov --cov-report=term-missing` |
+| `unit-tests.yml` | non-draft PR + manual `workflow_dispatch` | `pytest --cpu-only --no-envs -q --override-ini="log_cli=false" --cov --cov-report=term-missing` |
 | `checks.yml` | non-draft PR | Three parallel jobs: `ruff check` + `ruff format --check`; `mypy proto_language/`; `python .github/scripts/validate_exports.py --verbose` |
 | `submodule-check.yml` | non-draft PR | Fails when the pinned `proto-tools` SHA differs from `proto-bio/proto-tools-dev@main`; fix with `git submodule update --remote proto-tools` and commit |
-| `integration-tests.yml` | scheduled (daily 06:00 UTC) + `workflow_dispatch` | Install MAFFT; `pytest --integration --cpu-only -v --random-order`. **Not** PR-triggered |
+| `integration-tests.yml` | scheduled (daily 06:00 UTC) + `workflow_dispatch` + PRs labelled `run-integration` (on labelling and each later push) | Restore the `~/.proto/.micromamba` cache; install MAFFT; `pytest --integration --cpu-only -v --random-order` |
 | `claude.yml` | `@claude` in issue/PR/review comment | Code review or scoped question response |
 
 See `notes/testing.md` for the test-side details (markers, fixtures, mocks) that these workflows exercise.
@@ -117,7 +138,7 @@ Reference docs are generated externally from this repo's registries, docstrings,
 
 ### Docstring standard
 
-Google convention (ruff `D`, `convention = "google"`). `tests/test_docstring_consistency.py` checks that class/function `Args`/`Attributes`/`Returns` types match signatures, and holds `proto_language/core/` to a stricter standard: every `core/*.py` component module has a detailed header with an `Examples:` section, and every public behavioral core class has an `Examples:` section. Pydantic models (`BaseModel`) and enums are exempt — they document shape via `Attributes:`/values — as is the package `__init__` aggregator.
+Google convention (ruff `D`, `convention = "google"`). `tests/test_docstring_consistency.py` checks that class/function `Args`/`Attributes`/`Returns` types match signatures, and holds every `proto_language/` module to the documentation standard: each module has a detailed header with an `Examples:` section containing a `>>>` snippet, and each public behavioral class has an `Examples:` section with a `>>>` snippet. Pydantic models (`BaseModel`), enums, and other data shapes (dataclasses, `NamedTuple`, `TypedDict`) are exempt — they document shape via `Attributes:`/values — as are package `__init__` aggregators. Modules and classes that predate the package-wide check are listed in the test's `_KNOWN_UNDOCUMENTED_MODULES` / `_KNOWN_CLASSES_WITHOUT_EXAMPLES` ratchets: delete an entry when you document it (the test fails while a fixed entry is still listed), and never add one.
 
 Module-header template:
 
@@ -134,4 +155,4 @@ Examples:
 """
 ```
 
-Examples are illustrative, not executed (no `--doctest-modules`): use `>>> expr  # result` inline comments, never a separate expected-output line. ruff's `docstring-code-format` reformats the `>>>` blocks, so keep them valid, canonically-formatted Python. Module headers serve source readers; the generated reference docs are driven by class/function and `ConfigField` docstrings via `proto_language/utils/docs_api.py`, so user-facing classes need their own `Examples:`. The test gates `core/` only — apply the same pattern to new modules and components elsewhere.
+Examples are illustrative, not executed (no `--doctest-modules`): use `>>> expr  # result` inline comments, never a separate expected-output line. ruff's `docstring-code-format` reformats the `>>>` blocks, so keep them valid, canonically-formatted Python. Module headers serve source readers; the generated reference docs are driven by class/function and `ConfigField` docstrings via `proto_language/utils/docs_api.py`, so user-facing classes need their own `Examples:`.

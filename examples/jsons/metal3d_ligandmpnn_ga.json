@@ -157,7 +157,8 @@
               "mode": "ligandmpnn_pack_from_proposal",
               "chain_ids": ["X"],
               "ligandmpnn_pack_config": {
-                "model_type": "original",
+                "implementation": "original",
+                "model_checkpoint": "ligandmpnn_v_32_020_25",
                 "temperature": 0.5,
                 "use_side_chain_context": true,
                 "cutoff_for_score": 20.0,

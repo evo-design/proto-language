@@ -791,7 +791,7 @@ class TestIntegration:
                 # Note: We can't create all constraints without proper config values
                 # This test just verifies the registry methods work for all
 
-            except Exception as e:  # noqa: PERF203
+            except Exception as e:
                 errors.append(f"{spec.key}: {e!s}")
 
         assert len(errors) == 0, f"Errors accessing constraints: {errors}"

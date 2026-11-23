@@ -130,6 +130,7 @@ def _create_protein_hunter_conditioning_fn(
     """
     from proto_tools import Chain, Complex, InverseFoldingStructureInput, predict_structures
     from proto_tools.entities.complex import chain_label
+    from proto_tools.entities.structures import ChainSelection
 
     segments: tuple[Segment, ...] = ()
     tied: tuple[Segment, ...] = ()
@@ -201,8 +202,11 @@ def _create_protein_hunter_conditioning_fn(
         for seq, structure in zip(sequences, structures, strict=True):
             seq.structure = structure
         if segments:
-            return [InverseFoldingStructureInput(structure=s, chains_to_redesign=redesign) for s in structures]
-        return structures  # type: ignore[no-any-return]
+            return [
+                InverseFoldingStructureInput(structure=s, chains_to_redesign=ChainSelection.model_validate(redesign))
+                for s in structures
+            ]
+        return structures
 
     def _reset_seed_state() -> None:
         state["rng"] = _make_rng()

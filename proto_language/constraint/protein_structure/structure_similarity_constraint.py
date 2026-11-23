@@ -4,7 +4,7 @@ supporting multiple structure prediction tools (ESMFold, ESMFold2, AlphaFold3, B
 """
 
 from logging import getLogger
-from typing import Literal
+from typing import ClassVar, Literal
 
 from proto_tools import (
     Complex,
@@ -25,6 +25,7 @@ from pydantic import field_validator, model_validator
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    predictor_config,
     resolve_metric,
     resolve_structure_tool,
 )
@@ -72,7 +73,7 @@ def _filter_structure_by_plddt(structure: Structure, threshold: float) -> str:
     for m, c, r in reversed(drop):
         del struct[m][c][r]
     struct.remove_empty_chains()
-    return struct.make_pdb_string()  # type: ignore[no-any-return]
+    return struct.make_pdb_string()
 
 
 # ============================================================================
@@ -97,7 +98,9 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
     Inherits tool selection and per-tool configuration from
     ``StructureBasedConstraintConfig`` (``structure_tool``, ``esmfold_config``,
     ``esmfold2_config``, ``alphafold3_config``, ``boltz2_config``, ``chai1_config``,
-    ``protenix_config``, ``rf3_config``, ``alphafold2_config``, ``alphafold2_binder_config``).
+    ``protenix_config``, ``rf3_config``, ``alphafold2_config``). ``structure_tool="alphafold2_binder"``
+    is rejected: the AF2 binder backend designs against a fixed target and cannot
+    fold proposals or targets here.
 
     Attributes:
         target_chains (tuple[str, ...] | Complex | None):
@@ -121,6 +124,20 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
     """
 
     # Target specification (mutually exclusive):
+    _refused_tool_reasons: ClassVar[dict[str, str]] = {
+        "alphafold2_binder": (
+            "cannot fold structures for similarity scoring: the AF2 binder backend designs against a fixed "
+            "target and cannot fold proposals or targets; use 'alphafold2' or another predictor"
+        )
+    }
+
+    structure_tool: Literal[
+        "auto", "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"
+    ] = ConfigField(
+        title="Structure Prediction Tool",
+        default="auto",
+        description="Predictor that folds proposals and targets; the AF2 binder backend is refused.",
+    )
     target_chains: tuple[str, ...] | Complex | None = ConfigField(
         title="Target Chains",
         default=None,
@@ -288,8 +305,8 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str:
     """
     if config.target_structure is not None:
         if isinstance(config.target_structure, Structure):
-            return config.target_structure.structure_pdb  # type: ignore[no-any-return]
-        return Structure(structure=config.target_structure).structure_pdb  # type: ignore[no-any-return]
+            return config.target_structure.structure_pdb
+        return Structure(structure=config.target_structure).structure_pdb
 
     assert config.target_chains is not None  # noqa: S101 -- validate_target guarantees exactly one source
     if isinstance(config.target_chains, Complex):
@@ -298,10 +315,10 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str:
         from proto_language.core import detect_sequence_type
 
         chains = [{"sequence": seq, "entity_type": detect_sequence_type(seq)} for seq in config.target_chains]
-        complexes = [Complex(chains=chains)]
+        complexes = [Complex.model_validate({"chains": chains})]
 
     tool = resolve_structure_tool(config.structure_tool, complexes)
-    output = predict_structures(complexes, tool, config.config_for_tool(tool))
+    output = predict_structures(complexes, tool, predictor_config(config.config_for_tool(tool)))
 
     if config.min_target_plddt > 0:
         metrics = dict(output.structures[0].metrics.items())
@@ -320,7 +337,7 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str:
                 f"min_target_plddt={config.min_target_plddt}; lower min_target_plddt or pass target_structure"
             )
 
-    return output.structures[0].structure_pdb  # type: ignore[no-any-return]
+    return output.structures[0].structure_pdb
 
 
 @constraint(
@@ -336,6 +353,7 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str:
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "pymol-rmsd-alignment",
@@ -363,11 +381,11 @@ def structure_rmsd_constraint(
     structure_complexes = []
     for proposal_tuple in input_sequences:
         chains = [{"sequence": s.sequence, "entity_type": s.sequence_type} for s in proposal_tuple]
-        structure_complexes.append(Complex(chains=chains))
+        structure_complexes.append(Complex.model_validate({"chains": chains}))
 
     try:
         tool = resolve_structure_tool(config.structure_tool, structure_complexes)
-        prediction = predict_structures(structure_complexes, tool, config.config_for_tool(tool))
+        prediction = predict_structures(structure_complexes, tool, predictor_config(config.config_for_tool(tool)))
     except Exception as e:
         raise RuntimeError(
             f"structure-rmsd: {config.structure_tool} prediction failed for {len(structure_complexes)} complexes: {e}"
@@ -426,6 +444,7 @@ def _count_pdb_chains(pdb_text: str) -> int:
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "opendde-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "tmalign-alignment",
@@ -469,11 +488,11 @@ def structure_tmscore_constraint(
     structure_complexes = []
     for proposal_tuple in input_sequences:
         chains = [{"sequence": s.sequence, "entity_type": s.sequence_type} for s in proposal_tuple]
-        structure_complexes.append(Complex(chains=chains))
+        structure_complexes.append(Complex.model_validate({"chains": chains}))
 
     try:
         tool = resolve_structure_tool(config.structure_tool, structure_complexes)
-        prediction = predict_structures(structure_complexes, tool, config.config_for_tool(tool))
+        prediction = predict_structures(structure_complexes, tool, predictor_config(config.config_for_tool(tool)))
     except Exception as e:
         raise RuntimeError(
             f"structure-tmscore: {config.structure_tool} prediction failed for {len(structure_complexes)} complexes: {e}"
@@ -502,8 +521,8 @@ def structure_tmscore_constraint(
             try:
                 _tmalign_out = run_tmalign(
                     TMalignInput(
-                        query_structure=proposal_pdb,
-                        reference_structure=target_pdb,
+                        query_structure=Structure(structure=proposal_pdb),
+                        reference_structure=Structure(structure=target_pdb),
                     ),
                     TMalignConfig(),
                 )
@@ -521,8 +540,8 @@ def structure_tmscore_constraint(
             try:
                 _usalign_out = run_usalign(
                     USalignInput(
-                        query_structure=proposal_pdb,
-                        reference_structure=target_pdb,
+                        query_structure=Structure(structure=proposal_pdb),
+                        reference_structure=Structure(structure=target_pdb),
                     ),
                     USalignConfig(),
                 )

@@ -24,6 +24,7 @@ from proto_tools.utils import SigmoidGoal, compose_terms
 from pydantic import ValidationError
 
 from proto_language.constraint.sequence_annotation.malinois_activity_constraint import (
+    MalinoisActivityCellType,
     MalinoisActivityConfig,
     malinois_activity_constraint,
     malinois_activity_score,
@@ -93,8 +94,6 @@ class MalinoisGradientProvider(GradientProvider):
                 gradient_terms=[MalinoisActivityTerm(cell_type=cell_type) for cell_type in cell_types],
                 seq_length=self.config.seq_length,
                 artifact_path=self.config.artifact_path,
-                artifact_url=self.config.artifact_url,
-                artifact_md5=self.config.artifact_md5,
                 malinois_dir=self.config.malinois_dir,
                 soft=soft,
                 hard=hard,
@@ -265,7 +264,7 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
             raise ValueError(missing_config_message(compiled.constraint))
         term_configs.append(term_config)
 
-    requested_cell_types: list[str] = [term_config.cell_type for term_config in term_configs]
+    requested_cell_types: list[MalinoisActivityCellType] = [term_config.cell_type for term_config in term_configs]
     cell_types = _ordered_unique(requested_cell_types)
     output = run_malinois_score(
         MalinoisScoreInput(sequences=[segment.proposal_sequences[idx].sequence for idx in proposal_indices]),
@@ -273,8 +272,6 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
             cell_types=cell_types,
             seq_length=config.seq_length,
             artifact_path=config.artifact_path,
-            artifact_url=config.artifact_url,
-            artifact_md5=config.artifact_md5,
             malinois_dir=config.malinois_dir,
             batch_size=config.batch_size,
             device=config.device,
@@ -343,8 +340,8 @@ def _metadata_from_term(term: dict[str, Any], *, group_score: float) -> dict[str
     }
 
 
-def _ordered_unique(values: list[str]) -> list[str]:
-    """Return unique strings in first-seen order."""
+def _ordered_unique[T](values: list[T]) -> list[T]:
+    """Return unique values in first-seen order."""
     return list(dict.fromkeys(values))
 
 
