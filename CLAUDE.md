@@ -33,15 +33,8 @@ environment imports the checkout you are editing:
 python -c "import proto_language, proto_tools; print(proto_language.__file__, proto_tools.__file__)"
 ```
 
-`pip install -e` records an absolute path, so a shared environment (such as the
-`proto-language` conda env) imports whichever clone or worktree was installed
-last, together with that checkout's proto-tools submodule pin. The symptoms do
-not point at the cause: expect an `ImportError` for a module plainly present in
-your tree (e.g. `No module named 'proto_tools.tools.masked_models.codonfm'`), or
-a `pydantic` error about a model you never touched. Fix it by installing this
-checkout (see `notes/dev.md`), not by prepending `PYTHONPATH`: the editable
-finders stay active, so modules missing from your tree still import from the
-other checkout and both trees end up in one process.
+A shared environment imports whichever checkout was last installed into it. See
+`notes/dev.md` (Which Checkout the Environment Imports) for the symptoms and the fix.
 
 See `notes/dev.md` for setup, submodules, export validation, and CI. See
 `notes/testing.md` for markers, fixtures, placement, and mocks.
