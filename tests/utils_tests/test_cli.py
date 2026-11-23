@@ -278,7 +278,6 @@ def test_program_validate_summarizes_a_valid_program(capsys: pytest.CaptureFixtu
     code, out, _ = _run(capsys, "program", "validate", _TOY_JSON, "--json")
     assert code == 0
     summary = json.loads(out)
-    assert summary["valid"] is True
     assert summary["stages"] == [
         {"optimizer": "mcmc", "generators": ["random-nucleotide"], "constraints": ["gc-content", "max-homopolymer"]}
     ]
@@ -292,6 +291,17 @@ def test_program_validate_fails_on_an_invalid_config(capsys: pytest.CaptureFixtu
     code, _, err = _run(capsys, "program", "validate", str(bad))
     assert code == 2
     assert "gc-content" in err and "min_gc" in err
+
+
+@pytest.mark.parametrize(("content", "message"), [(None, "No such file"), ("{not json", "not valid JSON")])
+def test_program_validate_fails_on_an_unreadable_file(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, content: str | None, message: str
+) -> None:
+    path = tmp_path / "program.json"
+    if content is not None:
+        path.write_text(content)
+    code, _, err = _run(capsys, "program", "validate", str(path))
+    assert code == 2 and message in err
 
 
 def test_program_run_exports_results_and_the_program(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:

@@ -3,9 +3,7 @@
 from typing import Literal
 
 from proto_tools import (
-    DEFAULT_MALINOIS_ARTIFACT_MD5,
     DEFAULT_MALINOIS_ARTIFACT_PATH,
-    DEFAULT_MALINOIS_ARTIFACT_URL,
     DEFAULT_MALINOIS_DIR,
     MalinoisScoreConfig,
     MalinoisScoreInput,
@@ -46,8 +44,6 @@ class MalinoisActivityConfig(BaseConfig):
         sigmoid_scale (float): Positive scale for the sigmoid transform.
         seq_length (int): Expected DNA insert length.
         artifact_path (str): Optional local artifact tarball path.
-        artifact_url (str): Download URL for the default artifact.
-        artifact_md5 (str): Expected artifact checksum.
         malinois_dir (str): Optional local extracted artifact directory.
         batch_size (int): Number of sequences to score per batch.
         device (str): Device for Malinois inference.
@@ -84,16 +80,6 @@ class MalinoisActivityConfig(BaseConfig):
         title="Artifact Path",
         default=DEFAULT_MALINOIS_ARTIFACT_PATH,
         description="Optional local artifact tarball path; empty uses the managed cache download.",
-    )
-    artifact_url: str = ConfigField(
-        title="Artifact URL",
-        default=DEFAULT_MALINOIS_ARTIFACT_URL,
-        description="HTTPS URL used to provision the Malinois artifact.",
-    )
-    artifact_md5: str = ConfigField(
-        title="Artifact MD5",
-        default=DEFAULT_MALINOIS_ARTIFACT_MD5,
-        description="Expected MD5 checksum for the downloaded Malinois artifact.",
     )
     malinois_dir: str = ConfigField(
         title="Malinois Directory",
@@ -151,8 +137,6 @@ def malinois_activity_constraint(
             cell_types=[config.cell_type],
             seq_length=config.seq_length,
             artifact_path=config.artifact_path,
-            artifact_url=config.artifact_url,
-            artifact_md5=config.artifact_md5,
             malinois_dir=config.malinois_dir,
             batch_size=config.batch_size,
             device=config.device,

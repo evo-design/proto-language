@@ -38,6 +38,7 @@ from proto_language.utils.docs_api import (
     list_specs,
     search_specs,
 )
+from proto_language.utils.program_json import ParsedProgram, parse_program, serialize_program
 
 
 class _DocRegistry(Protocol):
@@ -526,23 +527,22 @@ def _add_kind_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser
     p_compat.set_defaults(func=_cmd_compatible, kind=kind)
 
 
-def _load_program_json(path: str) -> dict[str, Any]:
-    """Read a program JSON file, which must hold one object."""
-    with open(path) as handle:
-        data = json.load(handle)
-    if not isinstance(data, dict):
-        raise ValueError(f"{path}: a program JSON must be an object, got {type(data).__name__}")
-    return data
+def _load_program_json(path: str) -> Any:
+    """Read a program JSON file; an unreadable or malformed file raises ``ValueError``."""
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except OSError as exc:
+        raise ValueError(f"{path}: {exc.strerror or exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: not valid JSON ({exc})") from exc
 
 
-def _program_summary(path: str, parsed: Any) -> dict[str, Any]:
+def _program_summary(path: str, parsed: ParsedProgram) -> dict[str, Any]:
     """Describe a parsed program: its constructs and, per stage, the components by key."""
-    from proto_language.utils.program_json import serialize_program
-
     data = serialize_program(parsed.program, strict=False)
     return {
         "path": path,
-        "valid": True,
         "num_results": data["num_results"],
         "seed": data["seed"],
         "constructs": [
@@ -562,8 +562,6 @@ def _program_summary(path: str, parsed: Any) -> dict[str, Any]:
 
 def _cmd_program_validate(args: argparse.Namespace) -> int:
     """Build a program from JSON without running it; exits 2 with the first error."""
-    from proto_language.utils.program_json import parse_program
-
     summary = _program_summary(args.path, parse_program(_load_program_json(args.path)))
     if args.json:
         print(json.dumps(summary, indent=2))
@@ -580,8 +578,6 @@ def _cmd_program_validate(args: argparse.Namespace) -> int:
 
 def _cmd_program_run(args: argparse.Namespace) -> int:
     """Build, run, and export a program from JSON; prints the export directory."""
-    from proto_language.utils.program_json import parse_program
-
     data = _load_program_json(args.path)
     parsed = parse_program(data)
     for warning in parsed.warnings:

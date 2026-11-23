@@ -12,9 +12,9 @@ from proto_language.constraint import ConstraintRegistry, gc_content_constraint
 from proto_language.core import Constraint, ConstraintOutput, Construct, Program, Segment
 from proto_language.generator import GeneratorRegistry
 from proto_language.optimizer import OptimizerRegistry
-from proto_language.utils.program_json import config_json, serialize_program
+from proto_language.utils.program_json import config_json, parse_program, serialize_program
 
-EXAMPLE_JSONS = sorted((Path(__file__).resolve().parents[2] / "examples" / "jsons").glob("*.json"))
+EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples" / "jsons"
 _REGISTRIES = {"constraint": ConstraintRegistry, "generator": GeneratorRegistry, "optimizer": OptimizerRegistry}
 
 
@@ -123,98 +123,87 @@ def test_unregistered_component_raises_when_strict_and_is_named_otherwise():
     assert second["key"] == "gc-content", "a function-built constraint of a registered function keeps its key"
 
 
-def _example_components() -> list[Any]:
-    params = []
-    for path in EXAMPLE_JSONS:
-        for s, stage in enumerate(json.loads(path.read_text())["optimization_stages"]):
-            entries = [("constraint", e["key"], e.get("config", {})) for e in stage["constraints"]]
-            entries += [("generator", e["key"], e.get("config", {})) for e in stage["generators"]]
-            entries.append(("optimizer", stage["optimizer"]["method"], stage["optimizer"]["config"]))
-            params += [pytest.param(*entry, id=f"{path.stem}-s{s}-{i}-{entry[1]}") for i, entry in enumerate(entries)]
-    return params
-
-
-@pytest.mark.parametrize(("kind", "key", "config"), _example_components())
-def test_example_component_configs_dump_as_json(kind: str, key: str, config: dict[str, Any]):
-    """Every config the example programs use serializes to JSON, so an export cannot fail on it."""
-    model = _REGISTRIES[kind].get(key).config_model(**config)
-    json.dumps(config_json(model))
-
-
 # ── parse_program ────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("path", EXAMPLE_JSONS, ids=lambda p: p.stem)
+def _validated(kind: str, key: str, config: dict[str, Any]) -> dict[str, Any]:
+    return dict(_REGISTRIES[kind].get(key).config_model(**config).model_dump(mode="json"))
+
+
+@pytest.mark.parametrize("path", sorted(EXAMPLES_DIR.glob("*.json")), ids=lambda p: p.stem)
 def test_example_programs_parse_and_round_trip(path: Path):
-    """Each example builds; serializing and re-parsing is stable and loses no setting.
+    """Each example builds, re-parsing its serialization is stable, and no stated setting is lost.
 
-    Configs are compared as validated models, since validators canonicalize shorthand inputs
-    (a structure path becomes its contents, a chain list becomes a selection).
+    Configs are compared as validated models, since validators canonicalize shorthand (a structure
+    path becomes its contents). Building an optimizer fills settings left unset (``num_results``,
+    derived seeds), so for optimizers only the stated settings are compared.
     """
-    from proto_language.utils.program_json import parse_program
-
     source = json.loads(path.read_text())
-    first = serialize_program(parse_program(source).program)
-    second = serialize_program(parse_program(json.loads(json.dumps(first))).program)
-    assert first == second
+    written = serialize_program(parse_program(source).program)
+    assert serialize_program(parse_program(json.loads(json.dumps(written))).program) == written
 
-    for stage_in, stage_out in zip(source["optimization_stages"], first["optimization_stages"], strict=True):
+    for stage_in, stage_out in zip(source["optimization_stages"], written["optimization_stages"], strict=True):
         method = stage_in["optimizer"]["method"]
-        model = OptimizerRegistry.get(method).config_model
-        stated = model(**stage_in["optimizer"]["config"]).model_dump()
-        written = model(**stage_out["optimizer"]["config"]).model_dump()
-        # Constructing the optimizer (and the Program) resolves settings left unset, such as num_results,
-        # seed, and proposal_batch_size, so program.json records the effective value; stated ones must survive.
-        assert {k: v for k, v in stated.items() if v is not None} == {
-            k: written[k] for k, v in stated.items() if v is not None
-        }, method
-        assert written["num_results"] == stated["num_results"] or stated["num_results"] is None
-        for kind, key_in in (("generators", "generator"), ("constraints", "constraint")):
-            for entry_in, entry_out in zip(stage_in[kind], stage_out[kind], strict=True):
-                model = _REGISTRIES[key_in].get(entry_in["key"]).config_model
-                stated = model(**entry_in.get("config", {})).model_dump(mode="json")
-                assert stated == model(**entry_out["config"]).model_dump(mode="json"), entry_in["key"]
-                if kind == "constraints":
-                    assert entry_out.get("threshold") == entry_in.get("threshold")
-                    stated_weight = entry_in.get("weight")
-                    assert entry_out.get("weight", 1.0) == (1.0 if stated_weight is None else stated_weight)
+        stated = _validated("optimizer", method, stage_in["optimizer"]["config"])
+        effective = _validated("optimizer", method, stage_out["optimizer"]["config"])
+        assert {k: v for k, v in stated.items() if v is not None}.items() <= effective.items(), method
+        for kind in ("generator", "constraint"):
+            for entry_in, entry_out in zip(stage_in[f"{kind}s"], stage_out[f"{kind}s"], strict=True):
+                key = entry_in["key"]
+                assert _validated(kind, key, entry_in.get("config", {})) == _validated(kind, key, entry_out["config"])
+        for entry_in, entry_out in zip(stage_in["constraints"], stage_out["constraints"], strict=True):
+            assert entry_out.get("threshold") == entry_in.get("threshold")
+            stated_weight = entry_in.get("weight")
+            assert entry_out.get("weight", 1.0) == (1.0 if stated_weight is None else stated_weight)
 
 
 def _toy() -> dict[str, Any]:
-    return json.loads((Path(__file__).resolve().parents[2] / "examples" / "jsons" / "toy.json").read_text())
+    return dict(json.loads((EXAMPLES_DIR / "toy.json").read_text()))
+
+
+def _stage(data: dict[str, Any]) -> Any:
+    return data["optimization_stages"][0]
 
 
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
-        (lambda d: d.update(constructs=[]), "Missing or empty required field: constructs"),
-        (lambda d: d["constructs"][0].update(type="peptide"), "Invalid construct type: peptide"),
-        (
+        pytest.param(
+            lambda d: d.update(constructs=[]), "Missing or empty required field: constructs", id="no-constructs"
+        ),
+        pytest.param(
+            lambda d: d.pop("num_results"), "Missing or empty required field: num_results", id="no-num-results"
+        ),
+        pytest.param(lambda d: d["constructs"][0].pop("type"), "Construct 0 must have 'type' field", id="no-type"),
+        pytest.param(
+            lambda d: d["constructs"][0].update(type="peptide"), "Invalid construct type: peptide", id="bad-type"
+        ),
+        pytest.param(lambda d: d["constructs"][0]["segments"][0].pop("id"), "segment 0 must have 'id'", id="no-id"),
+        pytest.param(
             lambda d: d["constructs"][0]["segments"].append(dict(d["constructs"][0]["segments"][0])),
             "Duplicate segment id",
+            id="duplicate-id",
         ),
-        (
-            lambda d: d["optimization_stages"][0]["constraints"][0].update(targets=["nope"]),
+        pytest.param(
+            lambda d: _stage(d)["constraints"][0].update(targets=["nope"]),
             "Target segment 'nope' not found",
+            id="unknown-target",
         ),
-        (lambda d: d["optimization_stages"][0]["generators"][0].update(targets=[]), "must target at least one segment"),
-        (lambda d: d["optimization_stages"][0]["optimizer"].update(method="annealing"), "Unknown optimization method"),
-        (lambda d: d["optimization_stages"][0].pop("constraints"), "must include 'constraints' array"),
-    ],
-    ids=[
-        "no-constructs",
-        "bad-type",
-        "duplicate-id",
-        "unknown-target",
-        "no-targets",
-        "unknown-method",
-        "no-constraints",
+        pytest.param(
+            lambda d: _stage(d)["constraints"][0].update(targets="nope"), "'targets' must be a list", id="str-targets"
+        ),
+        pytest.param(
+            lambda d: _stage(d)["generators"][0].update(targets=[]), "must target at least one segment", id="no-targets"
+        ),
+        pytest.param(
+            lambda d: _stage(d)["optimizer"].update(method="annealing"), "Unknown optimization method", id="bad-method"
+        ),
+        pytest.param(lambda d: _stage(d)["optimizer"].update(method=3), "'method' must be a str", id="int-method"),
+        pytest.param(lambda d: _stage(d).pop("constraints"), "must have 'constraints' field", id="no-constraints"),
     ],
 )
 def test_parse_program_rejects_malformed_programs(mutate: Any, message: str):
-    """Each structural problem raises with a message naming it (the unmutated toy program parses)."""
-    from proto_language.utils.program_json import parse_program
-
+    """Each structural problem raises ``ValueError`` naming it (the unmutated toy program parses)."""
     assert parse_program(_toy()).program.num_results == 1, "control: the toy program is valid"
     data = _toy()
     mutate(data)
@@ -224,11 +213,9 @@ def test_parse_program_rejects_malformed_programs(mutate: Any, message: str):
 
 def test_parse_program_warns_when_a_generator_ties_segments():
     """A generator targeting two segments makes them share one sequence, which the parser flags."""
-    from proto_language.utils.program_json import parse_program
-
     data = _toy()
     segment = data["constructs"][0]["segments"][0]
     data["constructs"][0]["segments"].append({**segment, "id": "second", "label": "second segment"})
-    data["optimization_stages"][0]["generators"][0]["targets"].append("second")
+    _stage(data)["generators"][0]["targets"].append("second")
     (warning,) = parse_program(data).warnings
     assert "ties 2 segments" in warning

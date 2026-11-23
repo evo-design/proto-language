@@ -155,7 +155,12 @@ An export records the process that exports, so an export after a resume that war
 
 ## Program Definition
 
-The same format is how programs are written as JSON (`examples/jsons/`). `parse_program` in `proto_language/utils/program_json.py` builds a `Program` from it, validating every component config through its registry, and returns any warnings (for example a generator that ties several segments to one sequence). `proto-language program validate <file>` builds a program without running it and lists its stages (exit code 2 and the error on an invalid one); `proto-language program run <file> [--out DIR] [--checkpoint-dir DIR [--resume]] [--device modal]` builds, runs, and exports it. Top-level `name`, `description`, and `version` keys are ignored by the parser; `run` uses `name` for the default export folder. Parsing and serializing are inverses up to canonicalization: validators turn shorthand inputs into their canonical form (a structure path or URL into its contents), and building the optimizers fills settings left unset (for example `num_results` and each stage's derived `seed`), so `program.json` records effective values.
+The same format is how programs are written as JSON (`examples/jsons/`):
+
+- `parse_program` (`proto_language/utils/program_json.py`) builds a `Program` from it, validating every component config through its registry, and returns any warnings, such as a generator that ties several segments to one sequence. Top-level `name`, `description`, and `version` keys are ignored.
+- `proto-language program validate <file>` builds a program without running it and lists its stages. An invalid program exits 2 with the error.
+- `proto-language program run <file> [--out DIR] [--checkpoint-dir DIR [--resume]] [--device modal]` builds, runs, and exports it. The JSON `name` names the default export folder.
+- Parsing and serializing are inverses up to canonicalization. Validators turn shorthand into its canonical form (a structure path or URL into its contents), and building the optimizers fills settings left unset (`num_results`, each stage's derived `seed`), so `program.json` records the effective values.
 
 `Program.export` also writes `program.json`, the program as it was configured, in the `constructs` / `optimization_stages` format the proto-language API parses and `examples/jsons/` uses (`serialize_program` in `proto_language/utils/program_json.py`):
 
@@ -163,7 +168,7 @@ The same format is how programs are written as JSON (`examples/jsons/`). `parse_
 - Each generator, constraint, and optimizer appears by registry key with its **full** config, defaults included, so the file states every setting, for example a constraint's `structure_tool` even when it was left at its default. A constraint also carries its `backward_config`, `label`, `threshold`, and `weight` where set.
 - The top level carries `num_results`, `verbose`, and the program `seed`. Optimizer configs show the seed each stage was given, which a program seed derives.
 - Credential fields (proto-tools `ConfigField(credential=...)`, such as `ncbi_api_key`) are left out at every depth. They fall back to environment variables, so dumping them would copy secrets into the export; a loader that omits them reads the environment again.
-- An unregistered component (an ad-hoc `Constraint(function=...)`) is written with `"key": null` and its `"function"` (module and name). It is recorded but cannot be parsed back; `serialize_program(program)` (strict, the default) raises on one instead.
+- An unregistered component (an ad-hoc `Constraint(function=...)`) is written with `"key": null` and its `"function"` (module and name), and a generator without a config model with `"config": null`. Both are recorded but cannot be parsed back; `serialize_program(program)` (strict, the default) raises on them instead, while `export` writes them so a finished run's export never fails on its definition.
 
 Together with `run_info.json`, it answers which predictor and settings produced a result and at which code version.
 

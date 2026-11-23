@@ -1,13 +1,12 @@
 """Program definitions as JSON: the ``constructs`` / ``optimization_stages`` format.
 
-``parse_program`` builds a ``Program`` from that format and ``serialize_program`` writes one back;
-``proto-language program validate|run`` and the proto-language API use them. ``serialize_program``
-writes a ``Program`` in the JSON format the proto-language API parses and
-``examples/jsons/`` uses: constructs with their segments, then one stage per optimizer with its
-generators, constraints, and optimizer, each by registry key with its full config. Segments are
-named ``construct{i}-segment{j}`` and referenced by those ids. ``Program.export`` writes it as
-``program.json``, so an export records exactly how every component was configured (for example
-each constraint's ``structure_tool``).
+``examples/jsons/`` and the proto-language API use this format: constructs with their segments,
+then one stage per optimizer with its generators, constraints, and optimizer, each by registry key
+with its config. Segments are named ``construct{i}-segment{j}`` and referenced by those ids.
+``parse_program`` builds a ``Program`` from it and ``serialize_program`` writes one back, with every
+config in full; ``Program.export`` writes the latter as ``program.json``, so an export records
+exactly how every component was configured (for example each constraint's ``structure_tool``).
+``proto-language program validate|run`` uses both.
 
 Credential fields (proto-tools ``ConfigField(credential=...)``, such as API keys) are left out:
 they fall back to environment variables, so dumping them would copy secrets into the file, and a
@@ -44,11 +43,10 @@ def serialize_program(program: Program, *, strict: bool = True) -> dict[str, Any
         dict[str, Any]: JSON-safe program definition, including ``seed``.
 
     Raises:
-        ValueError: If ``strict`` and a component is not registered.
-        TypeError: If a generator has no config model to serialize.
+        ValueError: If ``strict`` and a component is not registered or a generator has no config model.
     """
     segment_ids = {
-        id(segment): f"construct{c}-segment{s}"
+        id(segment): _segment_id(c, s)
         for c, construct in enumerate(program.constructs)
         for s, segment in enumerate(construct.segments)
     }
@@ -104,11 +102,16 @@ def _drop_nested_credentials(value: Any, data: Any) -> None:
                 _drop_nested_credentials(item, data[str(key)])
 
 
-def _construct(construct: Any, index: int) -> dict[str, Any]:
+def _segment_id(construct_index: int, segment_index: int) -> str:
+    """Return the id a segment is written and referenced by."""
+    return f"construct{construct_index}-segment{segment_index}"
+
+
+def _construct(construct: Construct, index: int) -> dict[str, Any]:
     """Serialize one construct and its segments."""
     result: dict[str, Any] = {
         "type": construct.sequence_type.upper(),
-        "segments": [_segment(segment, f"construct{index}-segment{s}") for s, segment in enumerate(construct.segments)],
+        "segments": [_segment(segment, _segment_id(index, s)) for s, segment in enumerate(construct.segments)],
     }
     if construct.label:
         result["label"] = construct.label
@@ -136,22 +139,20 @@ def _stage(optimizer: Optimizer, segment_ids: dict[int, str], strict: bool) -> d
     }
 
 
-def _unregistered(kind: str, component: object, function: Any, strict: bool) -> dict[str, Any]:
-    """Describe a component without a registry key, or raise when ``strict``."""
+def _unregistered(kind: str, component: object, function: Any, strict: bool) -> str:
+    """Return the dotted name of a component without a registry key, or raise when ``strict``."""
     if strict:
         raise ValueError(f"{kind} {component!r} is not registered, so it has no key to serialize.")
     target = function if function is not None else type(component)
-    return {"key": None, "function": f"{target.__module__}.{target.__qualname__}"}
+    return f"{target.__module__}.{target.__qualname__}"
 
 
 def _optimizer(optimizer: Optimizer, segment_ids: dict[int, str], strict: bool) -> dict[str, Any]:
     """Serialize an optimizer's method key, config, and target segment."""
     key = OptimizerRegistry.find_key(optimizer)
+    result: dict[str, Any] = {"method": key}
     if key is None:
-        identity = _unregistered("Optimizer", optimizer, None, strict)
-        result: dict[str, Any] = {"method": None, "function": identity["function"]}
-    else:
-        result = {"method": key}
+        result["function"] = _unregistered("Optimizer", optimizer, None, strict)
     result["config"] = config_json(optimizer.config)
     target_segment = getattr(optimizer, "target_segment", None)
     single_segment = key is not None and OptimizerRegistry.get(key).targets_single_segment
@@ -163,25 +164,30 @@ def _optimizer(optimizer: Optimizer, segment_ids: dict[int, str], strict: bool) 
 def _generator(generator: Generator, segment_ids: dict[int, str], strict: bool) -> dict[str, Any]:
     """Serialize a generator's key, target segments, and config."""
     key = GeneratorRegistry.find_key(generator)
-    result: dict[str, Any] = {"key": key} if key is not None else _unregistered("Generator", generator, None, strict)
+    result: dict[str, Any] = {"key": key}
+    if key is None:
+        result["function"] = _unregistered("Generator", generator, None, strict)
     result["targets"] = (
         [segment_ids[id(segment)] for segment in generator.segments if id(segment) in segment_ids]
         if generator.is_assigned
         else []
     )
     config = getattr(generator, "config", None)
-    if not isinstance(config, BaseModel):
-        raise TypeError(f"Generator {key or type(generator).__name__!r} has no config model to serialize.")
-    result["config"] = config_json(config)
+    if isinstance(config, BaseModel):
+        result["config"] = config_json(config)
+    elif strict:
+        raise ValueError(f"Generator {key or type(generator).__name__!r} has no config model to serialize.")
+    else:
+        result["config"] = None
     return result
 
 
 def _constraint(constraint: Constraint, segment_ids: dict[int, str], strict: bool) -> dict[str, Any]:
     """Serialize a constraint's key, targets, configs, and label/threshold/weight."""
     key = ConstraintRegistry.find_key(constraint)
-    result: dict[str, Any] = (
-        {"key": key} if key is not None else _unregistered("Constraint", constraint, constraint.function, strict)
-    )
+    result: dict[str, Any] = {"key": key}
+    if key is None:
+        result["function"] = _unregistered("Constraint", constraint, constraint.function, strict)
     result["targets"] = [segment_ids[id(segment)] for segment in constraint.inputs if id(segment) in segment_ids]
     result["config"] = config_json(constraint.function_config)
     if constraint.backward_config is not None:
@@ -229,20 +235,18 @@ def parse_program(data: dict[str, Any]) -> ParsedProgram:
         ParsedProgram: The program and any warnings.
 
     Raises:
-        ValueError: If a required field is missing or empty, a segment id is duplicated or unknown,
-            a construct type, registry key or optimization method is unknown, or a single-segment
-            optimizer's ``target_segment`` is missing or not its generator's target.
+        ValueError: If a required field is missing, empty, or of the wrong type, a segment id is
+            duplicated or unknown, a construct type, registry key or optimization method is
+            unknown, or a single-segment optimizer's ``target_segment`` is missing or not its
+            generator's target.
     """
-    errors = [
-        f"Missing or empty required field: {name}"
-        for name in ("constructs", "optimization_stages")
-        if not data.get(name)
-    ]
-    if errors:
-        raise ValueError("; ".join(errors))
+    if not isinstance(data, dict):
+        raise ValueError(f"A program JSON must be an object, got {type(data).__name__}")
+    missing = [name for name in ("constructs", "optimization_stages", "num_results") if not data.get(name)]
+    if missing:
+        raise ValueError("; ".join(f"Missing or empty required field: {name}" for name in missing))
     parser = _Parser(data)
-    constructs = parser.constructs()
-    optimizers = parser.optimization_stages(constructs)
+    optimizers = parser.optimization_stages(parser.constructs())
     program = Program(
         optimizers=optimizers,
         num_results=data["num_results"],
@@ -250,6 +254,16 @@ def parse_program(data: dict[str, Any]) -> ParsedProgram:
         seed=data.get("seed"),
     )
     return ParsedProgram(program=program, warnings=parser.warnings)
+
+
+def _field(obj: Any, key: str, kind: type, where: str) -> Any:
+    """Return ``obj[key]``, raising ``ValueError`` unless ``obj`` is an object holding a ``kind`` there."""
+    if not isinstance(obj, dict) or key not in obj:
+        raise ValueError(f"{where} must have '{key}' field")
+    value = obj[key]
+    if not isinstance(value, kind):
+        raise ValueError(f"{where}: '{key}' must be a {kind.__name__}, got {type(value).__name__}")
+    return value
 
 
 class _Parser:
@@ -263,15 +277,16 @@ class _Parser:
     def constructs(self) -> list[Construct]:
         """Build every construct and register its segments by id."""
         constructs = []
-        for construct_json in self.data["constructs"]:
-            sequence_type = construct_json["type"].lower()
+        for c, construct_json in enumerate(_field(self.data, "constructs", list, "Program")):
+            where = f"Construct {c}"
+            sequence_type = _field(construct_json, "type", str, where).lower()
             if sequence_type not in _CONSTRUCT_TYPES:
                 raise ValueError(
                     f"Invalid construct type: {sequence_type}. Must be one of: {', '.join(_CONSTRUCT_TYPES)}"
                 )
             segments = []
-            for segment_json in construct_json["segments"]:
-                segment_id = segment_json["id"]
+            for s, segment_json in enumerate(_field(construct_json, "segments", list, where)):
+                segment_id = _field(segment_json, "id", str, f"{where} segment {s}")
                 if segment_id in self.segments:
                     raise ValueError(
                         f"Duplicate segment id '{segment_id}' found in constructs. "
@@ -288,32 +303,27 @@ class _Parser:
             constructs.append(Construct(segments, label=construct_json.get("label")))
         return constructs
 
-    def _resolve(self, segment_id: str) -> Segment:
-        if segment_id not in self.segments:
-            raise ValueError(f"Target segment '{segment_id}' not found in constructs")
-        return self.segments[segment_id]
-
-    def _generator_targets(self, generator_json: dict[str, Any], stage: int) -> list[str]:
-        """Return a generator's ordered target ids, validated."""
-        if "targets" not in generator_json:
-            raise ValueError(f"Generator in stage {stage} must have 'targets' field")
-        targets = generator_json["targets"]
-        if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
-            raise ValueError(f"Generator in stage {stage} must have 'targets' as a list of strings")
+    def _targets(self, component_json: dict[str, Any], where: str) -> list[str]:
+        """Return a component's target ids: a non-empty list of distinct known segment ids."""
+        targets: list[str] = _field(component_json, "targets", list, where)
+        if not all(isinstance(t, str) for t in targets):
+            raise ValueError(f"{where} must have 'targets' as a list of strings")
         if not targets:
-            raise ValueError(f"Generator in stage {stage} must target at least one segment")
+            raise ValueError(f"{where} must target at least one segment")
         if len(set(targets)) != len(targets):
-            raise ValueError(f"Generator in stage {stage} cannot target duplicate segments")
+            raise ValueError(f"{where} cannot target duplicate segments")
+        for target in targets:
+            if target not in self.segments:
+                raise ValueError(f"Target segment '{target}' not found in constructs")
         return targets
 
-    def generators(self, generators_json: list[dict[str, Any]], stage: int) -> list[Generator]:
+    def generators(self, generators_json: list[Any], stage: int) -> list[Generator]:
         """Build and assign one stage's generators."""
         generators = []
         for generator_json in generators_json:
-            if "key" not in generator_json:
-                raise ValueError(f"Generator in stage {stage} must have 'key' field")
-            key = generator_json["key"]
-            targets = self._generator_targets(generator_json, stage)
+            where = f"Generator in stage {stage}"
+            key = _field(generator_json, "key", str, where)
+            targets = self._targets(generator_json, where)
             if len(targets) > 1:
                 label = generator_json.get("label") or generator_json.get("id") or key
                 self.warnings.append(
@@ -321,23 +331,21 @@ class _Parser:
                     "the same generated sequence. Use one generator per segment for independent sequences."
                 )
             generator = GeneratorRegistry.create(key=key, config_dict=generator_json.get("config", {}))
-            segments = [self._resolve(target) for target in targets]
+            segments = [self.segments[target] for target in targets]
             generator.assign(segments[0] if len(segments) == 1 else segments)
             generators.append(generator)
         return generators
 
-    def constraints(self, constraints_json: list[dict[str, Any]], stage: int) -> list[Constraint]:
+    def constraints(self, constraints_json: list[Any], stage: int) -> list[Constraint]:
         """Build one stage's constraints."""
         constraints = []
         for constraint_json in constraints_json:
-            if "key" not in constraint_json:
-                raise ValueError(f"Constraint in stage {stage} must have 'key' field")
-            if "targets" not in constraint_json:
-                raise ValueError(f"Constraint in stage {stage} must have 'targets' field")
+            where = f"Constraint in stage {stage}"
+            key = _field(constraint_json, "key", str, where)
             constraints.append(
                 ConstraintRegistry.create(
-                    key=constraint_json["key"],
-                    segments=[self._resolve(target) for target in constraint_json["targets"]],
+                    key=key,
+                    segments=[self.segments[target] for target in self._targets(constraint_json, where)],
                     config_dict=constraint_json.get("config", {}),
                     backward_config_dict=constraint_json.get("backward_config"),
                     label=constraint_json.get("label"),
@@ -350,33 +358,30 @@ class _Parser:
     def optimization_stages(self, constructs: list[Construct]) -> list[Optimizer]:
         """Build one optimizer per stage, with its generators and constraints."""
         optimizers = []
-        for stage, stage_json in enumerate(self.data["optimization_stages"]):
-            for required in ("optimizer", "generators", "constraints"):
-                if required not in stage_json:
-                    kind = "key" if required == "optimizer" else "array"
-                    raise ValueError(f"Optimization stage {stage} must include '{required}' {kind}")
-            optimizer_json = stage_json["optimizer"]
-            for required in ("method", "config"):
-                if required not in optimizer_json:
-                    raise ValueError(f"Optimization stage {stage} must include '{required}' in optimizer config")
-            method = optimizer_json["method"].lower()
+        for stage, stage_json in enumerate(_field(self.data, "optimization_stages", list, "Program")):
+            where = f"Optimization stage {stage}"
+            optimizer_json = _field(stage_json, "optimizer", dict, where)
+            generators_json = _field(stage_json, "generators", list, where)
+            constraints_json = _field(stage_json, "constraints", list, where)
+            method = _field(optimizer_json, "method", str, f"{where} optimizer").lower()
+            config = _field(optimizer_json, "config", dict, f"{where} optimizer")
             try:
                 spec = OptimizerRegistry.get(method)
             except ValueError:
                 raise ValueError(f"Unknown optimization method in stage {stage}: {method}") from None
             kwargs: dict[str, Any] = {
                 "constructs": constructs,
-                "generators": self.generators(stage_json["generators"], stage),
-                "constraints": self.constraints(stage_json["constraints"], stage),
-                "config": spec.config_model(**optimizer_json["config"]),
+                "generators": self.generators(generators_json, stage),
+                "constraints": self.constraints(constraints_json, stage),
+                "config": spec.config_model(**config),
             }
             if spec.targets_single_segment:
-                kwargs["target_segment"] = self._target_segment(method, optimizer_json, stage_json, stage)
+                kwargs["target_segment"] = self._target_segment(method, optimizer_json, generators_json, stage)
             optimizers.append(spec.optimizer_class(**kwargs))
         return optimizers
 
     def _target_segment(
-        self, method: str, optimizer_json: dict[str, Any], stage_json: dict[str, Any], stage: int
+        self, method: str, optimizer_json: dict[str, Any], generators_json: list[Any], stage: int
     ) -> Segment:
         """Resolve a single-segment optimizer's target, which must be its one generator's target."""
         target_id = optimizer_json.get("target_segment")
@@ -388,12 +393,11 @@ class _Parser:
             raise ValueError(
                 f"Target segment '{target_id}' not found in constructs (stage {stage}, optimizer '{method}')"
             )
-        generators_json = stage_json["generators"]
         if len(generators_json) != 1:
             raise ValueError(
                 f"Optimizer '{method}' (stage {stage}) requires exactly 1 generator, got {len(generators_json)}."
             )
-        generator_targets = self._generator_targets(generators_json[0], stage)
+        generator_targets = generators_json[0]["targets"]  # validated when the generator was built
         if target_id not in generator_targets:
             raise ValueError(
                 f"Optimizer '{method}' (stage {stage}) targets '{target_id}', but its generator targets "
