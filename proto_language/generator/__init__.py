@@ -47,6 +47,12 @@ from proto_language.generator.rfdiffusion_mpnn_homooligomer_generator import (
     RFdiffusionMPNNHomooligomerGenerator,
     RFdiffusionMPNNHomooligomerGeneratorConfig,
 )
+from proto_language.generator.rfdiffusion_mpnn_monomer_generator import (
+    RFdiffusionMPNNMonomerGenerator,
+    RFdiffusionMPNNMonomerGeneratorConfig,
+    RFdiffusionMPNNMotifScaffoldGenerator,
+    RFdiffusionMPNNMotifScaffoldGeneratorConfig,
+)
 from proto_language.generator.semigreedy_mutation_generator import (
     SemigreedyMutationGenerator,
     SemigreedyMutationGeneratorConfig,
@@ -113,4 +119,9 @@ __all__ = [
     "RFdiffusionMPNNBinderGeneratorConfig",
     "RFdiffusionMPNNHomooligomerGenerator",
     "RFdiffusionMPNNHomooligomerGeneratorConfig",
+    # De novo monomer and motif-scaffolding generators
+    "RFdiffusionMPNNMonomerGenerator",
+    "RFdiffusionMPNNMonomerGeneratorConfig",
+    "RFdiffusionMPNNMotifScaffoldGenerator",
+    "RFdiffusionMPNNMotifScaffoldGeneratorConfig",
 ]

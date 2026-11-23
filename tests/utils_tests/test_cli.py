@@ -6,6 +6,7 @@ In-process via ``cli.main(argv)`` to avoid subprocess overhead per call.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -266,3 +267,48 @@ def test_types_docs_json(capsys: pytest.CaptureFixture[str]) -> None:
     payload = json.loads(out)
     assert payload["name"] == "Sequence"
     assert payload["params"]
+
+
+# ── program validate / run ───────────────────────────────────────────────────
+
+_TOY_JSON = str(Path(__file__).resolve().parents[2] / "examples" / "jsons" / "toy.json")
+
+
+def test_program_validate_summarizes_a_valid_program(capsys: pytest.CaptureFixture[str]) -> None:
+    code, out, _ = _run(capsys, "program", "validate", _TOY_JSON, "--json")
+    assert code == 0
+    summary = json.loads(out)
+    assert summary["stages"] == [
+        {"optimizer": "mcmc", "generators": ["random-nucleotide"], "constraints": ["gc-content", "max-homopolymer"]}
+    ]
+
+
+def test_program_validate_fails_on_an_invalid_config(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    data = json.loads(Path(_TOY_JSON).read_text())
+    data["optimization_stages"][0]["constraints"][0]["config"]["min_gc"] = "forty"
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(data))
+    code, _, err = _run(capsys, "program", "validate", str(bad))
+    assert code == 2
+    assert "gc-content" in err and "min_gc" in err
+
+
+@pytest.mark.parametrize(("content", "message"), [(None, "No such file"), ("{not json", "not valid JSON")])
+def test_program_validate_fails_on_an_unreadable_file(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, content: str | None, message: str
+) -> None:
+    path = tmp_path / "program.json"
+    if content is not None:
+        path.write_text(content)
+    code, _, err = _run(capsys, "program", "validate", str(path))
+    assert code == 2 and message in err
+
+
+def test_program_run_exports_results_and_the_program(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    out_dir = tmp_path / "out"
+    code, out, _ = _run(capsys, "program", "run", _TOY_JSON, "--out", str(out_dir))
+    assert code == 0
+    assert out.strip().endswith(str(out_dir))
+    assert {"sequences.csv", "run_info.json", "program.json"} <= {p.name for p in out_dir.iterdir()}
+    exported = json.loads((out_dir / "program.json").read_text())
+    assert [c["key"] for c in exported["optimization_stages"][0]["constraints"]] == ["gc-content", "max-homopolymer"]

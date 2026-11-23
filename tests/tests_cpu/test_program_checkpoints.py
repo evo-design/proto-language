@@ -10,10 +10,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from proto_tools import Structure
+from proto_tools import Structure, ToolRegistry
 from proto_tools.transforms.masking import MaskingStrategy
 
-from proto_language.constraint import gc_content_constraint
+from proto_language.constraint import ConstraintRegistry, constraint, gc_content_constraint
+from proto_language.constraint.sequence_composition.gc_content_constraint import GCContentConfig
 from proto_language.core import (
     Constraint,
     ConstraintOutput,
@@ -21,6 +22,7 @@ from proto_language.core import (
     Optimizer,
     Program,
     Segment,
+    Sequence,
     StagePromotionConfig,
 )
 from proto_language.generator import (
@@ -40,7 +42,8 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizerConfig,
 )
 from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
-from proto_language.utils.run_info import collect_run_info
+from proto_language.utils.program_json import serialize_program
+from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
 _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
@@ -243,12 +246,96 @@ def test_resume_ignores_run_environment_fields(tmp_path: Path) -> None:
     assert resumed.current_stage == 2
 
 
-def test_export_records_run_info(tmp_path: Path) -> None:
+_SAMPLER = "random-nucleotide-sample"  # the only tool _make_program's stages call
+
+
+def _run_info(program: Program, path: Path, stage: int | None = None) -> dict[str, Any]:
+    return json.loads((program.export(path, stage=stage) / "run_info.json").read_text())
+
+
+def test_export_records_the_tools_each_stage_called(tmp_path: Path) -> None:
     program = _make_program()
     program.run()
-    expected = collect_run_info(["random-nucleotide-sample"])  # the generator's tools_called
+    stage = StageTools(tools={_SAMPLER: ToolRegistry.get_version(_SAMPLER)}, recorded=True)
 
-    assert json.loads((program.export(tmp_path / "out") / "run_info.json").read_text()) == expected
+    assert _run_info(program, tmp_path / "out") == collect_run_info([stage, stage])
+    assert _run_info(program, tmp_path / "first", stage=0)["tools_by_stage"] == [
+        {"recorded": True, "tools": stage.tools}
+    ]
+
+
+def test_export_omits_a_declared_tool_the_run_never_called(tmp_path: Path) -> None:
+    """Recorded tools are what ran: a constraint declaring a tool it does not call adds nothing."""
+
+    @constraint(
+        key="_declares-unused-tool",
+        label="Declares an unused tool",
+        config=GCContentConfig,
+        description="Scores GC content but declares a sampler it never calls.",
+        tools_called=["random-protein-sample"],
+        supported_sequence_types=["dna"],
+    )
+    def _declares_unused(
+        input_sequences: list[tuple[Sequence, ...]], config: GCContentConfig
+    ) -> list[ConstraintOutput]:
+        return gc_content_constraint(input_sequences, config)
+
+    try:
+        program = _make_program(num_stages=1)
+        segment = program.constructs[0].segments[0]
+        program.optimizers[0].constraints.append(
+            ConstraintRegistry.create(
+                key="_declares-unused-tool", segments=[segment], config_dict={"min_gc": 60, "max_gc": 80}
+            )
+        )
+        assert "random-protein-sample" in Program._declared_tools(program.optimizers[0]), "control: it is declared"
+        program.run()
+        info = _run_info(program, tmp_path / "out")
+    finally:
+        ConstraintRegistry._registry.pop("_declares-unused-tool", None)
+    assert list(info["tools"]) == [_SAMPLER]
+
+
+def test_resumed_run_keeps_the_tools_recorded_before_the_interruption(tmp_path: Path) -> None:
+    _run_until_stage_two_crashes(_make_program(), tmp_path)
+    resumed = _make_program()
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+
+    assert [stage["recorded"] for stage in _run_info(resumed, tmp_path / "out")["tools_by_stage"]] == [True, True]
+
+
+def test_checkpoint_without_tool_calls_falls_back_to_declared_tools(tmp_path: Path) -> None:
+    """A checkpoint written before calls were recorded marks its stages ``recorded: false``."""
+    _run_until_stage_two_crashes(_make_program(), tmp_path)
+    (path,) = tmp_path.glob("stage_*.json")
+    payload = json.loads(path.read_text())
+    del payload["stage_tool_calls"]
+    path.write_text(json.dumps(payload))
+    resumed = _make_program()
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+
+    first, second = _run_info(resumed, tmp_path / "out")["tools_by_stage"]
+    assert first == {"recorded": False, "tools": declared_stage_tools([_SAMPLER]).tools}
+    assert second["recorded"] is True
+
+
+def test_export_of_a_program_that_never_ran_declares_its_tools(tmp_path: Path) -> None:
+    """Optimizers run outside Program record nothing, so every stage falls back to its declared tools."""
+    program = _make_program()
+    for optimizer in program.optimizers:
+        optimizer.run()
+    assert [stage["recorded"] for stage in _run_info(program, tmp_path / "out")["tools_by_stage"]] == [False, False]
+
+
+def test_export_records_the_program_definition(tmp_path: Path) -> None:
+    program = _make_program()
+    program.run()
+    out = program.export(tmp_path / "out")
+
+    data = json.loads((out / "program.json").read_text())
+    assert data == serialize_program(program, strict=False)
+    assert data["seed"] == 7
+    assert [stage["constraints"][0]["key"] for stage in data["optimization_stages"]] == ["gc-content", "gc-content"]
 
 
 @pytest.mark.parametrize(("kind", "last_time_step"), [("mcmc", 1), ("ga", 1), ("rejection-sampling", 4)])

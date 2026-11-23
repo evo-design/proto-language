@@ -82,7 +82,7 @@ program.
 Working programs are provided under [`examples/`](examples/):
 
 - **[`examples/scripts/`](examples/scripts/)** — runnable Python programs, ranging from a minimal end-to-end example ([`toy.py`](examples/scripts/toy.py)) to broader workloads.
-- **[`examples/jsons/`](examples/jsons/)** — declarative JSON program definitions (the `optimization_stages` schema). These illustrate program structure and are not loaded by a Python consumer.
+- **[`examples/jsons/`](examples/jsons/)** — declarative JSON program definitions (the `constructs` / `optimization_stages` format). Check one with `proto-language program validate examples/jsons/toy.json`, run and export it with `proto-language program run examples/jsons/toy.json --out results/`, or load one in Python with `parse_program` from `proto_language.utils.program_json`.
 
 ## Architecture
 
