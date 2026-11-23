@@ -33,7 +33,8 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizerConfig,
 )
 from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
-from proto_language.utils.run_info import collect_run_info, declared_stage_tools, recorded_stage_tools
+from proto_language.utils.program_json import serialize_program
+from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
 _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
@@ -246,7 +247,7 @@ def _run_info(program: Program, path: Path, stage: int | None = None) -> dict[st
 def test_export_records_the_tools_each_stage_called(tmp_path: Path) -> None:
     program = _make_program()
     program.run()
-    stage = recorded_stage_tools({_SAMPLER: ToolRegistry.get_version(_SAMPLER)})
+    stage = StageTools(tools={_SAMPLER: ToolRegistry.get_version(_SAMPLER)}, recorded=True)
 
     assert _run_info(program, tmp_path / "out") == collect_run_info([stage, stage])
     assert _run_info(program, tmp_path / "first", stage=0)["tools_by_stage"] == [
@@ -315,6 +316,17 @@ def test_export_of_a_program_that_never_ran_declares_its_tools(tmp_path: Path) -
     for optimizer in program.optimizers:
         optimizer.run()
     assert [stage["recorded"] for stage in _run_info(program, tmp_path / "out")["tools_by_stage"]] == [False, False]
+
+
+def test_export_records_the_program_definition(tmp_path: Path) -> None:
+    program = _make_program()
+    program.run()
+    out = program.export(tmp_path / "out")
+
+    data = json.loads((out / "program.json").read_text())
+    assert data == serialize_program(program, strict=False)
+    assert data["seed"] == 7
+    assert [stage["constraints"][0]["key"] for stage in data["optimization_stages"]] == ["gc-content", "gc-content"]
 
 
 @pytest.mark.parametrize(("kind", "last_time_step"), [("mcmc", 1), ("ga", 1), ("rejection-sampling", 4)])

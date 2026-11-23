@@ -25,7 +25,7 @@ def test_collect_run_info_records_versions_and_tools(monkeypatch: pytest.MonkeyP
     git_state = {"git_sha": "abc123", "git_dirty": False, "git_unavailable": None}
     monkeypatch.setattr(run_info, "_git_state", lambda package_dir: git_state)
 
-    recorded = run_info.recorded_stage_tools({"random-nucleotide-sample": "1.0.0"})
+    recorded = run_info.StageTools(tools={"random-nucleotide-sample": "1.0.0"}, recorded=True)
     declared = run_info.declared_stage_tools(["random-nucleotide-sample", "random-nucleotide-sample"])
     info = run_info.collect_run_info([recorded, declared])
 

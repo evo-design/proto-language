@@ -173,18 +173,6 @@ class StageTools:
     recorded: bool
 
 
-def recorded_stage_tools(calls: Mapping[str, str | None]) -> StageTools:
-    """Return a stage's tools from the calls ``ToolRegistry.record_calls`` saw.
-
-    Args:
-        calls (Mapping[str, str | None]): Tool key to the version recorded when it was called.
-
-    Returns:
-        StageTools: The recorded tools.
-    """
-    return StageTools(tools=dict(calls), recorded=True)
-
-
 def declared_stage_tools(tool_keys: Iterable[str]) -> StageTools:
     """Return a stage's tools from what its components declare, for a stage with no record.
 

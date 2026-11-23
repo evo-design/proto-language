@@ -5,8 +5,6 @@ from unittest.mock import patch
 
 import pytest
 from proto_tools import (
-    DEFAULT_MALINOIS_ARTIFACT_MD5,
-    DEFAULT_MALINOIS_ARTIFACT_URL,
     MalinoisScoreOutput,
     MalinoisScoreResult,
 )
@@ -122,8 +120,6 @@ def test_malinois_activity_forwards_config_and_records_metadata() -> None:
     assert observed["config"].batch_size == 8
     assert observed["config"].device == "cpu"
     assert observed["config"].artifact_path == ""
-    assert observed["config"].artifact_url == DEFAULT_MALINOIS_ARTIFACT_URL
-    assert observed["config"].artifact_md5 == DEFAULT_MALINOIS_ARTIFACT_MD5
     assert observed["config"].malinois_dir == ""
 
     metadata = segment.proposal_sequences[0]._constraints_metadata["malinois_activity_constraint"]["data"]

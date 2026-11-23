@@ -71,8 +71,8 @@ from proto_language.utils.io import (
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
 from proto_language.utils.run_info import code_version as _code_version
-from proto_language.utils.run_info import collect_run_info, declared_stage_tools, recorded_stage_tools
 from proto_language.utils.serialization import make_json_safe
 
 logger = logging.getLogger(__name__)
@@ -781,15 +781,15 @@ class Program:
         completed = len(self._stage_results) if stage is None else stage + 1
         if completed == 0:
             return collect_run_info([declared_stage_tools(self._declared_tools(opt)) for opt in self.optimizers])
-        stages = []
-        for index in range(completed):
-            calls = self._stage_tool_calls[index] if index < len(self._stage_tool_calls) else None
-            stages.append(
-                recorded_stage_tools(calls)
-                if calls is not None
+        # _load_checkpoint pads _stage_tool_calls with None, so it has an entry per completed stage.
+        return collect_run_info(
+            [
+                StageTools(tools=calls, recorded=True)
+                if (calls := self._stage_tool_calls[index]) is not None
                 else declared_stage_tools(self._declared_tools(self.optimizers[index]))
-            )
-        return collect_run_info(stages)
+                for index in range(completed)
+            ]
+        )
 
     @staticmethod
     def _declared_tools(optimizer: Optimizer) -> list[str]:
@@ -1207,6 +1207,7 @@ class Program:
             ├── optimization.<fmt>     one row per (timepoint, result) — from history
             ├── sequences.fasta
             ├── run_info.json          code and tool versions (see ``proto_language.utils.run_info``)
+            ├── program.json           the program definition: every component's key and full config
             ├── assets/
             │   ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}    seq.structure
             │   ├── res{i}_con{c}_seg{s}_logits.npy             seq.logits via np.save
@@ -1239,6 +1240,10 @@ class Program:
             project=project,
         )
         (out / "run_info.json").write_text(json.dumps(self._collect_run_info(stage), indent=2) + "\n")
+        from proto_language.utils.program_json import serialize_program
+
+        program_json = serialize_program(self, strict=False)
+        (out / "program.json").write_text(json.dumps(program_json, indent=2) + "\n")
         return out
 
     def to_dataframe(

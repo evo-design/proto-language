@@ -105,13 +105,14 @@ Layout:
 ├── optimization.<fmt>
 ├── sequences.fasta
 ├── run_info.json    Program.export only: code versions (see Run Info)
+├── program.json     Program.export only: the program definition (see Program Definition)
 └── assets/
     ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}
     ├── res{i}_con{c}_seg{s}_logits.npy
     └── *.csv        nested row-shaped metadata sidecars
 ```
 
-Supported table formats are `csv`, `tsv`, `json`, and `xlsx`. For `xlsx`, the four tables are sheets in `<export-dir>/results.xlsx`; `sequences.fasta`, `run_info.json`, and `assets/` are still written separately. Empty tables are materialized as empty files for non-XLSX formats.
+Supported table formats are `csv`, `tsv`, `json`, and `xlsx`. For `xlsx`, the four tables are sheets in `<export-dir>/results.xlsx`; `sequences.fasta`, `run_info.json`, `program.json`, and `assets/` are still written separately. Empty tables are materialized as empty files for non-XLSX formats.
 
 Useful public helpers:
 
@@ -149,10 +150,22 @@ A stage cut short by `run(deadline=...)` is not checkpointed, so resume reruns i
 - `version` is the package's `__version__` (proto-language's is also its `pyproject.toml` version).
 - `git_sha` / `git_dirty` come from the git checkout whose root holds the package; untracked files count as dirty. Outside such a checkout (a wheel install, or a package installed inside some other repository) both are `null` and `git_unavailable` says why; a git command that fails inside a checkout is logged as a warning and recorded the same way.
 - `code_digest` is one short hash over the package's per-file source hashes (the checkpoint `code_version`), so it changes with any edit, committed or not, and equals across runs exactly when every `.py` file matches; two dirty checkouts at the same commit share a `git_sha` but not a digest.
-- `tools` maps every tool the exported stages called to the version its outputs carried (`tool_version`, including the `+dirty` suffix; `proto-tools/notes/versioning.md`). `run_stage` records each stage's calls with `ToolRegistry.record_calls`, so the map holds what actually ran: the predictor a constraint's `structure_tool` selected, not every predictor it offers, plus tools reached outside `tools_called` (a cycling pipeline's folds, ad-hoc `Constraint(function=...)` components). Cache hits and calls sent to Modal count; a stage's records are saved in its checkpoint, so a resumed run keeps those of the stages it skipped. `export(stage=i)` covers stages `0..i`.
+- `tools` maps every tool the exported stages called to the version its outputs carried (`tool_version`, including the `+dirty` suffix; `proto-tools/notes/versioning.md`). `run_stage` records each stage's calls with `ToolRegistry.record_calls`, so the map holds what actually ran: the predictor a constraint's `structure_tool` selected, not every predictor it offers, plus tools reached outside `tools_called` (a cycling pipeline's folds, ad-hoc `Constraint(function=...)` components). Cache hits and calls sent to Modal count; a stage's records are saved in its checkpoint, so a resumed run keeps those of the stages it skipped. `export(stage=i)` covers stages `0..i`; `program.json` still lists every stage, since it records the program's definition.
 - `tools_by_stage` lists each exported stage's tools with `recorded`. A stage restored from a checkpoint written before calls were recorded, or a program whose optimizers ran outside `Program.run`/`run_stage`, has `recorded: false` and lists the `tools_called` its registered components declare instead; an unknown declared key raises.
 
 An export records the process that exports, so an export after a resume that warned about differing code records only the current code; the warning is in the log.
+
+## Program Definition
+
+`Program.export` also writes `program.json`, the program as it was configured, in the `constructs` / `optimization_stages` format the proto-language API parses and `examples/jsons/` uses (`serialize_program` in `proto_language/utils/program_json.py`):
+
+- Segments are named `construct{i}-segment{j}`; generators, constraints, and single-segment optimizers reference them by that id.
+- Each generator, constraint, and optimizer appears by registry key with its **full** config, defaults included, so the file states every setting, for example a constraint's `structure_tool` even when it was left at its default. A constraint also carries its `backward_config`, `label`, `threshold`, and `weight` where set.
+- The top level carries `num_results`, `verbose`, and the program `seed`. Optimizer configs show the seed each stage was given, which a program seed derives.
+- Credential fields (proto-tools `ConfigField(credential=...)`, such as `ncbi_api_key`) are left out at every depth. They fall back to environment variables, so dumping them would copy secrets into the export; a loader that omits them reads the environment again.
+- An unregistered component (an ad-hoc `Constraint(function=...)`) is written with `"key": null` and its `"function"` (module and name), and a generator without a config model with `"config": null`. Both are recorded but cannot be parsed back; `serialize_program(program)` (strict, the default) raises on them instead, while `export` writes them so a finished run's export never fails on its definition.
+
+Together with `run_info.json`, it answers which predictor and settings produced a result and at which code version.
 
 ## Persistent Storage
 

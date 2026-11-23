@@ -20,7 +20,7 @@ class FakeScore(SimpleNamespace):
 
 
 def test_ligandmpnn_mutation_uses_mutable_positions_and_logits(monkeypatch: pytest.MonkeyPatch, temp_pdb_file):
-    """A single mutable position is selected and replaced from MPNN logits."""
+    """A single mutable position is replaced from MPNN logits, scored with the chosen LigandMPNN code and weights."""
     vocab = list(PROTEIN_AMINO_ACIDS)
     logits = np.zeros((5, len(vocab)))
     logits[1, vocab.index("G")] = 1.0
@@ -32,6 +32,7 @@ def test_ligandmpnn_mutation_uses_mutable_positions_and_logits(monkeypatch: pyte
         assert pair.excluded_positions.chains == {"A": [1, 3, 4, 5]}
         assert config.return_logits is True
         assert config.scoring_mode == "single_aa"
+        assert (config.implementation, config.model_checkpoint) == ("original", "ligandmpnn_v_32_020_25")
         return SimpleNamespace(scores=[FakeScore(logits=logits, vocab=vocab, perplexity=2.0)])
 
     module = import_module("proto_language.generator.mpnn_mutation_generator")
@@ -45,6 +46,8 @@ def test_ligandmpnn_mutation_uses_mutable_positions_and_logits(monkeypatch: pyte
             mutable_positions={"A": [2]},
             num_mutations=1,
             replacement_strategy="argmax",
+            ligand_mpnn_implementation="original",
+            ligand_mpnn_model_checkpoint="ligandmpnn_v_32_020_25",
             device="cpu",
         )
     )
