@@ -74,12 +74,6 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def ligandmpnn_sample_config(**kwargs: object) -> LigandMPNNSampleConfig:
-    """Build a LigandMPNN sample config against the installed proto-tools schema."""
-    supported_fields = getattr(LigandMPNNSampleConfig, "model_fields", {})
-    return LigandMPNNSampleConfig(**{key: value for key, value in kwargs.items() if key in supported_fields})
-
-
 def build_initialization_generator(enzyme: Segment, args: argparse.Namespace) -> LigandMPNNGenerator:
     """Build the LigandMPNN population-initialization generator."""
     generator = LigandMPNNGenerator(
@@ -127,7 +121,7 @@ def build_mutation_generator(enzyme: Segment, args: argparse.Namespace) -> MPNNM
             post_mutation_structure_preparation=StructurePreparationConfig(
                 mode="ligandmpnn_pack_from_proposal",
                 chain_ids=["X"],
-                ligandmpnn_pack_config=ligandmpnn_sample_config(
+                ligandmpnn_pack_config=LigandMPNNSampleConfig(
                     implementation=args.ligandmpnn_implementation,
                     temperature=0.5,
                     use_side_chain_context=True,
