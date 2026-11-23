@@ -126,9 +126,10 @@ def test_gradient_optimizer_declares_its_backends_gradient_tools():
     import importlib
     import pkgutil
 
-    # import_module, not ``import ... as``: ``proto_language.optimizer`` is shadowed by the decorator.
-    compiler_pkg = importlib.import_module("proto_language.optimizer.constraint_compiler")
-    modules = [importlib.import_module("proto_language.utils.alphafold2_binder")]
+    import proto_language.optimizer.constraint_compiler as compiler_pkg
+    import proto_language.utils.alphafold2_binder as alphafold2_binder
+
+    modules = [alphafold2_binder]
     modules += [
         importlib.import_module(f"{compiler_pkg.__name__}.{info.name}")
         for info in pkgutil.iter_modules(compiler_pkg.__path__)
