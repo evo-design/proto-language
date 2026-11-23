@@ -1,15 +1,23 @@
-"""De novo monomer design and motif scaffolding by chaining RFdiffusion3 and ProteinMPNN.
+"""De novo monomer design and motif scaffolding by chaining RFdiffusion3 and an inverse-folding model.
 
 Two generators share one pipeline. Each ``sample()`` call diffuses single-chain backbones
-with RFdiffusion3, then designs each backbone's sequence with ProteinMPNN and writes the
-sequence and backbone onto the assigned segment's proposals:
+with RFdiffusion3, then designs each backbone's sequence with the selected inverse-folding model
+(``inverse_folding``) and writes the sequence and backbone onto the assigned segment's
+proposals:
 
 - ``rfdiffusion-mpnn-monomer`` (``RFdiffusionMPNNMonomerGenerator``) diffuses unconditional
   backbones of the segment's length (RFdiffusion3 ``length``).
 - ``rfdiffusion-mpnn-motif-scaffold`` (``RFdiffusionMPNNMotifScaffoldGenerator``) keeps the
   motif residues a contig names from an input structure (fixed coordinates and sequence,
   RFdiffusion3's defaults for contig residues), diffuses the designed segments around them,
-  and holds the motif residues fixed while ProteinMPNN designs the rest.
+  and holds the motif residues fixed while the inverse-folding model designs the rest.
+
+The inverse-folding model is ``"proteinmpnn"`` (the default), ``"ligandmpnn"``,
+``"esm-if1"`` (``esm-if1-sample``, whose default weights are ProteinDPO) or ``"caliby"``
+(``caliby-sample``). Each one's knobs live in its own nested config (``proteinmpnn_config``,
+``ligandmpnn_config``, ``esm_if1_config``, ``caliby_config``); only the selected one is used.
+Every model holds the motif positions fixed through its ``fixed_positions`` input, and the
+generator raises if a designed sequence comes back without the motif residues.
 
 Both are de-novo generators over a length-only segment, so they declare
 ``input_type = STARTING_SEQUENCE`` with ``allows_empty_starting_sequence = True`` (registry
@@ -21,7 +29,9 @@ Examples:
     ...     RFdiffusionMPNNMotifScaffoldGeneratorConfig,
     ... )
     >>> gen = RFdiffusionMPNNMotifScaffoldGenerator(
-    ...     RFdiffusionMPNNMotifScaffoldGeneratorConfig(motif_structure="motif.pdb", contig="20,A36-55,25")
+    ...     RFdiffusionMPNNMotifScaffoldGeneratorConfig(
+    ...         motif_structure="motif.pdb", contig="20,A36-55,25", inverse_folding="esm-if1"
+    ...     )
     ... )
     >>> gen.input_type.value  # 'starting_sequence'
 """
@@ -29,21 +39,29 @@ Examples:
 import re
 from collections.abc import Iterable
 from math import ceil
-from typing import Any, final
+from typing import Any, Literal, final
 
 from proto_tools import (
+    CalibySampleConfig,
+    CalibySampleInput,
+    CalibyStructureInput,
+    ESMIF1SampleConfig,
     InverseFoldingInput,
     InverseFoldingStructureInput,
+    LigandMPNNSampleConfig,
     ProteinMPNNSampleConfig,
     RFdiffusion3Config,
     RFdiffusion3DesignSpec,
     RFdiffusion3Input,
     Structure,
+    run_caliby_sample,
+    run_esm_if1_sample,
+    run_ligandmpnn_sample,
     run_proteinmpnn_sample,
     run_rfdiffusion3,
 )
 from proto_tools.entities.structures import ChainSelection, ResidueSelection
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType, Segment
 from proto_language.generator.generator_registry import generator
@@ -54,31 +72,91 @@ from proto_language.utils.base import BaseConfig, ConfigField
 _MOTIF_SEGMENT = re.compile(r"^([A-Za-z])(\d+)(?:-(\d+))?$")
 _DESIGNED_SEGMENT = re.compile(r"^(\d+)(?:-(\d+))?$")
 
+InverseFoldingModel = Literal["proteinmpnn", "ligandmpnn", "esm-if1", "caliby"]
+InverseFoldingToolConfig = ProteinMPNNSampleConfig | LigandMPNNSampleConfig | ESMIF1SampleConfig | CalibySampleConfig
+
 
 class RFdiffusionMPNNMonomerGeneratorConfig(BaseConfig):
     """Configuration object for RFdiffusionMPNNMonomerGenerator.
 
-    The monomer length is the assigned segment's length. The generator sets ``n_batches``
-    and ``seed`` on ``rfdiffusion3_config`` and ``seed`` on ``proteinmpnn_config``, and reads
-    ``num_sequences_per_structure`` as the number of sequences designed per backbone.
+    The monomer length is the assigned segment's length. ``inverse_folding`` selects the
+    model that designs each backbone's sequence; only its nested config is used, and it
+    defaults to the tool's defaults when omitted. The generator sets ``n_batches`` and
+    ``seed`` on ``rfdiffusion3_config`` and ``seed`` on the inverse-folding config, and reads
+    the inverse-folding config's ``num_sequences_per_structure`` as the number of sequences
+    designed per backbone.
 
     Attributes:
+        inverse_folding (InverseFoldingModel): Sequence-design model: ``"proteinmpnn"``
+            (default), ``"ligandmpnn"``, ``"esm-if1"`` (ProteinDPO weights by default) or
+            ``"caliby"``.
         rfdiffusion3_config (RFdiffusion3Config): Advanced RFdiffusion3 backbone settings
             (``n_batches`` and ``seed`` are managed by the generator).
-        proteinmpnn_config (ProteinMPNNSampleConfig): Advanced ProteinMPNN settings;
-            ``num_sequences_per_structure`` is the per-backbone count.
+        proteinmpnn_config (ProteinMPNNSampleConfig | None): Advanced ProteinMPNN settings;
+            used when ``inverse_folding="proteinmpnn"``.
+        ligandmpnn_config (LigandMPNNSampleConfig | None): Advanced LigandMPNN settings;
+            used when ``inverse_folding="ligandmpnn"``.
+        esm_if1_config (ESMIF1SampleConfig | None): Advanced ESM-IF1 settings, including
+            ``weights_variant``; used when ``inverse_folding="esm-if1"``.
+        caliby_config (CalibySampleConfig | None): Advanced Caliby settings; used when
+            ``inverse_folding="caliby"``.
     """
 
+    inverse_folding: InverseFoldingModel = ConfigField(
+        default="proteinmpnn",
+        title="Inverse Folding Model",
+        description="Sequence-design model: 'proteinmpnn', 'ligandmpnn', 'esm-if1' or 'caliby'.",
+    )
     rfdiffusion3_config: RFdiffusion3Config = ConfigField(
         default_factory=RFdiffusion3Config,
         title="RFdiffusion3 Config",
         description="Advanced RFdiffusion3 backbone-generation configuration.",
     )
-    proteinmpnn_config: ProteinMPNNSampleConfig = ConfigField(
-        default_factory=ProteinMPNNSampleConfig,
+    proteinmpnn_config: ProteinMPNNSampleConfig | None = ConfigField(
+        default=None,
         title="ProteinMPNN Config",
-        description="Advanced ProteinMPNN sequence-design configuration.",
+        description="Advanced ProteinMPNN settings; used when inverse_folding='proteinmpnn'.",
     )
+    ligandmpnn_config: LigandMPNNSampleConfig | None = ConfigField(
+        default=None,
+        title="LigandMPNN Config",
+        description="Advanced LigandMPNN settings; used when inverse_folding='ligandmpnn'.",
+    )
+    esm_if1_config: ESMIF1SampleConfig | None = ConfigField(
+        default=None,
+        title="ESM-IF1 Config",
+        description="Advanced ESM-IF1/ProteinDPO settings; used when inverse_folding='esm-if1'.",
+    )
+    caliby_config: CalibySampleConfig | None = ConfigField(
+        default=None,
+        title="Caliby Config",
+        description="Advanced Caliby settings; used when inverse_folding='caliby'.",
+    )
+
+    @model_validator(mode="after")
+    def _default_inverse_folding_config(self) -> "RFdiffusionMPNNMonomerGeneratorConfig":
+        """Default the selected inverse-folding config when omitted."""
+        if self.inverse_folding == "proteinmpnn" and self.proteinmpnn_config is None:
+            self.proteinmpnn_config = ProteinMPNNSampleConfig()
+        elif self.inverse_folding == "ligandmpnn" and self.ligandmpnn_config is None:
+            self.ligandmpnn_config = LigandMPNNSampleConfig()
+        elif self.inverse_folding == "esm-if1" and self.esm_if1_config is None:
+            self.esm_if1_config = ESMIF1SampleConfig()
+        elif self.inverse_folding == "caliby" and self.caliby_config is None:
+            self.caliby_config = CalibySampleConfig()
+        return self
+
+    @property
+    def inverse_folding_config(self) -> InverseFoldingToolConfig:
+        """The nested config of the selected inverse-folding model."""
+        selected = {
+            "proteinmpnn": self.proteinmpnn_config,
+            "ligandmpnn": self.ligandmpnn_config,
+            "esm-if1": self.esm_if1_config,
+            "caliby": self.caliby_config,
+        }[self.inverse_folding]
+        assert selected is not None  # noqa: S101 -- guaranteed by _default_inverse_folding_config
+        return selected
 
 
 class RFdiffusionMPNNMotifScaffoldGeneratorConfig(RFdiffusionMPNNMonomerGeneratorConfig):
@@ -88,16 +166,25 @@ class RFdiffusionMPNNMotifScaffoldGeneratorConfig(RFdiffusionMPNNMonomerGenerato
     ranges (``"A36-55"``) are the motif, kept at their input coordinates and residue
     identities, and bare integers (``"20"``) are designed segments. Designed lengths must be
     fixed (``"20"`` or ``"20-20"``), because the contig's total length must equal the
-    assigned segment's length; a range such as ``"10-30"`` is rejected.
+    assigned segment's length; a range such as ``"10-30"`` is rejected. The selected
+    inverse-folding model holds the motif positions fixed.
 
     Attributes:
         motif_structure (Structure | str): Structure holding the motif residues (file path,
             PDB/CIF content, or ``Structure``). Contig ranges use its residue numbers.
         contig (str): Comma-separated single-chain contig, e.g. ``"20,A36-55,25"``.
+        inverse_folding (InverseFoldingModel): Sequence-design model: ``"proteinmpnn"``
+            (default), ``"ligandmpnn"``, ``"esm-if1"`` or ``"caliby"``.
         rfdiffusion3_config (RFdiffusion3Config): Advanced RFdiffusion3 backbone settings
             (``n_batches`` and ``seed`` are managed by the generator).
-        proteinmpnn_config (ProteinMPNNSampleConfig): Advanced ProteinMPNN settings;
-            ``num_sequences_per_structure`` is the per-backbone count.
+        proteinmpnn_config (ProteinMPNNSampleConfig | None): Advanced ProteinMPNN settings;
+            used when ``inverse_folding="proteinmpnn"``.
+        ligandmpnn_config (LigandMPNNSampleConfig | None): Advanced LigandMPNN settings;
+            used when ``inverse_folding="ligandmpnn"``.
+        esm_if1_config (ESMIF1SampleConfig | None): Advanced ESM-IF1 settings; used when
+            ``inverse_folding="esm-if1"``.
+        caliby_config (CalibySampleConfig | None): Advanced Caliby settings; used when
+            ``inverse_folding="caliby"``.
     """
 
     motif_structure: Structure | str = ConfigField(
@@ -157,7 +244,7 @@ def _parse_contig(contig: str) -> list[tuple[str | None, int, int]]:
 
 
 class _RFdiffusionMPNNMonomerBase(Generator):
-    """Shared RFdiffusion3 -> ProteinMPNN pipeline for single-chain designs.
+    """Shared RFdiffusion3 -> inverse-folding pipeline for single-chain designs.
 
     Subclasses choose the RFdiffusion3 spec and the positions held fixed through
     ``_design_spec`` and ``_motif``.
@@ -183,8 +270,9 @@ class _RFdiffusionMPNNMonomerBase(Generator):
         """
         super().__init__()
         self.config = config
+        self.inverse_folding = config.inverse_folding
         self.rfdiffusion3_config = config.rfdiffusion3_config
-        self.proteinmpnn_config = config.proteinmpnn_config
+        self.if_config: InverseFoldingToolConfig = config.inverse_folding_config
 
     def _design_spec(self, length: int) -> RFdiffusion3DesignSpec:
         """Return the RFdiffusion3 spec for one design of ``length`` residues.
@@ -201,21 +289,43 @@ class _RFdiffusionMPNNMonomerBase(Generator):
         """Return the fixed residues of the designed chain as ``{1-indexed position: residue}``.
 
         Returns:
-            dict[int, str]: Positions ProteinMPNN must keep and the residue each holds.
+            dict[int, str]: Positions the inverse-folding model must keep and their residues.
         """
         return {}
 
+    def _contig(self) -> str | None:
+        """Return the contig recorded in proposal metadata, or ``None`` for a free design."""
+        return None
+
     def _preserve_structure_after_sample(self) -> bool:
-        """Keep the RFdiffusion3 backbone written onto each proposal."""
+        """Keep the diffused backbone written onto each proposal."""
         return True
+
+    def _diffuse(self, length: int, num_backbones: int) -> list[Structure]:
+        """Diffuse RFdiffusion3 backbones for one design of ``length`` residues.
+
+        Args:
+            length (int): Length of the designed chain (the segment length).
+            num_backbones (int): Number of backbones wanted.
+
+        Returns:
+            list[Structure]: At most ``num_backbones`` backbones.
+        """
+        # n_batches fans out enough backbones within diffusion_batch_size.
+        n_batches = ceil(num_backbones / self.rfdiffusion3_config.diffusion_batch_size)
+        rfd_config = self.rfdiffusion3_config.model_copy(update={"n_batches": n_batches, "seed": self._next_seed()})
+        rfd_output = run_rfdiffusion3(
+            inputs=RFdiffusion3Input(design_specs=[self._design_spec(length)]), config=rfd_config
+        )
+        return [design.structure for design in list(rfd_output.designed_structures[0])[:num_backbones]]
 
     def _sample(self) -> None:
         """Diffuse backbones, design their sequences, and write them onto the proposals.
 
         Raises:
             RuntimeError: If a backbone is not one chain of the segment's length, if a motif
-                residue is not where the contig puts it, or if the pipeline yields fewer
-                designs than the number of proposals.
+                residue is not where the contig puts it, if a designed sequence lost a motif
+                residue, or if the pipeline yields fewer designs than the number of proposals.
         """
         segment = self.segment
         length = segment.sequence_length
@@ -227,23 +337,17 @@ class _RFdiffusionMPNNMonomerBase(Generator):
                 seq.set_placeholder(length)
         self._validate_generator()
 
-        spec = self._design_spec(length)
         motif = self._motif()
+        # One inverse-folding run per backbone, num_sequences_per_structure sequences each.
+        num_backbones = ceil(num_proposals / self.if_config.num_sequences_per_structure)
+        backbones = self._diffuse(length, num_backbones)
 
-        # One ProteinMPNN run per backbone; n_batches fans out enough backbones within diffusion_batch_size.
-        num_backbones = ceil(num_proposals / self.proteinmpnn_config.num_sequences_per_structure)
-        n_batches = ceil(num_backbones / self.rfdiffusion3_config.diffusion_batch_size)
-        rfd_config = self.rfdiffusion3_config.model_copy(update={"n_batches": n_batches, "seed": self._next_seed()})
-        rfd_output = run_rfdiffusion3(inputs=RFdiffusion3Input(design_specs=[spec]), config=rfd_config)
-        backbones = list(rfd_output.designed_structures[0])[:num_backbones]
-
-        structure_inputs = [self._structure_input(backbone.structure, length, motif) for backbone in backbones]
-        mpnn_config = self.proteinmpnn_config.model_copy(update={"seed": self._next_seed()})
-        mpnn_output = run_proteinmpnn_sample(inputs=InverseFoldingInput(inputs=structure_inputs), config=mpnn_config)
+        structure_inputs = [self._structure_input(backbone, length, motif) for backbone in backbones]
+        design_sets = self._inverse_fold(structure_inputs)
 
         designs = [
             (backbone, design)
-            for backbone, design_set in zip(backbones, mpnn_output.design_sets, strict=True)
+            for backbone, design_set in zip(backbones, design_sets, strict=True)
             for design in design_set.complexes
         ]
         if len(designs) < num_proposals:
@@ -252,24 +356,58 @@ class _RFdiffusionMPNNMonomerBase(Generator):
             )
 
         key = self._spec.key
+        contig = self._contig()
         for proposal, (backbone, design) in zip(segment.proposal_sequences, designs[:num_proposals], strict=True):
-            proposal.sequence = design.chains[0].sequence
-            proposal.structure = backbone.structure
+            sequence = design.chains[0].sequence
+            # Not every tool verifies its fixed positions (caliby-sample does not), so check here.
+            lost = {pos: (res, sequence[pos - 1 : pos]) for pos, res in motif.items() if sequence[pos - 1 : pos] != res}
+            if lost:
+                raise RuntimeError(f"{self.inverse_folding} did not keep the fixed motif residues: {lost}.")
+            proposal.sequence = sequence
+            proposal.structure = backbone
             metadata: dict[str, Any] = {
                 "perplexity": design.metrics.get("perplexity"),
                 "sequence_recovery": design.metrics.get("sequence_recovery"),
             }
             if motif:
-                metadata["contig"] = spec.contig
+                metadata["contig"] = contig
                 metadata["motif_positions"] = sorted(motif)
             proposal._generator_metadata[key] = metadata
 
-    @staticmethod
-    def _structure_input(backbone: Structure, length: int, motif: dict[int, str]) -> InverseFoldingStructureInput:
-        """Check one RFdiffusion3 backbone and wrap it for ProteinMPNN with the motif fixed.
+    def _inverse_fold(self, structure_inputs: list[InverseFoldingStructureInput]) -> list[Any]:
+        """Design sequences for every backbone with the selected inverse-folding model.
 
         Args:
-            backbone (Structure): RFdiffusion3 backbone.
+            structure_inputs (list[InverseFoldingStructureInput]): One input per backbone,
+                carrying its chain to redesign and its fixed positions.
+
+        Returns:
+            list[Any]: One design set per backbone, in input order.
+        """
+        config = self.if_config.model_copy(update={"seed": self._next_seed()})
+        if isinstance(config, CalibySampleConfig):
+            caliby_inputs = [
+                CalibyStructureInput(
+                    structure=inp.structure,
+                    chains_to_redesign=inp.chains_to_redesign,
+                    fixed_positions=inp.fixed_positions,
+                )
+                for inp in structure_inputs
+            ]
+            return list(run_caliby_sample(inputs=CalibySampleInput(inputs=caliby_inputs), config=config).design_sets)
+        inputs = InverseFoldingInput(inputs=structure_inputs)
+        if isinstance(config, ESMIF1SampleConfig):
+            return list(run_esm_if1_sample(inputs=inputs, config=config).design_sets)
+        if isinstance(config, LigandMPNNSampleConfig):
+            return list(run_ligandmpnn_sample(inputs=inputs, config=config).design_sets)
+        return list(run_proteinmpnn_sample(inputs=inputs, config=config).design_sets)
+
+    @staticmethod
+    def _structure_input(backbone: Structure, length: int, motif: dict[int, str]) -> InverseFoldingStructureInput:
+        """Check one backbone and wrap it for inverse folding with the motif fixed.
+
+        Args:
+            backbone (Structure): Diffused backbone.
             length (int): Expected chain length (the segment length).
             motif (dict[int, str]): Fixed positions and residues, empty for a free design.
 
@@ -282,15 +420,15 @@ class _RFdiffusionMPNNMonomerBase(Generator):
         """
         chain_ids = backbone.get_chain_ids()
         if len(chain_ids) != 1:
-            raise RuntimeError(f"RFdiffusion3 monomer backbone has {len(chain_ids)} chains {chain_ids}, expected 1.")
+            raise RuntimeError(f"Monomer backbone has {len(chain_ids)} chains {chain_ids}, expected 1.")
         (chain_id,) = chain_ids
         sequence = backbone.get_chain_sequence(chain_id)
         if len(sequence) != length:
-            raise RuntimeError(f"RFdiffusion3 backbone has {len(sequence)} residues, expected the segment's {length}.")
-        # RFdiffusion3 keeps contig residues' identities, so a mismatch means the motif moved.
+            raise RuntimeError(f"Backbone has {len(sequence)} residues, expected the segment's {length}.")
+        # The backbone model keeps the motif residues' identities, so a mismatch means the motif moved.
         moved = {pos: (res, sequence[pos - 1]) for pos, res in motif.items() if sequence[pos - 1] != res}
         if moved:
-            raise RuntimeError(f"RFdiffusion3 backbone does not hold the motif where the contig puts it: {moved}.")
+            raise RuntimeError(f"Backbone does not hold the motif where the contig puts it: {moved}.")
         return InverseFoldingStructureInput(
             structure=backbone,
             chains_to_redesign=ChainSelection.model_validate([chain_id]),
@@ -300,30 +438,30 @@ class _RFdiffusionMPNNMonomerBase(Generator):
 
 @generator(
     key="rfdiffusion-mpnn-monomer",
-    label="RFdiffusion3 + ProteinMPNN Monomer Design",
+    label="RFdiffusion3 + Inverse Folding Monomer Design",
     config=RFdiffusionMPNNMonomerGeneratorConfig,
-    description="De novo monomer design: unconditional RFdiffusion3 backbones + ProteinMPNN sequences",
+    description="De novo monomers: RFdiffusion3 backbones + ProteinMPNN/LigandMPNN/ESM-IF1/Caliby sequences",
     uses_gpu=True,
-    tools_called=["rfdiffusion3-design", "proteinmpnn-sample"],
+    tools_called=["rfdiffusion3-design", "proteinmpnn-sample", "ligandmpnn-sample", "esm-if1-sample", "caliby-sample"],
     supported_sequence_types=["protein"],
 )
 @final
 class RFdiffusionMPNNMonomerGenerator(_RFdiffusionMPNNMonomerBase):
-    """De-novo monomer generator chaining unconditional RFdiffusion3 and ProteinMPNN.
+    """De-novo monomer generator chaining unconditional RFdiffusion3 and an inverse-folding model.
 
-    Each proposal gets a ProteinMPNN sequence and its RFdiffusion3 backbone as
-    ``proposal.structure`` (whose residues carry RFdiffusion3's co-designed sequence, not
-    the ProteinMPNN one, so structure-prediction constraints should re-fold
-    ``proposal.sequence``).
+    Each proposal gets a sequence from the selected inverse-folding model and its
+    RFdiffusion3 backbone as ``proposal.structure`` (whose residues carry RFdiffusion3's
+    co-designed sequence, not the designed one, so structure-prediction constraints should
+    re-fold ``proposal.sequence``).
 
     Attributes:
         batch_size (int): Number of sequences to generate per batch (always 1).
 
     Example:
         >>> from proto_language.core import Segment
-        >>> gen = RFdiffusionMPNNMonomerGenerator(RFdiffusionMPNNMonomerGeneratorConfig())
+        >>> gen = RFdiffusionMPNNMonomerGenerator(RFdiffusionMPNNMonomerGeneratorConfig(inverse_folding="caliby"))
         >>> gen.assign(Segment(length=70, sequence_type="protein"))
-        >>> gen.sample()  # each proposal gets a 70-residue designed sequence and backbone
+        >>> gen.sample()  # each proposal gets a 70-residue Caliby sequence and its backbone
     """
 
     def _design_spec(self, length: int) -> RFdiffusion3DesignSpec:
@@ -340,22 +478,28 @@ class RFdiffusionMPNNMonomerGenerator(_RFdiffusionMPNNMonomerBase):
 
 @generator(
     key="rfdiffusion-mpnn-motif-scaffold",
-    label="RFdiffusion3 + ProteinMPNN Motif Scaffolding",
+    label="RFdiffusion3 + Inverse Folding Motif Scaffolding",
     config=RFdiffusionMPNNMotifScaffoldGeneratorConfig,
-    description="Motif scaffolding: RFdiffusion3 backbones around a fixed motif + motif-fixed ProteinMPNN",
+    description="Motif scaffolding: RFdiffusion3 backbones around a fixed motif + motif-fixed inverse folding",
     uses_gpu=True,
-    tools_called=["rfdiffusion3-design", "proteinmpnn-sample"],
+    tools_called=[
+        "rfdiffusion3-design",
+        "proteinmpnn-sample",
+        "ligandmpnn-sample",
+        "esm-if1-sample",
+        "caliby-sample",
+    ],
     supported_sequence_types=["protein"],
 )
 @final
 class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
-    """Motif-scaffolding generator chaining motif-conditioned RFdiffusion3 and ProteinMPNN.
+    """Motif-scaffolding generator chaining motif-conditioned RFdiffusion3 and inverse folding.
 
     RFdiffusion3 keeps the contig's motif residues at their input coordinates and residue
-    identities and diffuses the designed segments; ProteinMPNN then designs every other
-    position with the motif positions fixed. The motif's 1-indexed positions in the designed
-    chain follow from the contig and are recorded in the proposal's generator metadata
-    (``motif_positions``). The contig's total length must equal the segment length.
+    identities and diffuses the designed segments; the selected inverse-folding model then
+    designs every other position with the motif positions fixed. The motif's 1-indexed positions in the
+    designed chain follow from the contig and are recorded in the proposal's generator
+    metadata (``motif_positions``). The contig's total length must equal the segment length.
 
     Attributes:
         batch_size (int): Number of sequences to generate per batch (always 1).
@@ -363,7 +507,9 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
     Example:
         >>> from proto_language.core import Segment
         >>> gen = RFdiffusionMPNNMotifScaffoldGenerator(
-        ...     RFdiffusionMPNNMotifScaffoldGeneratorConfig(motif_structure="motif.pdb", contig="20,A36-55,25")
+        ...     RFdiffusionMPNNMotifScaffoldGeneratorConfig(
+        ...         motif_structure="motif.pdb", contig="20,A36-55,25", inverse_folding="ligandmpnn"
+        ...     )
         ... )
         >>> gen.assign(Segment(length=65, sequence_type="protein"))  # 20 + 20 motif + 25
         >>> gen.sample()  # positions 21-40 keep the motif's residues
@@ -451,6 +597,10 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
         """Return the motif residues by their designed-chain position.
 
         Returns:
-            dict[int, str]: Positions ProteinMPNN must keep and the residue each holds.
+            dict[int, str]: Positions the inverse-folding model must keep and their residues.
         """
         return self._motif_residues
+
+    def _contig(self) -> str:
+        """Return the contig recorded in proposal metadata."""
+        return self.contig
