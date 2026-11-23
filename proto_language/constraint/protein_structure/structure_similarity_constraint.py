@@ -97,10 +97,10 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
 
         min_target_plddt (float):
             Only used if the target structure is provided via ``target_chains``. This is
-            the minimum average pLDDT confidence score required for the folded target
-            structure. If the target is provided as a sequence and its predicted
-            structure has a confidence below this threshold, the constraint may return
-            a default/penalty score or log a warning. Default is 0.6.
+            the minimum mean pLDDT (0-1 scale; 0-100 predictor output is normalized)
+            required for the folded target structure. Evaluation raises ``ValueError``
+            if the target fold is below this threshold, or if it reports no pLDDT while
+            the threshold is above 0. Set to 0 to disable the check. Default is 0.6.
     """
 
     # Target specification (mutually exclusive):
@@ -250,42 +250,55 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
 # ============================================================================
 
 
-def _prepare_target_structure(config: StructureSimilarityConfig) -> str | None:
-    """Resolve the target structure to a PDB string.
+def _prepare_target_structure(config: StructureSimilarityConfig) -> str:
+    """Resolve the target structure to a PDB string, folding ``target_chains`` if set.
 
-    If target is a sequence, it folds it.
+    Args:
+        config (StructureSimilarityConfig): Config holding the target source and
+            ``min_target_plddt``.
+
+    Returns:
+        str: PDB content of the target structure.
+
+    Raises:
+        ValueError: If a target folded from ``target_chains`` has mean pLDDT below
+            ``min_target_plddt``, or reports no pLDDT while ``min_target_plddt > 0``.
     """
     if config.target_structure is not None:
         if isinstance(config.target_structure, Structure):
             return config.target_structure.structure_pdb  # type: ignore[no-any-return]
         return Structure(structure=config.target_structure).structure_pdb  # type: ignore[no-any-return]
 
-    if config.target_chains is not None:
-        if isinstance(config.target_chains, Complex):
-            complexes = [config.target_chains]
-        else:
-            from proto_language.core import detect_sequence_type
+    assert config.target_chains is not None  # noqa: S101 -- validate_target guarantees exactly one source
+    if isinstance(config.target_chains, Complex):
+        complexes = [config.target_chains]
+    else:
+        from proto_language.core import detect_sequence_type
 
-            chains = [{"sequence": seq, "entity_type": detect_sequence_type(seq)} for seq in config.target_chains]
-            complexes = [Complex(chains=chains)]
+        chains = [{"sequence": seq, "entity_type": detect_sequence_type(seq)} for seq in config.target_chains]
+        complexes = [Complex(chains=chains)]
 
-        tool = resolve_structure_tool(config.structure_tool, complexes)
-        output = predict_structures(complexes, tool, config.config_for_tool(tool))
+    tool = resolve_structure_tool(config.structure_tool, complexes)
+    output = predict_structures(complexes, tool, config.config_for_tool(tool))
 
+    if config.min_target_plddt > 0:
         metrics = dict(output.structures[0].metrics.items())
         target_plddt = resolve_metric(metrics, "avg_plddt")
         if target_plddt is None:
-            logger.warning("Target fold lacks pLDDT metric; cannot apply min_target_plddt threshold.")
-            return None
+            raise ValueError(
+                f"structure similarity: {tool} target fold has no avg_plddt metric, so "
+                f"min_target_plddt={config.min_target_plddt} cannot be checked; set min_target_plddt=0 "
+                "or pass target_structure"
+            )
         # Normalize 0-100 pLDDT (e.g. AlphaFold3) to the 0-1 scale used by min_target_plddt.
         plddt_norm = target_plddt / 100.0 if target_plddt > 1.0 else target_plddt
         if plddt_norm < config.min_target_plddt:
-            logger.warning("Target fold confidence (%.2f) below threshold (%s).", plddt_norm, config.min_target_plddt)
-            return None
+            raise ValueError(
+                f"structure similarity: {tool} target fold mean pLDDT {plddt_norm:.3f} (0-1 scale) is below "
+                f"min_target_plddt={config.min_target_plddt}; lower min_target_plddt or pass target_structure"
+            )
 
-        return output.structures[0].structure_pdb  # type: ignore[no-any-return]
-
-    return None
+    return output.structures[0].structure_pdb  # type: ignore[no-any-return]
 
 
 @constraint(
@@ -315,11 +328,13 @@ def structure_rmsd_constraint(
 
     Returns a score 0-1 (0 is perfect match). Metadata describes the predicted
     full input tuple/complex, not an individual chain.
+
+    Raises:
+        ValueError: If a target folded from ``target_chains`` fails the
+            ``min_target_plddt`` check (see ``StructureSimilarityConfig``).
     """
     # Prepare target.
     target_pdb = _prepare_target_structure(config)
-    if not target_pdb:
-        return [ConstraintOutput(score=MAX_ENERGY, metadata={"reason": "unconfident_target"}) for _ in input_sequences]
 
     # Prepare proposals.
     structure_complexes = []
@@ -411,6 +426,10 @@ def structure_tmscore_constraint(
         input_sequences (list[Tuple[Sequence, ...]]): Mapping of segment IDs to their current sequences.
         config (StructureTMScoreConfig): Constraint configuration controlling evaluation parameters.
 
+    Raises:
+        ValueError: If a target folded from ``target_chains`` fails the
+            ``min_target_plddt`` check (see ``StructureSimilarityConfig``).
+
     Note:
         The two raw TM-scores are combined per ``config.tm_score_normalization``
         (default: arithmetic mean of the proposal- and target-normalized scores);
@@ -419,8 +438,6 @@ def structure_tmscore_constraint(
     """
     # Prepare target.
     target_pdb = _prepare_target_structure(config)
-    if not target_pdb:
-        return [ConstraintOutput(score=MAX_ENERGY, metadata={"reason": "unconfident_target"}) for _ in input_sequences]
 
     n_target_chains = _count_pdb_chains(target_pdb)
 
