@@ -23,7 +23,7 @@ Examples:
 
 import math
 from collections.abc import Callable
-from typing import Any, ClassVar, TypeVar
+from typing import Any, ClassVar
 
 import numpy as np
 from proto_tools import (
@@ -242,9 +242,10 @@ class ESMFold2InversionConfig(_ESMFold2InversionBaseConfig):
     )
 
 
-_ConfigT = TypeVar("_ConfigT", bound=_ESMFold2InversionBaseConfig)
 #: Runs one inversion tool: ``(matrices, config, temperature, shared tool settings) -> results``.
-_Runner = Callable[[_Matrices, _ConfigT, float, dict[str, Any]], list[GradientResult]]
+type _Runner[ConfigT: _ESMFold2InversionBaseConfig] = Callable[
+    [_Matrices, ConfigT, float, dict[str, Any]], list[GradientResult]
+]
 
 
 def _run_binder(
@@ -294,10 +295,10 @@ def _next_seed(config: _ESMFold2ModelConfig) -> int | None:
     return seed
 
 
-def _run_and_compose(
+def _run_and_compose[ConfigT: _ESMFold2InversionBaseConfig](
     matrices: _Matrices,
-    config: _ConfigT,
-    run: _Runner[_ConfigT],
+    config: ConfigT,
+    run: _Runner[ConfigT],
     *,
     temperature: float,
     soft: float,
@@ -333,8 +334,8 @@ def _run_and_compose(
     return composed
 
 
-def _forward(
-    input_sequences: list[tuple[Sequence, ...]], config: _ConfigT, run: _Runner[_ConfigT]
+def _forward[ConfigT: _ESMFold2InversionBaseConfig](
+    input_sequences: list[tuple[Sequence, ...]], config: ConfigT, run: _Runner[ConfigT]
 ) -> list[ConstraintOutput]:
     """Shared forward: weighted term sum on the one-hot discrete sequence."""
     if not input_sequences:
@@ -346,10 +347,10 @@ def _forward(
     return [ConstraintOutput(score=loss, metadata=metrics) for loss, metrics, _ in outputs]
 
 
-def _backward(
+def _backward[ConfigT: _ESMFold2InversionBaseConfig](
     input_sequences: list[tuple[Sequence, ...]],
-    config: _ConfigT,
-    run: _Runner[_ConfigT],
+    config: ConfigT,
+    run: _Runner[ConfigT],
     temperature: float | None,
     soft: float,
     hard: float,

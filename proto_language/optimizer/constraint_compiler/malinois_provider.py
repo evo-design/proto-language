@@ -8,7 +8,7 @@ Malinois scoring or gradient call while preserving per-constraint metadata.
 
 from __future__ import annotations
 
-from typing import Any, TypeVar
+from typing import Any
 
 import numpy as np
 from proto_tools import (
@@ -41,7 +41,6 @@ from proto_language.optimizer.constraint_compiler.base import (
 
 MALINOIS_ACTIVITY_OBJECTIVE = "activity"
 _OBJECTIVE_FIELDS = {"cell_type", "direction", "sigmoid_center", "sigmoid_scale"}
-_T = TypeVar("_T")
 
 
 class MalinoisGradientProvider(GradientProvider):
@@ -345,7 +344,7 @@ def _metadata_from_term(term: dict[str, Any], *, group_score: float) -> dict[str
     }
 
 
-def _ordered_unique(values: list[_T]) -> list[_T]:
+def _ordered_unique[T](values: list[T]) -> list[T]:
     """Return unique values in first-seen order."""
     return list(dict.fromkeys(values))
 

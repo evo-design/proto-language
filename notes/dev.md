@@ -127,7 +127,7 @@ Exit code is `0` on pass, `1` on errors. The script's module docstring is the ca
 | `unit-tests.yml` | non-draft PR + manual `workflow_dispatch` | `pytest --cpu-only --no-envs -q --override-ini="log_cli=false" --cov --cov-report=term-missing` |
 | `checks.yml` | non-draft PR | Three parallel jobs: `ruff check` + `ruff format --check`; `mypy proto_language/`; `python .github/scripts/validate_exports.py --verbose` |
 | `submodule-check.yml` | non-draft PR | Fails when the pinned `proto-tools` SHA differs from `proto-bio/proto-tools-dev@main`; fix with `git submodule update --remote proto-tools` and commit |
-| `integration-tests.yml` | scheduled (daily 06:00 UTC) + `workflow_dispatch` | Install MAFFT; `pytest --integration --cpu-only -v --random-order`. **Not** PR-triggered |
+| `integration-tests.yml` | scheduled (daily 06:00 UTC) + `workflow_dispatch` + PRs labelled `run-integration` (on labelling and each later push) | Restore the `~/.proto/.micromamba` cache; install MAFFT; `pytest --integration --cpu-only -v --random-order` |
 | `claude.yml` | `@claude` in issue/PR/review comment | Code review or scoped question response |
 
 See `notes/testing.md` for the test-side details (markers, fixtures, mocks) that these workflows exercise.
@@ -138,7 +138,7 @@ Reference docs are generated externally from this repo's registries, docstrings,
 
 ### Docstring standard
 
-Google convention (ruff `D`, `convention = "google"`). `tests/test_docstring_consistency.py` checks that class/function `Args`/`Attributes`/`Returns` types match signatures, and holds `proto_language/core/` to a stricter standard: every `core/*.py` component module has a detailed header with an `Examples:` section, and every public behavioral core class has an `Examples:` section. Pydantic models (`BaseModel`) and enums are exempt — they document shape via `Attributes:`/values — as is the package `__init__` aggregator.
+Google convention (ruff `D`, `convention = "google"`). `tests/test_docstring_consistency.py` checks that class/function `Args`/`Attributes`/`Returns` types match signatures, and holds every `proto_language/` module to the documentation standard: each module has a detailed header with an `Examples:` section containing a `>>>` snippet, and each public behavioral class has an `Examples:` section with a `>>>` snippet. Pydantic models (`BaseModel`), enums, and other data shapes (dataclasses, `NamedTuple`, `TypedDict`) are exempt — they document shape via `Attributes:`/values — as are package `__init__` aggregators. Modules and classes that predate the package-wide check are listed in the test's `_KNOWN_UNDOCUMENTED_MODULES` / `_KNOWN_CLASSES_WITHOUT_EXAMPLES` ratchets: delete an entry when you document it (the test fails while a fixed entry is still listed), and never add one.
 
 Module-header template:
 
@@ -155,4 +155,4 @@ Examples:
 """
 ```
 
-Examples are illustrative, not executed (no `--doctest-modules`): use `>>> expr  # result` inline comments, never a separate expected-output line. ruff's `docstring-code-format` reformats the `>>>` blocks, so keep them valid, canonically-formatted Python. Module headers serve source readers; the generated reference docs are driven by class/function and `ConfigField` docstrings via `proto_language/utils/docs_api.py`, so user-facing classes need their own `Examples:`. The test gates `core/` only — apply the same pattern to new modules and components elsewhere.
+Examples are illustrative, not executed (no `--doctest-modules`): use `>>> expr  # result` inline comments, never a separate expected-output line. ruff's `docstring-code-format` reformats the `>>>` blocks, so keep them valid, canonically-formatted Python. Module headers serve source readers; the generated reference docs are driven by class/function and `ConfigField` docstrings via `proto_language/utils/docs_api.py`, so user-facing classes need their own `Examples:`.
