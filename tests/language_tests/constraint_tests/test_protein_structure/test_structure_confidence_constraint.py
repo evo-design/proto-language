@@ -9,6 +9,12 @@ from proto_tools.entities.msa import MSA
 from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSAs
 
 from proto_language import AlphaFold2BinderStructureConfig, structure_contact_constraint
+from proto_language.constraint import (
+    structure_beta_strand_constraint,
+    structure_helix_constraint,
+    structure_radius_gyration_constraint,
+    structure_termini_distance_constraint,
+)
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
     PAE_MAXIMUM,
     TOOL_AVAILABLE_METRICS,
@@ -344,6 +350,10 @@ class TestToolDispatching:
             (structure_ipae_constraint, "ipae", "i_pae", 0.5, {}),
             (structure_iptm_constraint, "iptm", "i_ptm", 0.5, {}),
             (structure_contact_constraint, "con", "con", 0.5, {}),
+            (structure_radius_gyration_constraint, "rg", "rg", 0.5, {}),
+            (structure_helix_constraint, "helix", "helix", 0.5, {}),
+            (structure_beta_strand_constraint, "beta_strand", "beta_strand", 0.5, {}),
+            (structure_termini_distance_constraint, "NC", "NC", 0.5, {}),
         ],
     )
     def test_first_class_af2_terms(

@@ -20,7 +20,7 @@ from proto_language.constraint.rna_splicing.alphagenome_splice_site_usage import
 )
 
 # Lazy-imported inside tests because program_intron_design depends on `tap`
-# which is not installed in CI. All tests in this file are @skip_ci anyway.
+# which is not installed in CI. All tests in this file are uses_gpu, so CI never runs them.
 _intron_design = None
 
 
@@ -45,7 +45,6 @@ def _site_mean(matrix: np.ndarray, pos: int) -> float:
 
 
 @pytest.mark.uses_gpu
-@pytest.mark.skip_ci
 @pytest.mark.parametrize("initialization", ["hbb1", "hbb2", "hbb2c"])
 def test_ag_ssu_hbb_indexing_matches_donor_acceptor_eval_positions(initialization: str):
     """SSU signal should peak at donor_start-1 and acceptor_end+1 for HBB introns."""
