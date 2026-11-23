@@ -15,6 +15,7 @@ repo instructions, notes, tests, and CI.
   - `notes/error-handling.md`: raise vs. worst-score contracts in evaluate/sample/run.
   - `notes/filesystem.md`: where files live and where runtime artifacts are written.
   - `notes/seeding.md`: how program seeds reach components, what they reproduce, and resume.
+  - `notes/execution.md`: local tool pool, warm workers and their restarts, and `run(device="modal")`.
   - `notes/testing.md`: markers, fixtures, placement, mocks, and component coverage.
   - `notes/biological-design-loop.md`, `notes/planning-quick-reference.md`,
     `notes/component-planning-example.md`: design-planning guidance and a worked example.

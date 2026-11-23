@@ -23,6 +23,8 @@ behavior.
 - `seeding.md`: how a program seed flows to optimizers, generators, and
   constraints, how per-call seeds advance, what a seed does and does not
   reproduce, and how resume interacts with seeds.
+- `execution.md`: where tool calls run — the local `ToolPool`, warm workers and
+  what restarts them (`reload_on_change`, GPU eviction), and `run(device="modal")`.
 
 ## Contributing
 
