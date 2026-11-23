@@ -52,7 +52,7 @@ from proto_language.core import (
 )
 from proto_language.generator import ProteinMPNNHomooligomerGenerator
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import BaseConfig, ConfigField, PlateauStopConfig
 
 logger = logging.getLogger(__name__)
 
@@ -249,7 +249,7 @@ def _build_pipeline_conditioning_fn(
 # =============================================================================
 
 
-class CyclingOptimizerConfig(BaseOptimizerConfig):
+class CyclingOptimizerConfig(PlateauStopConfig):
     """Configuration for CyclingOptimizer.
 
     This optimizer cycles between a conditioning function and a generator.
@@ -280,6 +280,14 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
         verbose (bool): Whether to print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+
+        plateau_patience (int | None): Non-improving cycles before stopping (the first sets the baseline); None disables it.
+            Constraints here are filters, so the best energy is ``inf`` until a trajectory first
+            passes and 0 from then on: the stage stops at cycle ``plateau_patience`` if none has
+            passed by then, else ``plateau_patience`` cycles after the first pass (after
+            ``plateau_patience + 1`` cycles without constraints, where every energy is 0).
+
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
 
     Note:
         - Pipeline-specific constraints:

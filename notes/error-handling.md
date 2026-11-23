@@ -62,7 +62,7 @@ Config construction errors raise.
 - For a requeue loop (e.g. SLURM `--requeue`), call `run(checkpoint_dir=..., resume=True, deadline=...)` every time; a `TimeoutError` means "requeue", a normal return means the program is done.
 - Known limit: checkpoints are per stage, so a stage that needs longer than one job's whole time budget is cut short on every requeue and never completes. Finishing it would need iteration-level checkpoints, which do not exist; give such a stage fewer iterations or a longer job.
 
-`plateau_patience` / `plateau_min_delta` (`PlateauStopConfig`, on MCMC, genetic algorithm, CMA-ES, gradient, rejection-sampling, MAP-Elites, and surrogate configs) use the same hook and are off by default. The first iteration sets the stage's best energy; the stage stops once `plateau_patience` further iterations in a row fail to lower it by more than `plateau_min_delta`, and records `stop_reason: "plateau"`. That is a normal completion, logged at INFO.
+`plateau_patience` / `plateau_min_delta` (`PlateauStopConfig`, on MCMC, genetic algorithm, CMA-ES, cycling, gradient, rejection-sampling, MAP-Elites, and surrogate configs) use the same hook and are off by default. The first iteration sets the stage's best energy; the stage stops once `plateau_patience` further iterations in a row fail to lower it by more than `plateau_min_delta`, and records `stop_reason: "plateau"`. That is a normal completion, logged at INFO. Cycling takes filter constraints only, so its best energy is `inf` until a trajectory first passes and 0 after: it stops `plateau_patience` cycles after the first pass, or at cycle `plateau_patience` if none has passed, and a `pipeline` still refolds its results first.
 
 ## Programming Invariants
 
