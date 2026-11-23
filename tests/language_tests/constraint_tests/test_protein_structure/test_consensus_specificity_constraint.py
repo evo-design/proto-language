@@ -247,3 +247,24 @@ class TestConstraintScoring:
         assert meta["off_target_motifs"] == ["TGCATG"]
         assert meta["reference_path"] == config.reference_path
         assert meta["consensus"] == pytest.approx(meta["na_mpnn_z"] + meta["deeppbs_z"])
+
+    def test_deeppbs_fallback_is_recorded(self, tmp_path):
+        """A DeepPBS fallback result (allow_fallback=True) is flagged in the metadata, not scored silently."""
+        config = _config(tmp_path)
+        na = SimpleNamespace(results=[_result_for_motif("ACGTAC")] * 2)
+        fallback = SimpleNamespace(
+            predicted_ppm=np.full((6, 4), 0.25).tolist(), used_fallback=True, fallback_reason="x3dna-dssr not found"
+        )
+        real = SimpleNamespace(predicted_ppm=_onehot_ppm("ACGTAC").tolist(), used_fallback=False, fallback_reason=None)
+        with (
+            patch.object(csc, "resolve_structure_paths", return_value=["a.pdb", "b.pdb"]),
+            patch.object(csc, "run_na_mpnn_specificity", return_value=na),
+            patch.object(csc, "run_deeppbs_specificity", return_value=SimpleNamespace(results=[fallback, real])),
+        ):
+            fell_back, predicted = consensus_operator_specificity_constraint(
+                [self._candidate(), self._candidate()], config
+            )
+        assert fell_back.metadata["deeppbs_used_fallback"] is True
+        assert fell_back.metadata["deeppbs_fallback_reason"] == "x3dna-dssr not found"
+        assert predicted.metadata["deeppbs_used_fallback"] is False
+        assert "deeppbs_fallback_reason" not in predicted.metadata

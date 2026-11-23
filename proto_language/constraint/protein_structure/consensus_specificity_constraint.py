@@ -291,7 +291,8 @@ def consensus_operator_specificity_constraint(
         list[ConstraintOutput]: One result per candidate; lower score is better.
             Score is ``0.5 - 0.5 * tanh(C / 2)`` so a large positive consensus
             (strong discrimination) maps toward 0.0. Metadata carries each model's
-            margin, z-score, and the consensus ``C``.
+            margin, z-score, and the consensus ``C``, plus ``deeppbs_used_fallback`` (and
+            ``deeppbs_fallback_reason``) when DeepPBS's ``allow_fallback`` returned a uniform PPM.
 
     Raises:
         RuntimeError: If NA-MPNN or DeepPBS returns a mismatched number of
@@ -347,6 +348,13 @@ def consensus_operator_specificity_constraint(
             "dna_chain_label": int(config.dna_chain_label),
             "reference_path": config.reference_path,
         }
+        # With DeepPBS's allow_fallback, a uniform PPM stands in for a failed prediction; record it as
+        # the motif constraint does, so a fallback-scored candidate can be told apart.
+        pbs_result = deeppbs_results[idx]
+        if hasattr(pbs_result, "used_fallback"):
+            metadata["deeppbs_used_fallback"] = bool(pbs_result.used_fallback)
+        if getattr(pbs_result, "fallback_reason", None):
+            metadata["deeppbs_fallback_reason"] = str(pbs_result.fallback_reason)
         outputs.append(ConstraintOutput(score=score, metadata=metadata))
 
     return outputs
