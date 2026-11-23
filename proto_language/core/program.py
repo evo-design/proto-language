@@ -45,6 +45,7 @@ Examples:
     >>> program.export(path="run_out")  # PosixPath('run_out')
 """
 
+import hashlib
 import json
 import logging
 import math
@@ -58,6 +59,7 @@ from typing import Any, Literal
 
 import pandas as pd
 from proto_tools.utils.tool_pool import ToolPool
+from pydantic import BaseModel
 
 from proto_language.core.generator import Generator, GeneratorInputType
 from proto_language.core.optimizer import Optimizer, derive_seeds
@@ -126,6 +128,58 @@ def _without_excluded_fields(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_excluded_fields(v) for v in value]
     return value
+
+
+def _source_files(package_dir: Path) -> dict[str, str]:
+    """Short SHA-256 of every ``.py`` file under ``package_dir``, keyed by path relative to it.
+
+    Hashing the files themselves identifies the code whether it is a clean checkout, has
+    uncommitted or untracked edits, or is an installed copy.
+
+    Args:
+        package_dir (Path): Directory of an imported package.
+
+    Returns:
+        dict[str, str]: ``{relative_path: sha256_prefix}``.
+    """
+    return {
+        path.relative_to(package_dir).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        for path in sorted(package_dir.rglob("*.py"))
+        if "__pycache__" not in path.parts
+    }
+
+
+def _code_version() -> dict[str, dict[str, str]]:
+    """The proto-language and proto-tools source a checkpoint was written with (see ``_source_files``)."""
+    import proto_tools
+
+    import proto_language
+
+    return {
+        "proto_language": _source_files(Path(proto_language.__file__).resolve().parent),
+        "proto_tools": _source_files(Path(proto_tools.__file__).resolve().parent),
+    }
+
+
+def _code_changes(saved: dict[str, Any], current: dict[str, dict[str, str]]) -> list[str]:
+    """Describe, per package, the source files added, removed, or edited since ``saved``."""
+    changes = []
+    for package, files in current.items():
+        old = saved.get(package)
+        if not isinstance(old, dict):
+            continue
+        changed = sorted(path for path in files.keys() | old.keys() if files.get(path) != old.get(path))
+        if changed:
+            shown = ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "")
+            changes.append(f"{len(changed)} {package} file(s) differ: {shown}")
+    return changes
+
+
+def _settings(config: Any) -> Any:
+    """A config's non-default fields, so adding a defaulted field does not change old fingerprints."""
+    if isinstance(config, BaseModel):
+        return config.model_dump(mode="json", exclude_defaults=True)
+    return config
 
 
 def _fingerprint_differences(saved: Any, current: Any, path: str = "fingerprint") -> list[str]:
@@ -660,9 +714,10 @@ class Program:
             logger.warning("checkpoint_dir is set but seed is None; a resumed run will not match an uninterrupted one")
         # Taken before any stage runs: some optimizers adjust their own config while running.
         fingerprint = self._checkpoint_fingerprint() if ckpt_dir is not None else {}
+        code_version = _code_version() if ckpt_dir is not None else {}
         if resume:
             assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
-            self._load_checkpoint(ckpt_dir, fingerprint)
+            self._load_checkpoint(ckpt_dir, fingerprint, code_version)
         elif ckpt_dir is not None:
             # A fresh run owns the directory, but _write_checkpoint replaces earlier runs' files only once
             # its first stage completes, which leaves time to abort a run started without resume=True.
@@ -684,7 +739,7 @@ class Program:
                 if self.optimizers[optimizer_stage_idx]._stop_reason == "deadline":
                     raise TimeoutError(f"Deadline cut {stage_label} short; it is not checkpointed and reruns on resume")
                 if ckpt_dir is not None:
-                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint)
+                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint, code_version)
                 remaining = len(self.optimizers) - optimizer_stage_idx - 1
                 if remaining and deadline is not None and time.time() >= deadline:
                     raise TimeoutError(f"Deadline reached after {stage_label}; {remaining} stage(s) not run")
@@ -695,15 +750,17 @@ class Program:
         Covers everything that changes results: seed, ``num_results``, promotion,
         segments, and per stage the optimizer, generator, and constraint configs
         (minus ``_FINGERPRINT_EXCLUDED_FIELDS``, which running a stage may rewrite, so the
-        same ``Program`` can resume after a ``TimeoutError``). Returned in the JSON form a
-        checkpoint stores, so a saved and a fresh fingerprint compare equal.
+        same ``Program`` can resume after a ``TimeoutError``). Configs list only fields set
+        away from their defaults, so a field added later with a default keeps earlier
+        checkpoints resumable. Returned in the JSON form a checkpoint stores, so a saved and
+        a fresh fingerprint compare equal.
         """
         stages = [
             {
                 "optimizer": opt.__class__.__name__,
-                "config": opt.config,
+                "config": _settings(opt.config),
                 "generators": [
-                    {"generator": gen.__class__.__name__, "config": getattr(gen, "config", None)}
+                    {"generator": gen.__class__.__name__, "config": _settings(getattr(gen, "config", None))}
                     for gen in opt.generators
                 ],
                 "constraints": [
@@ -712,8 +769,8 @@ class Program:
                         "function": getattr(con.function, "__name__", None),
                         "weight": con.weight,
                         "threshold": con.threshold,
-                        "function_config": con.function_config,
-                        "backward_config": con.backward_config,
+                        "function_config": _settings(con.function_config),
+                        "backward_config": _settings(con.backward_config),
                     }
                     for con in opt.constraints
                 ],
@@ -723,19 +780,26 @@ class Program:
         fingerprint = {
             "seed": self.seed,
             "num_results": self.num_results,
-            "promotion": self.promotion,
+            "promotion": _settings(self.promotion),
             "segments": [[seg.label, seg.sequence_length] for c in self.constructs for seg in c.segments],
             "stages": _without_excluded_fields(make_json_safe(stages)),
         }
         safe = make_json_safe(fingerprint)
         return dict(json.loads(json.dumps(safe, default=str)))
 
-    def _write_checkpoint(self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any]) -> None:
+    def _write_checkpoint(
+        self,
+        checkpoint_dir: Path,
+        stage_index: int,
+        fingerprint: dict[str, Any],
+        code_version: dict[str, dict[str, str]],
+    ) -> None:
         """Atomically write the cumulative checkpoint for a completed stage and drop older ones."""
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         payload = {
             "stage": stage_index,
             "fingerprint": fingerprint,
+            "code_version": code_version,
             "state": self.serialize_state(),
             "energy_scores": self.optimizers[stage_index].energy_scores,
             "stage_results": self._stage_results,
@@ -752,8 +816,14 @@ class Program:
                 old.unlink()
         logger.info(f"Checkpoint written: {path}")
 
-    def _load_checkpoint(self, checkpoint_dir: Path, fingerprint: dict[str, Any]) -> None:
-        """Restore the last completed stage from ``checkpoint_dir``, if any."""
+    def _load_checkpoint(
+        self, checkpoint_dir: Path, fingerprint: dict[str, Any], code_version: dict[str, dict[str, str]]
+    ) -> None:
+        """Restore the last completed stage from ``checkpoint_dir``, if any.
+
+        Raises on a fingerprint (settings) mismatch; only warns when the code differs from the
+        code that wrote the checkpoint, since resuming after a deliberate fix is often intended.
+        """
         files = _checkpoint_files(checkpoint_dir)
         if not files:
             logger.info(f"No checkpoint in {checkpoint_dir}; starting fresh")
@@ -764,6 +834,13 @@ class Program:
         if diffs:
             more = f" (+{len(diffs) - 5} more)" if len(diffs) > 5 else ""
             raise ValueError(f"Checkpoint {path} does not match this program: {'; '.join(diffs[:5])}{more}")
+        if "code_version" not in payload:
+            logger.warning(f"Checkpoint {path} records no code version, so unchanged code cannot be confirmed")
+        elif changes := _code_changes(payload["code_version"], code_version):
+            logger.warning(
+                f"Resuming {path} with different code than wrote it ({'; '.join(changes)}). The resume check "
+                "compares settings, not code, so the result may differ from an uninterrupted run."
+            )
         stage = payload["stage"]
         self.restore_state(payload["state"], stage_index=stage + 1)
         self._stage_results = payload["stage_results"]

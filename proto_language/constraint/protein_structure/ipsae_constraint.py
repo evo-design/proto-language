@@ -92,6 +92,7 @@ class ProteinDNAIpsaeConfig(StructureBasedConstraintConfig):
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        rf3_config (RF3Config): Inherited; unused (RF3 emits no PAE matrix).
     """
 
     num_protein_copies: int = ConfigField(

@@ -19,6 +19,7 @@ from proto_language.core import (
     Construct,
     Generator,
     GeneratorInputType,
+    Program,
     Segment,
     Sequence,
 )
@@ -662,6 +663,32 @@ class TestRejectionSamplingNsga2Selection:
         optimizer.run()
         sequences = [seq.sequence for seq in segment.result_sequences]
         assert sequences == ["AAAAAAAA", list(_PARETO_SCORES)[expected]]
+
+
+class TestRejectionSamplingUniqueResults:
+    """Test opt-in de-duplication of the retained results."""
+
+    @pytest.mark.parametrize("survivor_selection", ["energy", "nsga2"])
+    @pytest.mark.parametrize("unique_results", [False, True])
+    def test_unique_results_fills_top_k_with_distinct_candidates(self, survivor_selection, unique_results):
+        """32 of the 64 3-mers have GC >= 2/3, so 300 draws can fill a top-20 with distinct ones."""
+        segment = Segment(length=3, sequence_type="dna")
+        construct = Construct([segment])
+        generator = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig())
+        generator.assign(segment)
+        gc = Constraint(inputs=[segment], function=gc_content_constraint, function_config={"min_gc": 60, "max_gc": 100})
+        config = RejectionSamplingOptimizerConfig(
+            num_samples=300, num_results=20, survivor_selection=survivor_selection, unique_results=unique_results
+        )
+        optimizer = RejectionSamplingOptimizer(
+            constructs=[construct], generators=[generator], constraints=[gc], config=config
+        )
+        Program(optimizers=[optimizer], num_results=20, seed=0).run()
+
+        sequences = [seq.sequence for seq in construct.joined_sequences]
+        assert len(sequences) == 20
+        # Off by default: the same draws keep duplicates, which is what the flag removes.
+        assert (len(set(sequences)) == 20) is unique_results
 
 
 class TestRejectionSamplingOptimizerValidation:
