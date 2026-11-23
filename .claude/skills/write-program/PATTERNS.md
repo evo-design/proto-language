@@ -79,6 +79,8 @@ program = Program(optimizers=[opt1, opt2], num_results=32,
                   promotion=StagePromotionConfig(max_candidates=8, min_hamming=0.05))
 ```
 
+Within a stage, `unique_results=True` on the rejection-sampling, genetic-algorithm and surrogate configs keeps one copy of each candidate in the results (a duplicate has the same sequence in every segment), returning fewer than `num_results` if too few distinct ones exist. MCMC, CMA-ES, gradient and cycling return one result per independent trajectory and MAP-Elites one per cell, so they have no such option.
+
 ## Multi-Segment: Fixed Flanks + Variable Region
 
 See `examples/scripts/program_intron_design.py`.
