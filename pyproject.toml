@@ -115,6 +115,7 @@ markers = [
     "asyncio: mark test as requiring asyncio",
     "uses_cpu: mark test as CPU-only. Optional arg: @pytest.mark.uses_cpu(n) skips unless n CPUs are visible (matches the count proto_tools' _detect_cpus would see)",
     "uses_gpu: mark test as requiring GPU. Optional arg: @pytest.mark.uses_gpu(n) skips unless n GPUs are visible",
+    "uses_env: test builds or runs a tool env; runs by default, skipped with --no-envs. Applied automatically to uses_gpu and integration tests",
     "slow: Slow tests that may take several minutes",
     "integration: Integration tests (require external tools like MAFFT). Skipped by default.",
     "skip_ci: Skip test in GitHub Actions CI",

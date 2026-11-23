@@ -4,10 +4,11 @@ Long-form testing reference for `proto-language`: commands, markers, placement, 
 
 ## Commands
 
-Use `--cpu-only` for normal local and CI-equivalent runs. Plain `pytest` skips slow and integration tests, but it does not skip tests marked `uses_gpu`.
+Use `--cpu-only` for normal local runs and `--cpu-only --no-envs` for a CI-equivalent unit run. Plain `pytest` skips slow and integration tests, but it does not skip tests marked `uses_gpu`.
 
 ```bash
 pytest --cpu-only -x                              # fast CPU-focused feedback
+pytest --cpu-only --no-envs                       # hermetic unit run, as unit-tests.yml runs it
 pytest tests/language_tests/generator_tests --cpu-only -x
 pytest -k "test_name" --cpu-only -x
 pytest --cpu-only --skip-ci                       # additionally skip skip_ci and hide CUDA
@@ -24,8 +25,8 @@ python .github/scripts/validate_exports.py --verbose
 
 Current GitHub workflows:
 
-- `unit-tests.yml`: non-draft PRs and manual `workflow_dispatch`, runs `pytest --cpu-only -q --override-ini="log_cli=false" --cov --cov-report=term-missing`.
-- `integration-tests.yml`: scheduled/manual, installs MAFFT and runs `pytest --integration --cpu-only -v --random-order`.
+- `unit-tests.yml`: non-draft PRs and manual `workflow_dispatch`, runs `pytest --cpu-only --no-envs -q --override-ini="log_cli=false" --cov --cov-report=term-missing`.
+- `integration-tests.yml`: scheduled/manual, installs MAFFT and runs `pytest --integration --cpu-only -v --random-order`, which includes the CPU `uses_env` tests that the unit run skips.
 - `checks.yml`: non-draft PRs, runs `ruff check`, `ruff format --check`, `mypy proto_language/`, and export validation.
 - `submodule-check.yml`: non-draft PRs, verifies `proto-tools` points at the latest `main`.
 - `claude.yml`: responds to `@claude` mentions in issue/PR/review comments (code review or scoped Q&A); not a test workflow.
@@ -37,9 +38,10 @@ Current GitHub workflows:
 | `@pytest.mark.uses_gpu` | Test requires CUDA/model GPU execution. Optional arg: `@pytest.mark.uses_gpu(n)` skips unless ≥`n` GPUs are visible (defaults to 1). | Included by default unless also slow/integration; skipped by `--cpu-only`; selected by `--gpu-only`; auto-skipped when fewer than `n` GPUs visible |
 | `@pytest.mark.uses_cpu` | Auto-applied to non-GPU tests. Optional arg: `@pytest.mark.uses_cpu(n)` skips unless ≥`n` CPUs are visible (matches `proto_tools._detect_cpus`). | Auto-marked on bare tests; skipped by `--gpu-only`; parametric form gated on CPU count |
 | `@pytest.mark.slow` | Test takes long enough to disrupt default feedback | Skipped by default; included by `--all` or `--ext`; selected alone by `--slow` |
-| `@pytest.mark.integration` | Test requires external tools/services such as MAFFT | Skipped by default; included by `--integration` or `--all` |
+| `@pytest.mark.integration` | Test requires external tools/services such as MAFFT | Skipped by default; included by `--integration` or `--all`; auto-marked `uses_env` |
+| `@pytest.mark.uses_env` | Test builds or runs a real proto-tools tool env (an unmocked tool call). Auto-applied to `uses_gpu` and `integration` tests | Runs by default; skipped by `--no-envs` |
 | `@pytest.mark.extensive` | Combinatorial sweeps (e.g., every constraint × optimizer) | Skipped by default; included by `--ext` / `--extensive` |
-| `@pytest.mark.skip_ci` | Test is not valid in GitHub Actions or local CI simulation | Skipped when `GITHUB_ACTIONS=true` or `--skip-ci` |
+| `@pytest.mark.skip_ci` | Test is not valid in GitHub Actions or local CI simulation (e.g. needs a local file or service the runner lacks). Not for tests that are slow or run a tool: use `slow` or `uses_env` | Skipped when `GITHUB_ACTIONS=true` or `--skip-ci` |
 | `@pytest.mark.asyncio` | Optional explicit marker for async tests | `asyncio_mode=auto` is enabled, so async tests do not normally need it |
 | *(no marker)* | Fast CPU test | Auto-marked `uses_cpu` by `conftest.py` |
 
@@ -51,6 +53,7 @@ Flag interactions:
 - `--slow` runs only tests marked `slow`; slow tests that are also `integration` are still skipped unless you also pass `--integration` (with both flags, all slow tests run — slow-only and slow+integration alike, while non-slow tests stay skipped). Use `--all` to run the full default + slow + integration set instead.
 - `--ext` / `--extensive` opts in `extensive`-marked tests; also implicitly opts in slow tests (combinatorial sweeps are usually slow). Integration is unaffected.
 - `--skip-ci` skips `skip_ci` tests and sets `CUDA_VISIBLE_DEVICES=""`.
+- `--no-envs` skips `uses_env` tests (so every GPU and integration test too). An unmarked test that still reaches a tool env fails instead of building it: the `_no_env_builds` fixture makes `ToolInstance._ensure_env`, which every env-backed dispatch passes through, raise `... reached the '<toolkit>' tool env under --no-envs`. Fix such a test by mocking the tool call (preferred when the subject is proto-language logic), or mark it `uses_env` if it exists to run the real tool.
 - Hardware count gates (`uses_gpu(n)`, `uses_cpu(n)`) apply whenever the relevant kind of test is selected: the test is skipped if fewer than `n` resources are visible. Counts come from `proto_tools.utils.device.number_of_visible_gpus` and `proto_tools.utils.tool_pool._detect_cpus` so they match what tools actually see. The GPU gate is skipped under `--cpu-only` (every `uses_gpu` test is already skip-marked, no need to shell out to `nvidia-smi`).
 - **Semantic change vs. pre-parametric behavior:** bare `@pytest.mark.uses_gpu` is shorthand for `uses_gpu(1)`, so on hosts with zero visible GPUs (and without `--cpu-only`) these tests now skip cleanly (`Requires 1 GPU, only 0 visible`) instead of attempting to run and erroring at first CUDA call. Strictly safer, but a real change worth knowing about when running locally on GPU-less hardware.
 
@@ -96,6 +99,7 @@ Put broad framework behavior in the nearest existing core test file. Put compone
 Autouse fixtures in `tests/conftest.py`:
 
 - `mock_generator_registry`: maps optimizer-test mock generator classes to real registry keys so compatibility checks see the expected generator category and input type.
+- `_no_env_builds`: under `--no-envs`, raises when a test reaches `ToolInstance._ensure_env` (see Flag interactions).
 - `setup_test_logging`: writes `logs/pytest_{timestamp}.log` or `logs/pytest_{k_expression}.log`, suppresses noisy third-party loggers, and keeps console logging configurable with `--no-log-console`.
 
 Other common fixtures:
@@ -216,7 +220,8 @@ Optimizers should usually cover:
 ## Checklist
 
 - [ ] Test file is in the closest matching directory.
-- [ ] CPU tests are unmarked; GPU/slow/integration/skip_ci markers are applied only when needed.
+- [ ] CPU tests are unmarked; GPU/slow/integration/uses_env/skip_ci markers are applied only when needed.
+- [ ] Tool calls are mocked unless the test exists to run the tool (then `uses_env`); `pytest --cpu-only --no-envs` passes.
 - [ ] Edge cases cover boundary, invalid, and representative success behavior.
 - [ ] Config validation has explicit tests for custom validators.
 - [ ] Constraint tests assert score, metadata, and sequence-type behavior.
