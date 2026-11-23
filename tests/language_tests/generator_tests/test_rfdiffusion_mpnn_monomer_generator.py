@@ -16,7 +16,7 @@ from proto_language.generator import (
     RFdiffusionMPNNMotifScaffoldGeneratorConfig,
 )
 
-_THREE = {"A": "ALA", "G": "GLY", "K": "LYS", "V": "VAL", "W": "TRP", "Y": "TYR"}
+_THREE = {"A": "ALA", "G": "GLY", "K": "LYS", "V": "VAL", "W": "TRP", "Y": "TYR", "X": "UNK"}
 # Motif source: chain A numbered 11-18; the contig "2,A13-15,3" places A13-15 ("WYK") at 3-5.
 _MOTIF_SOURCE = "GGWYKVGG"
 _CONTIG = "2,A13-15,3"
@@ -156,6 +156,7 @@ def test_bad_backbones_raise(
         ("2,3", "names no motif residues"),
         ("2,A15-13,3", "runs backwards"),
         ("2,AB13,3", "neither a motif range"),
+        ("2,A13-14,A14-15,2", "repeats a residue"),
     ],
 )
 def test_config_rejects_contigs_it_cannot_place(contig: str, match: str) -> None:
@@ -163,11 +164,16 @@ def test_config_rejects_contigs_it_cannot_place(contig: str, match: str) -> None
         RFdiffusionMPNNMotifScaffoldGeneratorConfig(motif_structure=_chain_pdb(_MOTIF_SOURCE, first=11), contig=contig)
 
 
-@pytest.mark.parametrize(("contig", "match"), [("2,A17-20,3", "A19 not found"), ("2,B13-15,3", "chain 'B'")])
-def test_motif_residues_must_exist_in_the_structure(contig: str, match: str) -> None:
-    config = RFdiffusionMPNNMotifScaffoldGeneratorConfig(
-        motif_structure=_chain_pdb(_MOTIF_SOURCE, first=11), contig=contig
-    )
+@pytest.mark.parametrize(
+    ("source", "contig", "match"),
+    [
+        (_MOTIF_SOURCE, "2,A17-20,3", "A19 not found"),
+        (_MOTIF_SOURCE, "2,B13-15,3", "chain 'B'"),
+        ("GGWXKVGG", _CONTIG, "A14 is not a standard amino acid"),
+    ],
+)
+def test_motif_residues_must_exist_in_the_structure(source: str, contig: str, match: str) -> None:
+    config = RFdiffusionMPNNMotifScaffoldGeneratorConfig(motif_structure=_chain_pdb(source, first=11), contig=contig)
     with pytest.raises(ValueError, match=match):
         RFdiffusionMPNNMotifScaffoldGenerator(config)
 
