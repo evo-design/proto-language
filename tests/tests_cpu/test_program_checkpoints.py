@@ -158,6 +158,72 @@ def test_resume_fingerprint_mismatch_names_the_difference(
         _make_program(**changed).run(checkpoint_dir=tmp_path, resume=True)  # type: ignore[arg-type]
 
 
+def test_fingerprint_lists_only_non_default_config_fields(tmp_path: Path) -> None:
+    """A field left at its default is not fingerprinted, so adding one keeps checkpoints resumable."""
+    program = _make_program()
+    stage_config = program._checkpoint_fingerprint()["stages"][0]["config"]
+    assert "plateau_patience" not in stage_config
+    assert stage_config["num_steps"] == 5
+
+    program.run(checkpoint_dir=tmp_path)
+    changed = _make_program()
+    changed.optimizers[0].config.plateau_patience = 3
+    with pytest.raises(ValueError, match=r"stages\[0\]\.config\.plateau_patience: checkpoint='<missing>', program=3"):
+        changed.run(checkpoint_dir=tmp_path, resume=True)
+
+
+@pytest.mark.parametrize("later_hash", ["aaa", "bbb"], ids=["same-code", "changed-code"])
+def test_resume_warns_when_code_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, later_hash: str
+) -> None:
+    """Different code than wrote the checkpoint warns, naming the file, but still resumes."""
+    import proto_language.core.program as program_module
+
+    def code(core_hash: str) -> dict[str, dict[str, str]]:
+        return {"proto_language": {"core/program.py": core_hash}, "proto_tools": {"__init__.py": "ccc"}}
+
+    monkeypatch.setattr(program_module, "_code_version", lambda: code("aaa"))
+    _make_program().run(checkpoint_dir=tmp_path)
+    monkeypatch.setattr(program_module, "_code_version", lambda: code(later_hash))
+    resumed = _make_program()
+    with caplog.at_level(logging.WARNING, logger="proto_language.core.program"):
+        resumed.run(checkpoint_dir=tmp_path, resume=True)
+    assert resumed.current_stage == 2
+    warned = [r.message for r in caplog.records if "different code" in r.message]
+    if later_hash == "aaa":
+        assert warned == []
+    else:
+        assert len(warned) == 1 and "1 proto_language file(s) differ: core/program.py" in warned[0]
+
+
+def test_code_changes_lists_added_removed_and_edited_files() -> None:
+    from proto_language.core.program import _code_changes
+
+    saved = {"proto_language": {"a.py": "1", "b.py": "2", "c.py": "3"}}
+    current = {"proto_language": {"a.py": "1", "b.py": "9", "d.py": "4"}, "proto_tools": {"x.py": "5"}}
+    assert _code_changes(saved, current) == ["3 proto_language file(s) differ: b.py, c.py, d.py"]
+
+
+def test_code_version_hashes_the_package_sources() -> None:
+    from proto_language.core.program import _code_version
+
+    version = _code_version()
+    assert set(version) == {"proto_language", "proto_tools"}
+    assert "core/program.py" in version["proto_language"]
+    assert "__init__.py" in version["proto_tools"]
+
+
+def test_checkpoint_without_code_version_warns(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    _make_program().run(checkpoint_dir=tmp_path)
+    (path,) = tmp_path.glob("stage_*.json")
+    payload = json.loads(path.read_text())
+    del payload["code_version"]
+    path.write_text(json.dumps(payload))
+    with caplog.at_level(logging.WARNING, logger="proto_language.core.program"):
+        _make_program().run(checkpoint_dir=tmp_path, resume=True)
+    assert any("records no code version" in r.message for r in caplog.records)
+
+
 def test_resume_ignores_run_environment_fields(tmp_path: Path) -> None:
     _make_program().run(checkpoint_dir=tmp_path)
     resumed = _make_program()
@@ -166,38 +232,12 @@ def test_resume_ignores_run_environment_fields(tmp_path: Path) -> None:
     assert resumed.current_stage == 2
 
 
-def test_checkpoint_and_export_record_run_info(tmp_path: Path) -> None:
+def test_export_records_run_info(tmp_path: Path) -> None:
     program = _make_program()
-    program.run(checkpoint_dir=tmp_path / "ckpt")
+    program.run()
     expected = collect_run_info(["random-nucleotide-sample"])  # the generator's tools_called
 
-    assert json.loads((tmp_path / "ckpt" / "stage_1.json").read_text())["run_info"] == expected
     assert json.loads((program.export(tmp_path / "out") / "run_info.json").read_text()) == expected
-
-
-@pytest.mark.parametrize("recorded", ["0.0.1", None], ids=["differs", "equal"])
-def test_resume_warns_when_recorded_tool_version_differs(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, recorded: str | None
-) -> None:
-    _run_until_stage_two_crashes(_make_program(), tmp_path)
-    stage0 = tmp_path / "stage_0.json"
-    payload = json.loads(stage0.read_text())
-    current = payload["run_info"]["tools"]["random-nucleotide-sample"]
-    if recorded is not None:
-        payload["run_info"]["tools"]["random-nucleotide-sample"] = recorded
-        stage0.write_text(json.dumps(payload))
-
-    resumed = _make_program()
-    with caplog.at_level(logging.WARNING, logger="proto_language.core.program"):
-        resumed.run(checkpoint_dir=tmp_path, resume=True)
-
-    warnings = [r.message for r in caplog.records if "written by different code" in r.message]
-    if recorded is None:
-        assert warnings == []
-    else:
-        assert len(warnings) == 1
-        assert f"run_info.tools.random-nucleotide-sample: checkpoint='0.0.1', program={current!r}" in warnings[0]
-    assert resumed.current_stage == 2  # A version change never blocks resume.
 
 
 @pytest.mark.parametrize(("kind", "last_time_step"), [("mcmc", 1), ("ga", 1), ("rejection-sampling", 4)])

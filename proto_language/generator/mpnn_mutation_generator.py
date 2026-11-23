@@ -234,7 +234,8 @@ class MPNNMutationGeneratorConfig(BaseConfig):
     config=MPNNMutationGeneratorConfig,
     description="LigandMPNN/ProteinMPNN-guided mutation of an existing protein sequence",
     uses_gpu=True,
-    tools_called=["ligandmpnn-score", "proteinmpnn-score"],
+    # fampnn-pack / ligandmpnn-sample run in post_mutation_structure_preparation.
+    tools_called=["ligandmpnn-score", "proteinmpnn-score", "fampnn-pack", "ligandmpnn-sample"],
     supported_sequence_types=["protein"],
 )
 @final

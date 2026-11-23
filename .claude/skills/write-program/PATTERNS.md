@@ -59,7 +59,7 @@ program = Program(optimizers=[opt1, opt2], num_results=5)
 
 ## Checkpoints, Deadline, and Plateau Stop
 
-`run(checkpoint_dir=...)` keeps the latest completed stage in `stage_{i}.json`; `resume=True` continues after it (same program and seed; it warns if the code versions recorded in the checkpoint's `run_info` differ). `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively, and `plateau_patience` / `plateau_min_delta` (MCMC, GA, gradient, rejection sampling, MAP-Elites) end a stage once the best energy stops improving. Semantics: `notes/error-handling.md` (Time Limits); files: `notes/filesystem.md` (Checkpoints).
+`run(checkpoint_dir=...)` keeps the latest completed stage in `stage_{i}.json`; `resume=True` continues after it (same program and seed). `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively, and `plateau_patience` / `plateau_min_delta` (MCMC, GA, CMA-ES, cycling, gradient, rejection sampling, MAP-Elites, surrogate) end a stage once the best energy stops improving. Semantics: `notes/error-handling.md` (Time Limits); files: `notes/filesystem.md` (Checkpoints).
 
 ```python
 program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)  # TimeoutError if not finished
@@ -78,6 +78,8 @@ from proto_language.core import StagePromotionConfig
 program = Program(optimizers=[opt1, opt2], num_results=32,
                   promotion=StagePromotionConfig(max_candidates=8, min_hamming=0.05))
 ```
+
+Within a stage, `unique_results=True` on the rejection-sampling, genetic-algorithm and surrogate configs keeps one copy of each candidate in the results (a duplicate has the same sequence in every segment), returning fewer than `num_results` if too few distinct ones exist. MCMC, CMA-ES, gradient and cycling return one result per independent trajectory and MAP-Elites one per cell, so they have no such option.
 
 ## Multi-Segment: Fixed Flanks + Variable Region
 
@@ -156,7 +158,7 @@ optimizer = MCMCOptimizer(..., custom_logging=custom_logging)
 program.run()
 
 # Always writes a folder:
-# 4 tables + sequences.fasta + run_info.json (code versions) + assets/ (PDBs, .npy, nested CSV sidecars, etc.)
+# 4 tables + sequences.fasta + run_info.json (code and tool versions) + assets/ (PDBs, .npy, nested CSV sidecars, etc.)
 program.export(path="./results/", format="csv")
 
 # xlsx produces a single results.xlsx workbook inside the folder

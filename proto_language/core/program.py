@@ -11,8 +11,8 @@ optimizer that does not set its own. After the run, ``constructs`` hold the fina
 sequences, ``energy_scores`` reports the final-stage energies (lower is better), and
 ``export()`` / ``to_dataframe()`` / ``to_fasta()`` emit results. ``run(checkpoint_dir=...)``
 writes a JSON checkpoint after each stage so ``run(resume=True)`` continues after the
-last completed stage; ``deadline`` stops stages cooperatively. Exports and checkpoints
-record the code versions behind the run (``run_info``).
+last completed stage; ``deadline`` stops stages cooperatively. ``export()`` also writes the
+code and tool versions behind the run (``run_info.json``).
 
 Examples:
     Build a single-stage program and inspect its final joined sequence:
@@ -59,6 +59,7 @@ from typing import Any, Literal
 
 import pandas as pd
 from proto_tools.utils.tool_pool import ToolPool
+from pydantic import BaseModel
 
 from proto_language.core.generator import Generator, GeneratorInputType
 from proto_language.core.optimizer import Optimizer, derive_seeds
@@ -69,6 +70,7 @@ from proto_language.utils.io import (
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.run_info import code_version as _code_version
 from proto_language.utils.run_info import collect_run_info
 from proto_language.utils.serialization import make_json_safe
 
@@ -128,6 +130,27 @@ def _without_excluded_fields(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_excluded_fields(v) for v in value]
     return value
+
+
+def _code_changes(saved: dict[str, Any], current: dict[str, dict[str, str]]) -> list[str]:
+    """Describe, per package, the source files added, removed, or edited since ``saved``."""
+    changes = []
+    for package, files in current.items():
+        old = saved.get(package)
+        if not isinstance(old, dict):
+            continue
+        changed = sorted(path for path in files.keys() | old.keys() if files.get(path) != old.get(path))
+        if changed:
+            shown = ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "")
+            changes.append(f"{len(changed)} {package} file(s) differ: {shown}")
+    return changes
+
+
+def _settings(config: Any) -> Any:
+    """A config's non-default fields, so adding a defaulted field does not change old fingerprints."""
+    if isinstance(config, BaseModel):
+        return config.model_dump(mode="json", exclude_defaults=True)
+    return config
 
 
 def _fingerprint_differences(saved: Any, current: Any, path: str = "fingerprint") -> list[str]:
@@ -629,8 +652,7 @@ class Program:
                 already there will be replaced when its first stage completes. None writes
                 nothing.
             resume (bool): Continue after the last checkpointed stage in
-                ``checkpoint_dir`` (starts fresh if none exists). Logs a warning naming each
-                code version (``run_info``) that differs from the checkpoint's.
+                ``checkpoint_dir`` (starts fresh if none exists).
             deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
                 for the whole run, checked cooperatively. None runs every stage to the end.
 
@@ -663,10 +685,10 @@ class Program:
             logger.warning("checkpoint_dir is set but seed is None; a resumed run will not match an uninterrupted one")
         # Taken before any stage runs: some optimizers adjust their own config while running.
         fingerprint = self._checkpoint_fingerprint() if ckpt_dir is not None else {}
-        run_info = self._collect_run_info() if ckpt_dir is not None else {}
+        code_version = _code_version() if ckpt_dir is not None else {}
         if resume:
             assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
-            self._load_checkpoint(ckpt_dir, fingerprint, run_info)
+            self._load_checkpoint(ckpt_dir, fingerprint, code_version)
         elif ckpt_dir is not None:
             # A fresh run owns the directory, but _write_checkpoint replaces earlier runs' files only once
             # its first stage completes, which leaves time to abort a run started without resume=True.
@@ -688,7 +710,7 @@ class Program:
                 if self.optimizers[optimizer_stage_idx]._stop_reason == "deadline":
                     raise TimeoutError(f"Deadline cut {stage_label} short; it is not checkpointed and reruns on resume")
                 if ckpt_dir is not None:
-                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint, run_info)
+                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint, code_version)
                 remaining = len(self.optimizers) - optimizer_stage_idx - 1
                 if remaining and deadline is not None and time.time() >= deadline:
                     raise TimeoutError(f"Deadline reached after {stage_label}; {remaining} stage(s) not run")
@@ -699,15 +721,17 @@ class Program:
         Covers everything that changes results: seed, ``num_results``, promotion,
         segments, and per stage the optimizer, generator, and constraint configs
         (minus ``_FINGERPRINT_EXCLUDED_FIELDS``, which running a stage may rewrite, so the
-        same ``Program`` can resume after a ``TimeoutError``). Returned in the JSON form a
-        checkpoint stores, so a saved and a fresh fingerprint compare equal.
+        same ``Program`` can resume after a ``TimeoutError``). Configs list only fields set
+        away from their defaults, so a field added later with a default keeps earlier
+        checkpoints resumable. Returned in the JSON form a checkpoint stores, so a saved and
+        a fresh fingerprint compare equal.
         """
         stages = [
             {
                 "optimizer": opt.__class__.__name__,
-                "config": opt.config,
+                "config": _settings(opt.config),
                 "generators": [
-                    {"generator": gen.__class__.__name__, "config": getattr(gen, "config", None)}
+                    {"generator": gen.__class__.__name__, "config": _settings(getattr(gen, "config", None))}
                     for gen in opt.generators
                 ],
                 "constraints": [
@@ -716,8 +740,8 @@ class Program:
                         "function": getattr(con.function, "__name__", None),
                         "weight": con.weight,
                         "threshold": con.threshold,
-                        "function_config": con.function_config,
-                        "backward_config": con.backward_config,
+                        "function_config": _settings(con.function_config),
+                        "backward_config": _settings(con.backward_config),
                     }
                     for con in opt.constraints
                 ],
@@ -727,7 +751,7 @@ class Program:
         fingerprint = {
             "seed": self.seed,
             "num_results": self.num_results,
-            "promotion": self.promotion,
+            "promotion": _settings(self.promotion),
             "segments": [[seg.label, seg.sequence_length] for c in self.constructs for seg in c.segments],
             "stages": _without_excluded_fields(make_json_safe(stages)),
         }
@@ -735,11 +759,14 @@ class Program:
         return dict(json.loads(json.dumps(safe, default=str)))
 
     def _collect_run_info(self) -> dict[str, Any]:
-        """Return the code versions behind this program's run, for exports and checkpoints.
+        """Return the code and tool versions behind this program's run, for ``export``.
 
         Tools are those named in ``tools_called`` by the registry specs of the stages'
-        constraints, generators, and optimizers (when the optimizer spec has the field);
-        unregistered components contribute none. See ``proto_language.utils.run_info``.
+        constraints, generators, and optimizers; unregistered components contribute none.
+        See ``proto_language.utils.run_info``.
+
+        Returns:
+            dict[str, Any]: ``collect_run_info`` output for the program's tools.
         """
         from proto_language.constraint.constraint_registry import ConstraintRegistry
         from proto_language.generator.generator_registry import GeneratorRegistry
@@ -751,17 +778,21 @@ class Program:
                 specs.append(OptimizerRegistry.get(key))
             specs += [GeneratorRegistry.get(k) for g in opt.generators if (k := GeneratorRegistry.find_key(g))]
             specs += [ConstraintRegistry.get(k) for c in opt.constraints if (k := ConstraintRegistry.find_key(c))]
-        return collect_run_info(tool for spec in specs for tool in getattr(spec, "tools_called", None) or [])
+        return collect_run_info(tool for spec in specs for tool in spec.tools_called or [])
 
     def _write_checkpoint(
-        self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any], run_info: dict[str, Any]
+        self,
+        checkpoint_dir: Path,
+        stage_index: int,
+        fingerprint: dict[str, Any],
+        code_version: dict[str, dict[str, str]],
     ) -> None:
         """Atomically write the cumulative checkpoint for a completed stage and drop older ones."""
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         payload = {
             "stage": stage_index,
             "fingerprint": fingerprint,
-            "run_info": run_info,
+            "code_version": code_version,
             "state": self.serialize_state(),
             "energy_scores": self.optimizers[stage_index].energy_scores,
             "stage_results": self._stage_results,
@@ -778,10 +809,13 @@ class Program:
                 old.unlink()
         logger.info(f"Checkpoint written: {path}")
 
-    def _load_checkpoint(self, checkpoint_dir: Path, fingerprint: dict[str, Any], run_info: dict[str, Any]) -> None:
+    def _load_checkpoint(
+        self, checkpoint_dir: Path, fingerprint: dict[str, Any], code_version: dict[str, dict[str, str]]
+    ) -> None:
         """Restore the last completed stage from ``checkpoint_dir``, if any.
 
-        A fingerprint mismatch raises; a ``run_info`` mismatch (code versions) only warns.
+        Raises on a fingerprint (settings) mismatch; only warns when the code differs from the
+        code that wrote the checkpoint, since resuming after a deliberate fix is often intended.
         """
         files = _checkpoint_files(checkpoint_dir)
         if not files:
@@ -793,10 +827,13 @@ class Program:
         if diffs:
             more = f" (+{len(diffs) - 5} more)" if len(diffs) > 5 else ""
             raise ValueError(f"Checkpoint {path} does not match this program: {'; '.join(diffs[:5])}{more}")
-        if "run_info" not in payload:
-            logger.warning(f"Checkpoint {path} records no run_info; cannot check it was written by the same code")
-        elif changed := _fingerprint_differences(payload["run_info"], run_info, "run_info"):
-            logger.warning(f"Checkpoint {path} was written by different code: {'; '.join(changed)}")
+        if "code_version" not in payload:
+            logger.warning(f"Checkpoint {path} records no code version, so unchanged code cannot be confirmed")
+        elif changes := _code_changes(payload["code_version"], code_version):
+            logger.warning(
+                f"Resuming {path} with different code than wrote it ({'; '.join(changes)}). The resume check "
+                "compares settings, not code, so the result may differ from an uninterrupted run."
+            )
         stage = payload["stage"]
         self.restore_state(payload["state"], stage_index=stage + 1)
         self._stage_results = payload["stage_results"]
@@ -1137,7 +1174,7 @@ class Program:
             ├── constructs.<fmt>       one row per (result, construct) — joined ``full_sequence``
             ├── optimization.<fmt>     one row per (timepoint, result) — from history
             ├── sequences.fasta
-            ├── run_info.json          code versions (see ``proto_language.utils.run_info``)
+            ├── run_info.json          code and tool versions (see ``proto_language.utils.run_info``)
             ├── assets/
             │   ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}    seq.structure
             │   ├── res{i}_con{c}_seg{s}_logits.npy             seq.logits via np.save
@@ -1154,6 +1191,9 @@ class Program:
             constraints (set[str] | None): Only include these constraint labels (constraints table only).
             include_proposals (bool): Include proposal rows (optimization table only).
             project (str | None): Folder name source when *path* is ``None``.
+
+        Returns:
+            Path: The output directory.
         """
         out = write_results_folder(
             results=self._results_for_stage(stage),

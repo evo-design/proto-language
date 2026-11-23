@@ -242,35 +242,35 @@ def gene_ids_to_program(
         ).evaluate()[0]
         tmscore_threshold = 0.3  # Corresponds to TMscore of 0.7.
         min_target_plddt = 0.6
-        structure_tmscore = Constraint(
-            inputs=[protein_segment],
-            function=structure_tmscore_constraint,
-            function_config={
-                'target_chains': (seq,),
-                'structure_tool': 'esmfold',
-                'min_target_plddt': min_target_plddt,
-            },
-            threshold=(
-                # Only set threshold if this constraint is evaluated.
-                tmscore_threshold if target_plddt >= min_target_plddt else None
-            ),
-            label='esmfold_tmscore_similarity',
-        )
-        constraints.append(structure_tmscore)
+        # The similarity constraints raise on a target fold below min_target_plddt,
+        # so only add them for confidently folded wild types.
+        if target_plddt >= min_target_plddt:
+            structure_tmscore = Constraint(
+                inputs=[protein_segment],
+                function=structure_tmscore_constraint,
+                function_config={
+                    'target_chains': (seq,),
+                    'structure_tool': 'esmfold',
+                    'min_target_plddt': min_target_plddt,
+                },
+                threshold=tmscore_threshold,
+                label='esmfold_tmscore_similarity',
+            )
+            constraints.append(structure_tmscore)
 
-        structure_rmsd = Constraint(
-            inputs=[protein_segment],
-            function=structure_rmsd_constraint,
-            function_config={
-                'target_chains': (seq,),
-                'structure_tool': 'esmfold',
-                'min_target_plddt': 0.6,
-                'inflection_point_angstroms': INFLECTION_POINT_ANGSTROMS,
-                'sigmoid_slope': SIGMOID_SLOPE,
-            },
-            label='esmfold_rmsd_similarity',
-        )
-        constraints.append(structure_rmsd)
+            structure_rmsd = Constraint(
+                inputs=[protein_segment],
+                function=structure_rmsd_constraint,
+                function_config={
+                    'target_chains': (seq,),
+                    'structure_tool': 'esmfold',
+                    'min_target_plddt': min_target_plddt,
+                    'inflection_point_angstroms': INFLECTION_POINT_ANGSTROMS,
+                    'sigmoid_slope': SIGMOID_SLOPE,
+                },
+                label='esmfold_rmsd_similarity',
+            )
+            constraints.append(structure_rmsd)
 
         protein_quality_config = {
             'enable_length': False,
@@ -473,7 +473,7 @@ def score_single_complex_with_af3(
                     'target_structure': experimental_pdb_content,
                     'structure_tool': 'alphafold3',
                     'alphafold3_config': af3_tool_config,
-                    'plddt_threshold': 50.,  # Filter low pLDDT regions.
+                    'plddt_threshold': 0.5,  # Filter low pLDDT regions (0-1 scale).
                     'tm_score_normalization': 'max',
                 },
                 label='af3_tmscore_similarity',

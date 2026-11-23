@@ -27,14 +27,32 @@ def test_collect_run_info_records_versions_and_tools(monkeypatch: pytest.MonkeyP
 
     info = run_info.collect_run_info(["random-nucleotide-sample", "random-nucleotide-sample"])
 
-    assert info["proto_language"] == {"version": proto_language.__version__, **git_state}
-    assert info["proto_tools"] == {"version": proto_tools.__version__, **git_state}
+    # code_digest summarizes exactly the per-file hashes a checkpoint stores as code_version.
+    code = run_info.code_version()
+    assert info["proto_language"] == {
+        "version": proto_language.__version__,
+        **git_state,
+        "code_digest": run_info.code_digest(code["proto_language"]),
+    }
+    assert info["proto_tools"] == {
+        "version": proto_tools.__version__,
+        **git_state,
+        "code_digest": run_info.code_digest(code["proto_tools"]),
+    }
     assert info["python"].count(".") == 2
     # The version outputs carry: the versions.yaml entry, plus "+dirty" if the toolkit source changed.
     assert list(info["tools"]) == ["random-nucleotide-sample"]
     assert info["tools"]["random-nucleotide-sample"].split("+")[0] == ToolRegistry.get_version(
         "random-nucleotide-sample"
     )
+
+
+def test_code_digest_changes_with_any_file_and_ignores_order() -> None:
+    files = {"a.py": "1111", "b/c.py": "2222"}
+
+    assert run_info.code_digest(files) == run_info.code_digest(dict(reversed(files.items())))
+    assert run_info.code_digest(files) != run_info.code_digest({**files, "b/c.py": "3333"})
+    assert run_info.code_digest(files) != run_info.code_digest({**files, "d.py": "4444"})
 
 
 def test_collect_run_info_rejects_unknown_tool() -> None:

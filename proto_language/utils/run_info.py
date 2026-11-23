@@ -1,15 +1,16 @@
 """Run provenance: which code produced a program's results.
 
-``collect_run_info`` records the proto-language and proto-tools versions and git commits, the
-Python version, and the version of every proto-tools toolkit a program calls. ``Program`` writes
-it as ``run_info.json`` beside each export and inside each stage checkpoint, and warns on resume
-when the code differs from the checkpoint's.
+``collect_run_info`` records the proto-language and proto-tools versions, git commits, and
+source digests, the Python version, and the version of every proto-tools toolkit a program
+calls; ``Program.export`` writes it as ``run_info.json``. ``code_version`` hashes every source
+file of both packages; stage checkpoints store it so resume can name the files that changed.
 
 Examples:
     >>> info = collect_run_info(["random-nucleotide-sample"])
     >>> info["tools"]  # {'random-nucleotide-sample': '1.0.0'}
 """
 
+import hashlib
 import logging
 import platform
 import shutil
@@ -68,17 +69,71 @@ def _git_state(package_dir: Path) -> dict[str, Any]:
     return {"git_sha": head.stdout.strip(), "git_dirty": bool(status.stdout.strip()), "git_unavailable": None}
 
 
+def source_files(package_dir: Path) -> dict[str, str]:
+    """Short SHA-256 of every ``.py`` file under ``package_dir``, keyed by path relative to it.
+
+    Hashing the files themselves identifies the code whether it is a clean checkout, has
+    uncommitted or untracked edits, or is an installed copy.
+
+    Args:
+        package_dir (Path): Directory of an imported package.
+
+    Returns:
+        dict[str, str]: ``{relative_path: sha256_prefix}``.
+    """
+    return {
+        path.relative_to(package_dir).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        for path in sorted(package_dir.rglob("*.py"))
+        if "__pycache__" not in path.parts
+    }
+
+
+def code_version() -> dict[str, dict[str, str]]:
+    """The proto-language and proto-tools source files, hashed (see ``source_files``).
+
+    Returns:
+        dict[str, dict[str, str]]: ``source_files`` of each package, keyed by package name.
+    """
+    import proto_tools
+
+    import proto_language
+
+    return {
+        "proto_language": source_files(Path(proto_language.__file__).resolve().parent),
+        "proto_tools": source_files(Path(proto_tools.__file__).resolve().parent),
+    }
+
+
+def code_digest(files: dict[str, str]) -> str:
+    """Reduce ``source_files`` output to one short hash, equal exactly when every file matches.
+
+    Args:
+        files (dict[str, str]): ``{relative_path: sha256_prefix}`` from ``source_files``.
+
+    Returns:
+        str: 16-hex SHA-256 over the sorted ``path:hash`` lines.
+    """
+    lines = "".join(f"{path}:{digest}\n" for path, digest in sorted(files.items()))
+    return hashlib.sha256(lines.encode()).hexdigest()[:16]
+
+
 def _package_info(package: ModuleType) -> dict[str, Any]:
-    """Return a package's ``__version__`` and git state.
+    """Return a package's ``__version__``, git state, and source digest.
 
     Args:
         package (ModuleType): An imported top-level package.
 
     Returns:
-        dict[str, Any]: ``version`` plus the ``_git_state`` fields.
+        dict[str, Any]: ``version``, the ``_git_state`` fields, and ``code_digest`` (see
+            ``code_digest``), which catches uncommitted edits a git commit cannot.
     """
     assert package.__file__ is not None  # noqa: S101 -- mypy type narrowing
-    return {"version": package.__version__, **_git_state(Path(package.__file__).parent)}
+    package_dir = Path(package.__file__).resolve().parent
+    return {
+        "version": package.__version__,
+        **_git_state(package_dir),
+        "code_digest": code_digest(source_files(package_dir)),
+    }
 
 
 def _tool_version(key: str) -> str | None:
@@ -108,7 +163,7 @@ def collect_run_info(tool_keys: Iterable[str]) -> dict[str, Any]:
 
     Returns:
         dict[str, Any]: ``proto_language`` and ``proto_tools`` (each ``version``, ``git_sha``,
-            ``git_dirty``, ``git_unavailable``), ``python`` (version string), and ``tools``
+            ``git_dirty``, ``git_unavailable``, ``code_digest``), ``python`` (version string), and ``tools``
             (tool key to the version its outputs carry as ``tool_version``).
 
     Raises:

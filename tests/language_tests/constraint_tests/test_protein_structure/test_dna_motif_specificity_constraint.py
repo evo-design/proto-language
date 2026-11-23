@@ -1,20 +1,33 @@
 """tests/language_tests/constraint_tests/test_protein_structure/test_dna_motif_specificity_constraint.py."""
 
 from itertools import pairwise
+from unittest.mock import patch
 
 import numpy as np
 import pytest
+from proto_tools.tools.sequence_scoring.deeppbs_specificity.deeppbs_specificity import (
+    DeepPBSSpecificityOutput,
+    DeepPBSSpecificityResult,
+)
+from proto_tools.tools.sequence_scoring.na_mpnn_specificity.na_mpnn_specificity import (
+    NAMPNNSpecificityOutput,
+    NAMPNNSpecificityResult,
+)
 from pydantic import ValidationError
 
+from proto_language.constraint.protein_structure import dna_motif_specificity_constraint as dms
 from proto_language.constraint.protein_structure.dna_motif_specificity_constraint import (
     DeepPBSMotifSpecificityConfig,
     NAMPNNMotifSpecificityConfig,
     _normalized_cross_entropy,
     _slide_best_logprob,
     _to_ppm_matrix,
+    deeppbs_motif_specificity_constraint,
+    na_mpnn_motif_specificity_constraint,
     sliding_logprob_advantage,
     sliding_logprob_score,
 )
+from proto_language.core import Sequence
 
 
 def _onehot_ppm(motif: str) -> np.ndarray:
@@ -154,3 +167,122 @@ class TestSlidingLogprob:
 
     def test_score_half_at_zero_advantage(self):
         assert sliding_logprob_score(0.0, desired_margin=1.0) == pytest.approx(0.5)
+
+
+class TestToolFailure:
+    """A crashed specificity tool call covers the whole batch, so both constraints raise."""
+
+    @pytest.mark.parametrize(
+        ("constraint_fn", "config_cls", "tool_attr"),
+        [
+            (na_mpnn_motif_specificity_constraint, NAMPNNMotifSpecificityConfig, "run_na_mpnn_specificity"),
+            (deeppbs_motif_specificity_constraint, DeepPBSMotifSpecificityConfig, "run_deeppbs_specificity"),
+        ],
+        ids=["na-mpnn", "deeppbs"],
+    )
+    def test_tool_crash_raises(self, constraint_fn, config_cls, tool_attr):
+        config = config_cls(target_motif="ACGTAC", off_target_motifs=["TGCATG"])
+        candidates = [(Sequence("MKQ", "protein"), Sequence("ACGTAC", "dna"))] * 2
+        with (
+            patch.object(dms, "resolve_structure_paths", return_value=["a.pdb", "b.pdb"]),
+            patch.object(dms, tool_attr, side_effect=RuntimeError("tool env import failure")),
+        ):
+            with pytest.raises(RuntimeError, match="tool env import failure"):
+                constraint_fn(candidates, config)
+
+
+_MODULE = "proto_language.constraint.protein_structure.dna_motif_specificity_constraint"
+
+
+def _two_chain_ppm() -> tuple[list[list[float]], list[int]]:
+    """PPM rows for an off-target-reading chain 1 followed by the scored chain 0.
+
+    Chain 1 strongly reads the off-target TGCATG; chain 0 reads the target ACGTAC at 0.4 and every
+    other base at 0.2. Scoring chain 0 alone gives a log-prob advantage of ln 2 and a normalized
+    cross-entropy advantage of 0.5; mixing in chain 1's rows would favour the off-target.
+    """
+    rows = []
+    for motif, hit, miss in (("TGCATG", 0.97, 0.01), ("ACGTAC", 0.4, 0.2)):
+        for base in motif:
+            row = [miss] * 4
+            row["ACGT".index(base)] = hit
+            rows.append(row)
+    return rows, [1] * 6 + [0] * 6
+
+
+class TestRegisteredScoring:
+    """Both registered constraints score through their specificity tool (structure and tool mocked)."""
+
+    @pytest.mark.parametrize(
+        ("constraint_fn", "config_cls", "tool_name", "output_cls", "result_cls", "source_method"),
+        [
+            (
+                na_mpnn_motif_specificity_constraint,
+                NAMPNNMotifSpecificityConfig,
+                "run_na_mpnn_specificity",
+                NAMPNNSpecificityOutput,
+                NAMPNNSpecificityResult,
+                "na_mpnn",
+            ),
+            (
+                deeppbs_motif_specificity_constraint,
+                DeepPBSMotifSpecificityConfig,
+                "run_deeppbs_specificity",
+                DeepPBSSpecificityOutput,
+                DeepPBSSpecificityResult,
+                "deeppbs",
+            ),
+        ],
+        ids=["na-mpnn", "deeppbs"],
+    )
+    @pytest.mark.parametrize(
+        ("scoring_mode", "expected_advantage", "expected_score"),
+        [
+            ("sliding_logprob", float(np.log(2.0)), 0.2),  # 0.5 - 0.5 * tanh(ln 2) = 0.5 - 0.3
+            ("cross_entropy", 0.5, 0.5),  # (margin 1.0 - advantage 0.5) / 1.0
+        ],
+        ids=["sliding_logprob", "cross_entropy"],
+    )
+    def test_scores_target_chain_from_tool_ppm(
+        self,
+        constraint_fn,
+        config_cls,
+        tool_name,
+        output_cls,
+        result_cls,
+        source_method,
+        scoring_mode,
+        expected_advantage,
+        expected_score,
+    ):
+        ppm, chain_labels = _two_chain_ppm()
+        result = result_cls(
+            input_name="complex_0.pdb",
+            source_method=source_method,
+            output_npz_path=None,
+            predicted_ppm=ppm,
+            true_sequence=[0] * 12,
+            mask=[1] * 12,
+            dna_mask=[1] * 12,
+            chain_labels=chain_labels,
+        )
+        config = config_cls(
+            target_motif="ACGTAC",
+            off_target_motifs=["TGCATG"],
+            dna_indices=list(range(6)),
+            scoring_mode=scoring_mode,
+        )
+        proposal = (Sequence("MKTAYIAK", "protein"), Sequence("GGACGTACGG", "dna"))
+
+        with (
+            patch(f"{_MODULE}.resolve_structure_paths", return_value=["complexes/complex_0.pdb"]) as mock_resolve,
+            patch(f"{_MODULE}.{tool_name}", return_value=output_cls(metadata={}, results=[result])) as mock_tool,
+        ):
+            (output,) = constraint_fn([proposal], config)
+
+        assert mock_resolve.call_args.kwargs["structure_tool"] == "alphafold3"
+        assert mock_tool.call_args.args[0].pdb_paths == ["complexes/complex_0.pdb"]
+        assert output.score == pytest.approx(expected_score)
+        assert output.metadata["advantage"] == pytest.approx(expected_advantage)
+        assert output.metadata["source_method"] == source_method
+        assert output.metadata["scoring_mode"] == scoring_mode

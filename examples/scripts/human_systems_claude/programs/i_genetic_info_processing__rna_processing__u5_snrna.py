@@ -81,8 +81,6 @@ class Evo2RNAConstraintConfig(BaseConfig):
     config=Evo2RNAConstraintConfig,
     description="Wrap RNA constraints to handle Evo 2 ICL outputs",
     supported_sequence_types=["dna"],
-    batched=True,
-    multi_input=False,
     uses_gpu=False,
     tools_called=["viennarna"],
     category="rna_secondary_structure",
@@ -124,8 +122,6 @@ class RNAPairwiseSimilarityConfig(BaseConfig):
     config=RNAPairwiseSimilarityConfig,
     description="Compare RNA sequences to a reference sequence",
     supported_sequence_types=["rna"],
-    batched=True,
-    multi_input=False,
     uses_gpu=False,
     category="sequence_composition",
 )

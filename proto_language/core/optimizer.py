@@ -401,9 +401,7 @@ class Optimizer(ABC):
             >>> len(optimizer.energy_scores) == len(segment.proposal_sequences)  # True
         """
         pools = [segment.proposal_sequences for segment in self.segments]
-        keys = [
-            (i // group_size if group_size else 0, *(pool[i].sequence for pool in pools)) for i in range(len(pools[0]))
-        ]
+        keys = [(i // group_size if group_size else 0, *key) for i, key in enumerate(self._candidate_keys(pools))]
         first: dict[tuple[Any, ...], int] = {}
         unique: list[int] = []
         for i, key in enumerate(keys):
@@ -436,6 +434,52 @@ class Optimizer(ABC):
             rejected = self._proposal_outcomes.count(label)
             self._last_filter_pass_counts[label] = (remaining - rejected, remaining)
             remaining -= rejected
+
+    @staticmethod
+    def _candidate_keys(pools: list[list[Sequence]]) -> list[tuple[str, ...]]:
+        """Key each candidate by its sequence in every segment, the identity ``unique_results`` compares.
+
+        Two candidates are duplicates only when every segment matches, as in
+        ``_score_distinct_proposals`` and stage promotion's ``min_hamming`` (where fixed
+        segments never tell candidates apart).
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+
+        Returns:
+            list[tuple[str, ...]]: One key per candidate.
+
+        Examples:
+            >>> Optimizer._candidate_keys([[Sequence("AC"), Sequence("AC")], [Sequence("G"), Sequence("T")]])
+            >>> # [('AC', 'G'), ('AC', 'T')]
+        """
+        return list(zip(*([seq.sequence for seq in pool] for pool in pools), strict=True))
+
+    @classmethod
+    def _first_distinct(cls, pools: list[list[Sequence]], order: list[int], limit: int | None = None) -> list[int]:
+        """Walk ``order`` and keep each candidate whose key no earlier kept candidate shares.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+            order (list[int]): Candidate indices, best first.
+            limit (int | None): Stop once this many are kept; None keeps every distinct candidate.
+
+        Returns:
+            list[int]: The kept indices, in ``order``'s order.
+
+        Examples:
+            >>> Optimizer._first_distinct([[Sequence("A"), Sequence("A"), Sequence("C")]], [0, 1, 2])  # [0, 2]
+        """
+        keys = cls._candidate_keys(pools)
+        seen: set[tuple[str, ...]] = set()
+        kept: list[int] = []
+        for idx in order:
+            if limit is not None and len(kept) == limit:
+                break
+            if keys[idx] not in seen:
+                seen.add(keys[idx])
+                kept.append(idx)
+        return kept
 
     def _format_filter_summary(self) -> str | None:
         """Format filter pass/fail summary from the last score_energy call."""

@@ -81,6 +81,8 @@ class SurrogateOptimizerConfig(PlateauStopConfig):
         num_results (int | None): Number of best sequences kept. Overrides program-level
             ``num_results`` if set.
         beta (float): Exploration weight in the lower confidence bound ``mean - beta * std``.
+        unique_results (bool): Keep at most one copy of each candidate (compared by its sequence in every
+            segment) among the results, so fewer than ``num_results`` when too few distinct ones exist.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
@@ -115,6 +117,11 @@ class SurrogateOptimizerConfig(PlateauStopConfig):
         ge=0.0,
         title="Exploration Weight",
         description="Weight on surrogate std in the lower confidence bound mean - beta * std.",
+    )
+    unique_results: bool = ConfigField(
+        default=False,
+        title="Unique Results",
+        description="Keep one copy of each candidate (all segments compared) in the results; may return fewer.",
     )
 
     @model_validator(mode="after")
@@ -269,11 +276,16 @@ class SurrogateOptimizer(Optimizer):
             scored_energies.extend(self.energy_scores)
 
             # Keep the best num_results across current results and newly scored candidates.
+            num_current = len(result_energies)
             pool_energies = result_energies + self.energy_scores
-            order = sorted(range(len(pool_energies)), key=lambda i: pool_energies[i])[: self.num_results]
-            for segment in self.segments:
-                merged = segment.result_sequences + segment.proposal_sequences
-                segment.result_sequences = [copy.deepcopy(merged[i]) for i in order]
+            order = sorted(range(len(pool_energies)), key=lambda i: pool_energies[i])
+            merged = [segment.result_sequences + segment.proposal_sequences for segment in self.segments]
+            if self.config.unique_results:
+                order = self._first_distinct(merged, order, self.num_results)
+            else:
+                order = order[: self.num_results]
+            for segment, pool in zip(self.segments, merged, strict=True):
+                segment.result_sequences = [copy.deepcopy(pool[i]) for i in order]
             result_energies = [pool_energies[i] for i in order]
             self.energy_scores = list(result_energies)
 
@@ -282,7 +294,7 @@ class SurrogateOptimizer(Optimizer):
                 self._save_progress_snapshot(time_step=round_idx, optimizer_metadata=self._metadata(round_idx))
                 logger.info(
                     f"Round {round_idx}/{self.num_rounds}: {len(chosen)} scored, "
-                    f"{sum(1 for i in order if i >= self.num_results)} new results, energy: {self._format_energy_summary()}"
+                    f"{sum(1 for i in order if i >= num_current)} new results, energy: {self._format_energy_summary()}"
                 )
                 if self.custom_logging:
                     self.custom_logging(round_idx, self.segments)

@@ -9,6 +9,12 @@ from proto_tools.entities.msa import MSA
 from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSAs
 
 from proto_language import AlphaFold2BinderStructureConfig, structure_contact_constraint
+from proto_language.constraint import (
+    structure_beta_strand_constraint,
+    structure_helix_constraint,
+    structure_radius_gyration_constraint,
+    structure_termini_distance_constraint,
+)
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
     PAE_MAXIMUM,
     TOOL_AVAILABLE_METRICS,
@@ -268,7 +274,7 @@ class TestScoreCalculations:
 class TestToolDispatching:
     """Test that constraints correctly dispatch to different tools."""
 
-    @pytest.mark.parametrize("tool_name", ["esmfold", "alphafold3", "boltz2", "chai1", "opendde"])
+    @pytest.mark.parametrize("tool_name", ["esmfold", "alphafold3", "boltz2", "chai1", "opendde", "rf3"])
     def test_plddt_dispatches_to_correct_tool(self, protein_sequence, tool_name):
         """Test that pLDDT constraint dispatches to the specified tool."""
         proposals = [(protein_sequence,)]
@@ -308,6 +314,35 @@ class TestToolDispatching:
             constraint_fn([(protein_sequence,)], config)
         assert mock_predict.call_args[0][2].include_pae_matrix is expect_pae
 
+    def test_rf3_composite_reads_its_metrics_without_a_pae_matrix(self, protein_sequence, protein_sequence_b):
+        """RF3 always reports avg_pae and rejects include_pae_matrix, so its config passes through unchanged."""
+        from proto_tools import RF3Metrics
+
+        metrics = RF3Metrics(
+            avg_plddt=0.9,
+            ptm=0.8,
+            iptm=0.7,
+            avg_pae=6.35,
+            pde=3.0,
+            ranking_score=0.72,
+            chain_ptm=[0.9, 0.9],
+            chain_pair_pae=[],
+            chain_pair_pae_min=[],
+            chain_pair_pde=[],
+            chain_pair_pde_min=[],
+            has_clash=False,
+        )
+        config = StructureBasedConstraintConfig(structure_tool="rf3")
+        with patch(
+            "proto_language.constraint.protein_structure.structure_confidence_constraint.predict_structures"
+        ) as mock_predict:
+            mock_predict.return_value = make_mock_output([make_mock_structure(**dict(metrics.items()))])
+            [result] = structure_composite_constraint([(protein_sequence, protein_sequence_b)], config)
+        assert mock_predict.call_args[0][1] == "rf3"
+        assert mock_predict.call_args[0][2] is config.rf3_config
+        assert not config.rf3_config.include_pae_matrix
+        assert result.score == pytest.approx(((1 - 0.9) + (1 - 0.7) + (1 - 0.8) + 6.35 / PAE_MAXIMUM) / 4)
+
     @pytest.mark.parametrize(
         "constraint_fn,expected_loss,tool_term,term_value,tool_metrics",
         [
@@ -315,6 +350,10 @@ class TestToolDispatching:
             (structure_ipae_constraint, "ipae", "i_pae", 0.5, {}),
             (structure_iptm_constraint, "iptm", "i_ptm", 0.5, {}),
             (structure_contact_constraint, "con", "con", 0.5, {}),
+            (structure_radius_gyration_constraint, "rg", "rg", 0.5, {}),
+            (structure_helix_constraint, "helix", "helix", 0.5, {}),
+            (structure_beta_strand_constraint, "beta_strand", "beta_strand", 0.5, {}),
+            (structure_termini_distance_constraint, "NC", "NC", 0.5, {}),
         ],
     )
     def test_first_class_af2_terms(

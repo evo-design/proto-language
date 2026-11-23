@@ -37,7 +37,7 @@ The `Optimizer` ABC requires two abstract methods: `__init__` and `run`.
 - **`__init__`**: Takes `constructs`, `generators`, `constraints`, plus config. Stores `self.config = config` before calling `super().__init__()`, which runs `_validate_optimizer()`.
 - **`run`**: Executes the optimization loop. Modifies segments' `result_sequences` and `proposal_sequences`.
 
-**Note**: Subclass `__init__` signatures take `config` as a single parameter and unpack it into the ABC's individual parameters via `super().__init__()`. Pass `seed=config.seed`. `Optimizer.seed` is a property backed by `config.seed`; `Program(seed=…)` derives child seeds that overwrite each optimizer's `config.seed` at init. Never pass `seed_per_item` to proto-tools; it derives per-item seeds itself for `seed_sensitive=True` iterable tools.
+**Note**: Subclass `__init__` signatures take `config` as a single parameter and unpack it into the ABC's individual parameters via `super().__init__()`. Pass `seed=config.seed`. `Optimizer.seed` is a property backed by `config.seed`; `Program(seed=…)` derives child seeds that overwrite each optimizer's `config.seed` at init. Pass one seed per proto-tools call and never derive per-item seeds; proto-tools seeds a `stochastic=True` tool once per execution (see `proto-tools/notes/seeding.md`).
 
 ## Dual-Pool Architecture
 
@@ -102,6 +102,7 @@ Summary of the workflow:
 | `config` | `Type[BaseModel]` | Yes | Pydantic config class |
 | `description` | `str` | Yes | What this optimizer does |
 | `uses_gpu` | `bool` | No | Default `False`. Set `True` if the optimizer requires GPU resources |
+| `tools_called` | `list[str] \| None` | No | Default `None` (none). proto-tools keys the optimizer calls itself, beyond its constraints' and generators' (e.g. cycling's structure predictors) |
 | `targets_single_segment` | `bool` | No | Default `False`. Set `True` for optimizers that operate on one segment (BeamSearch, Cycling, Gradient) |
 | `compatible_generators` | `list[str] \| None` | No | Default `None` (any generator). Restrict to specific generator keys |
 | `required_constraint_mode` | `"discrete" \| "gradient" \| None` | No | Default `None`. `"gradient"` accepts `gradient`/`dual` constraints; `"discrete"` accepts `discrete`/`dual` |
@@ -162,7 +163,8 @@ Copy this and check off as you go:
 - [ ] `_update_results()` implements correct selection logic
 - [ ] Export chain updated: `optimizer/__init__.py`
 - [ ] Tests cover: init, config validation, run, score improvement, history, filter constraints
-- [ ] Tests pass: `pytest tests/language_tests/optimizer_tests/ --cpu-only -x`
+- [ ] Tests pass without tool envs: `pytest tests/language_tests/optimizer_tests/ --cpu-only --no-envs -x`
+- [ ] Repo-wide checks pass (CI runs them; the component's test folder does not): `pytest tests/test_codebase_consistency.py tests/test_schema_metadata.py tests/test_docstring_consistency.py --cpu-only` and `python .github/scripts/validate_exports.py`
 - [ ] Lint passes: `ruff check proto_language/optimizer/`
 - [ ] Type check passes: `mypy proto_language/optimizer/`
 

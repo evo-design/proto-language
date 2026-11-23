@@ -1,6 +1,8 @@
 """consistency."""
 
+import importlib
 import inspect
+import pkgutil
 import re
 import types
 from typing import Union, get_args, get_origin
@@ -97,7 +99,7 @@ def test_config_consistency(config_model: type):
 def list_of_all_tools_called() -> list[tuple[str, str]]:
     """List ``(component_key, tool_key)`` for every ``tools_called`` entry."""
     specs = [*ConstraintRegistry.list_all(), *GeneratorRegistry.list_all(), *OptimizerRegistry.list_all()]
-    return [(spec.key, tool_key) for spec in specs for tool_key in getattr(spec, "tools_called", None) or []]
+    return [(spec.key, tool_key) for spec in specs for tool_key in spec.tools_called]
 
 
 @pytest.mark.parametrize("component_key, tool_key", list_of_all_tools_called())
@@ -115,6 +117,51 @@ def test_tools_called_are_registered(component_key: str, tool_key: str):
     )
 
 
+def test_gradient_optimizer_declares_its_backends_gradient_tools():
+    """The gradient optimizer's ``tools_called`` is exactly the gradient tools its compiled backends call.
+
+    The list is written by hand on the decorator, so this catches a backend added to
+    ``constraint_compiler`` (or ``utils.alphafold2_binder``) without updating it.
+    """
+    import importlib
+    import pkgutil
+
+    import proto_language.optimizer.constraint_compiler as compiler_pkg
+    import proto_language.utils.alphafold2_binder as alphafold2_binder
+
+    modules = [alphafold2_binder]
+    modules += [
+        importlib.import_module(f"{compiler_pkg.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(compiler_pkg.__path__)
+    ]
+    tool_key_by_function = {id(spec.function): spec.key for spec in ToolRegistry.list_all()}
+    called = {
+        tool_key_by_function[id(value)]
+        for module in modules
+        for value in vars(module).values()
+        if callable(value) and tool_key_by_function.get(id(value), "").endswith("-gradient")
+    }
+    assert called, "no gradient tools found in the compiled backends"
+    assert set(OptimizerRegistry.get("gradient").tools_called) == called
+
+
+def test_structure_preparation_users_declare_its_tools():
+    """Components that run ``prepare_structures_for_proposals`` list the packers it can call."""
+    from proto_language.constraint.protein_structure import structure_preparation
+
+    users = []
+    for spec in [*ConstraintRegistry.list_all(), *GeneratorRegistry.list_all()]:
+        impl = getattr(spec, "function", None) or getattr(spec, "generator_class", None)
+        module = inspect.getmodule(impl)
+        if (
+            getattr(module, "prepare_structures_for_proposals", None)
+            is structure_preparation.prepare_structures_for_proposals
+        ):
+            users.append(spec.key)
+            assert {"fampnn-pack", "ligandmpnn-sample"} <= set(spec.tools_called), spec.key
+    assert {"metal3d-probability", "mpnn-mutation"} <= set(users)
+
+
 def test_constraint_categories_are_snake_case():
     """Registered constraint categories must be snake_case (``^[a-z_]+$``), no whitespace."""
     offenders = [
@@ -123,6 +170,56 @@ def test_constraint_categories_are_snake_case():
         if spec.category is not None and not re.fullmatch(r"[a-z_]+", spec.category)
     ]
     assert not offenders, f"non-snake_case constraint categories: {offenders}"
+
+
+COMPONENT_REGISTRIES = {
+    "constraint": ConstraintRegistry,
+    "generator": GeneratorRegistry,
+    "optimizer": OptimizerRegistry,
+}
+
+
+def list_component_submodules() -> list[str]:
+    """List dotted names of the direct children of each component subpackage."""
+    return [
+        f"proto_language.{package}.{info.name}"
+        for package in COMPONENT_REGISTRIES
+        for info in pkgutil.iter_modules(importlib.import_module(f"proto_language.{package}").__path__)
+    ]
+
+
+@pytest.mark.parametrize("module_name", list_component_submodules())
+def test_component_submodules_reachable_by_attribute(module_name: str):
+    """Attribute access from ``proto_language`` must reach every component submodule.
+
+    A top-level name that shadows a subpackage (e.g. re-exporting the ``constraint``
+    decorator as ``proto_language.constraint``) breaks this and
+    ``import proto_language.constraint.<module> as m``.
+    """
+    obj = importlib.import_module("proto_language")
+    for part in module_name.split(".")[1:]:
+        obj = getattr(obj, part)
+    assert obj is importlib.import_module(module_name)
+
+
+def test_component_submodules_importable_with_alias():
+    """``import proto_language.<package>.<module> as m`` binds the submodule."""
+    import proto_language.constraint.sequence_composition as constraint_module
+    import proto_language.generator.esm2_generator as generator_module
+    import proto_language.optimizer.mcmc_optimizer as optimizer_module
+
+    assert constraint_module is importlib.import_module("proto_language.constraint.sequence_composition")
+    assert generator_module is importlib.import_module("proto_language.generator.esm2_generator")
+    assert optimizer_module is importlib.import_module("proto_language.optimizer.mcmc_optimizer")
+
+
+@pytest.mark.parametrize("package, registry", COMPONENT_REGISTRIES.items())
+def test_registry_decorators_importable_from_subpackages(package: str, registry: type):
+    """The documented decorator import paths resolve to the registry's ``register``."""
+    subpackage = importlib.import_module(f"proto_language.{package}")
+    registry_module = importlib.import_module(f"proto_language.{package}.{package}_registry")
+    assert getattr(subpackage, package) == registry.register
+    assert getattr(registry_module, package) == registry.register
 
 
 def list_tool_inputs_and_outputs() -> list[tuple[str, str]]:
