@@ -38,6 +38,15 @@ AUTO_DEFAULT_TOOL = "esmfold2"  # proteins, DNA and RNA, alone or in complexes
 # What it resolves to in a gradient-compiled check: the predictor with pLDDT/pTM/PAE gradient terms.
 AUTO_GRADIENT_TOOL = "esmfold"
 
+# Predictors whose proto-tools input rejects DNA/RNA chains (per each tool's ``SUPPORTED_ENTITY_TYPES``),
+# with the reason a nucleic-acid constraint gives when it refuses one.
+_NO_NUCLEIC_ACID_TOOLS: dict[str, str] = {
+    "esmfold": "folds protein chains only",
+    "alphafold2": "folds protein chains only",
+    "alphafold2_binder": "folds protein chains only",
+    "chai1": "folds protein, ligand and glycan chains only (the proto-tools Chai-1 wrapper omits DNA and RNA)",
+}
+
 
 def resolve_structure_tool(structure_tool: str, complexes: list[Any] | None = None) -> str:
     """The predictor to run for ``complexes``: ``structure_tool`` itself unless it is ``"auto"``.
@@ -525,11 +534,11 @@ class StructureBasedConstraintConfig(BaseConfig):
     @field_validator("structure_tool", mode="before")
     @classmethod
     def _explain_protein_only_tool(cls, value: Any) -> Any:
-        """Say why a protein-only predictor is refused, where a subclass narrows the choices."""
+        """Say why a predictor without nucleic-acid support is refused, where a subclass narrows the choices."""
         allowed = get_args(cls.model_fields["structure_tool"].annotation)
-        if value in {"esmfold", "alphafold2", "alphafold2_binder"} and allowed and value not in allowed:
+        if value in _NO_NUCLEIC_ACID_TOOLS and allowed and value not in allowed:
             raise ValueError(
-                f"{value!r} folds protein chains only; this constraint scores a complex containing "
+                f"{value!r} {_NO_NUCLEIC_ACID_TOOLS[value]}; this constraint scores a complex containing "
                 f"nucleic acids. Use one of: {', '.join(allowed)}."
             )
         return value

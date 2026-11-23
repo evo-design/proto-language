@@ -3,6 +3,7 @@
 from typing import get_args
 
 import pytest
+from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
 from pydantic import BaseModel, ValidationError
 
 from proto_language.constraint.protein_structure.af3_chain_pair_prot_dna_iptm_constraint import (
@@ -31,10 +32,40 @@ def test_protein_only_predictor_rejected_with_a_reason() -> None:
         ProteinDNAIpsaeConfig(structure_tool="esmfold")
 
 
-@pytest.mark.parametrize("tool", ["esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde"])
+@pytest.mark.parametrize("tool", ["esmfold2", "alphafold3", "boltz2", "protenix", "opendde"])
 def test_nucleic_acid_capable_predictors_accepted(tool: str) -> None:
     """ESMFold2 models nucleic acids, so narrowing must not drop it (it is also what 'auto' picks)."""
     assert ProteinDNAIpsaeConfig(structure_tool=tool).structure_tool == tool
+
+
+def test_chai1_rejected_because_its_wrapper_omits_dna() -> None:
+    """Chai-1 the model folds DNA, but the proto-tools wrapper does not, so offering it would fail every fold."""
+    assert "dna" not in SP_TOOL_MAP["chai1"]["input"].SUPPORTED_ENTITY_TYPES
+    with pytest.raises(ValidationError, match="wrapper omits DNA and RNA"):
+        ProteinDNAIpsaeConfig(structure_tool="chai1")
+
+
+_DNA_CONSTRAINT_CONFIGS = [
+    AF3OffTargetIPTMSpecificityConfig,
+    ConsensusSpecificityConfig,
+    DBPDesignMetricsConfig,
+    DNABaseContactQualityConfig,
+    DNAMotifContactCountConfig,
+    NAMPNNMotifSpecificityConfig,
+    DeepPBSMotifSpecificityConfig,
+    DNAPhosphateContactConfig,
+    ProteinDNAIpsaeConfig,
+    AF3ChainPairProtDNAIPTMConfig,
+]
+
+
+@pytest.mark.parametrize("config_class", _DNA_CONSTRAINT_CONFIGS)
+def test_every_offered_predictor_folds_dna(config_class: type[BaseModel]) -> None:
+    """Each offered predictor's proto-tools input accepts DNA chains, so no choice fails at fold time."""
+    tools = get_args(config_class.model_fields["structure_tool"].annotation)
+    assert tools
+    no_dna = [tool for tool in tools if "dna" not in SP_TOOL_MAP[tool]["input"].SUPPORTED_ENTITY_TYPES]
+    assert not no_dna, f"{config_class.__name__} offers predictors whose input rejects DNA: {no_dna}"
 
 
 @pytest.mark.parametrize(
