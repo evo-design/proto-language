@@ -122,7 +122,6 @@ markers = [
     "slow: Slow tests that may take several minutes",
     "integration: Integration tests (require external tools like MAFFT). Skipped by default.",
     "skip_ci: Skip test in GitHub Actions CI",
-    "extensive: Combinatorial tests (e.g., every constraint × optimizer). Skipped unless --ext (or --extensive) is passed",
 ]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

@@ -103,14 +103,6 @@ def pytest_addoption(parser):
         help="Include integration tests (require external tools like MAFFT). Skipped by default.",
     )
     parser.addoption(
-        "--extensive",
-        "--ext",
-        action="store_true",
-        default=False,
-        dest="extensive",
-        help="Include extensive combinatorial tests (e.g., every constraint x optimizer). Skipped by default.",
-    )
-    parser.addoption(
         "--no-log-console",
         action="store_true",
         default=False,
@@ -259,8 +251,8 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if "slow" not in item.keywords:
                 item.add_marker(skip_non_slow)
-    elif not run_all and not config.getoption("extensive"):
-        # By default (no --all / no --ext flag), skip slow tests
+    elif not run_all:
+        # By default (no --all flag), skip slow tests
         skip_slow = pytest.mark.skip(reason="slow test (use --all to run, or --slow to run only slow tests)")
         for item in items:
             if "slow" in item.keywords:
@@ -279,13 +271,6 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if "integration" in item.keywords:
                 item.add_marker(skip_integration)
-
-    # Skip extensive tests unless --ext (or --extensive) is specified
-    if not config.getoption("extensive"):
-        skip_extensive = pytest.mark.skip(reason="extensive test (use --ext to run)")
-        for item in items:
-            if "extensive" in item.keywords:
-                item.add_marker(skip_extensive)
 
     # Skip uses_gpu(n) tests when fewer than n GPUs are visible. Bare uses_gpu = count=1.
     # Helpers come from proto-tools (shared runtime), keeping count detection identical across layers.

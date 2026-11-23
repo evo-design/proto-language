@@ -76,7 +76,7 @@ pytest --gpu-only -k "esm2" -x        # GPU-marked tests only
 pytest --all --cpu-only               # add slow + integration, skip GPU
 ```
 
-Common markers: `uses_gpu`, `uses_cpu`, `slow`, `integration`, `extensive`, `skip_ci`. See [`tests/README.md`](tests/README.md) and [`notes/testing.md`](notes/testing.md) for the full set of flags, markers, and per-component conventions.
+Common markers: `uses_gpu`, `uses_cpu`, `slow`, `integration`, `skip_ci`. See [`tests/README.md`](tests/README.md) and [`notes/testing.md`](notes/testing.md) for the full set of flags, markers, and per-component conventions.
 
 CI runs the unit tests and `checks.yml` (`ruff check`, `ruff format --check`, `mypy proto_language/`, and export validation) on non-draft PRs. Add the `skip-tests` label to skip the unit-test run on docs-only or submodule-pointer-bump PRs. Integration tests run on a schedule, via manual dispatch, or on a PR with the `run-integration` label (see [Pull Requests](#pull-requests)).
 

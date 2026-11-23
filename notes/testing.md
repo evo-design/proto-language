@@ -37,10 +37,9 @@ Current GitHub workflows:
 |---|---|---|
 | `@pytest.mark.uses_gpu` | Test requires CUDA/model GPU execution. Optional arg: `@pytest.mark.uses_gpu(n)` skips unless ≥`n` GPUs are visible (defaults to 1). | Included by default unless also slow/integration; skipped by `--cpu-only`; selected by `--gpu-only`; auto-skipped when fewer than `n` GPUs visible |
 | `@pytest.mark.uses_cpu` | Auto-applied to non-GPU tests. Optional arg: `@pytest.mark.uses_cpu(n)` skips unless ≥`n` CPUs are visible (matches `proto_tools._detect_cpus`). | Auto-marked on bare tests; skipped by `--gpu-only`; parametric form gated on CPU count |
-| `@pytest.mark.slow` | Test takes long enough to disrupt default feedback | Skipped by default; included by `--all` or `--ext`; selected alone by `--slow` |
+| `@pytest.mark.slow` | Test takes long enough to disrupt default feedback | Skipped by default; included by `--all`; selected alone by `--slow` |
 | `@pytest.mark.integration` | Test requires external tools/services such as MAFFT | Skipped by default; included by `--integration` or `--all`; auto-marked `uses_env` |
 | `@pytest.mark.uses_env` | Test builds or runs a real proto-tools tool env (an unmocked tool call). Auto-applied to `uses_gpu` and `integration` tests | Runs by default; skipped by `--no-envs` |
-| `@pytest.mark.extensive` | Combinatorial sweeps (e.g., every constraint × optimizer) | Skipped by default; included by `--ext` / `--extensive` |
 | `@pytest.mark.skip_ci` | Test is not valid in GitHub Actions or local CI simulation (e.g. needs a local file or service the runner lacks). Not for tests that are slow or run a tool: use `slow` or `uses_env` | Skipped when `GITHUB_ACTIONS=true` or `--skip-ci` |
 | `@pytest.mark.asyncio` | Optional explicit marker for async tests | `asyncio_mode=auto` is enabled, so async tests do not normally need it |
 | *(no marker)* | Fast CPU test | Auto-marked `uses_cpu` by `conftest.py` |
@@ -51,7 +50,6 @@ Flag interactions:
 - `--gpu-only` skips auto-marked CPU tests, but does not by itself include slow or integration tests.
 - `--all` includes slow and integration tests.
 - `--slow` runs only tests marked `slow`; slow tests that are also `integration` are still skipped unless you also pass `--integration` (with both flags, all slow tests run — slow-only and slow+integration alike, while non-slow tests stay skipped). Use `--all` to run the full default + slow + integration set instead.
-- `--ext` / `--extensive` opts in `extensive`-marked tests; also implicitly opts in slow tests (combinatorial sweeps are usually slow). Integration is unaffected.
 - `--skip-ci` skips `skip_ci` tests and sets `CUDA_VISIBLE_DEVICES=""`.
 - `--no-envs` skips `uses_env` tests (so every GPU and integration test too). An unmarked test that still reaches a tool env fails instead of building it: the `_no_env_builds` fixture makes `ToolInstance._ensure_env`, which every env-backed dispatch passes through, raise `... reached the '<toolkit>' tool env under --no-envs`. Fix such a test by mocking the tool call (preferred when the subject is proto-language logic), or mark it `uses_env` if it exists to run the real tool.
 - Hardware count gates (`uses_gpu(n)`, `uses_cpu(n)`) apply whenever the relevant kind of test is selected: the test is skipped if fewer than `n` resources are visible. Counts come from `proto_tools.utils.device.number_of_visible_gpus` and `proto_tools.utils.tool_pool._detect_cpus` so they match what tools actually see. The GPU gate is skipped under `--cpu-only` (every `uses_gpu` test is already skip-marked, no need to shell out to `nvidia-smi`).
