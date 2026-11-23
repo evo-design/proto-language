@@ -45,11 +45,14 @@ Examples:
     >>> program.export(path="run_out")  # PosixPath('run_out')
 """
 
+import importlib.metadata
 import json
 import logging
 import math
 import os
 import re
+import shutil
+import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -127,6 +130,65 @@ def _without_excluded_fields(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_excluded_fields(v) for v in value]
     return value
+
+
+def _source_version(package_dir: Path, distribution: str) -> str | None:
+    """Identify the code in ``package_dir``: its git commit (``-dirty`` with uncommitted edits), else its version.
+
+    The commit is used only when the package's own files are tracked in a git checkout, so a
+    pip-installed copy that happens to sit inside another repository reports its version instead.
+    Uncommitted edits are flagged but not told apart, so two different dirty trees compare equal.
+
+    Args:
+        package_dir (Path): Directory of the imported package.
+        distribution (str): Installed distribution name, for the version fallback.
+
+    Returns:
+        str | None: ``"<commit>[-dirty]"``, ``"version <x>"``, or None when neither is known.
+    """
+    git = shutil.which("git")
+    if git is not None:
+        try:
+            # Arguments are fixed and the package path comes from an imported module, not user input.
+            subprocess.run(  # noqa: S603
+                [git, "-C", str(package_dir), "ls-files", "--error-unmatch", "__init__.py"],
+                capture_output=True,
+                timeout=10,
+                check=True,
+            )
+            commit = subprocess.run(  # noqa: S603
+                [git, "-C", str(package_dir), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            ).stdout.strip()
+            dirty = subprocess.run(  # noqa: S603
+                [git, "-C", str(package_dir), "status", "--porcelain", "--untracked-files=no", "--", "."],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            ).stdout.strip()
+            return f"{commit}-dirty" if dirty else commit
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        return f"version {importlib.metadata.version(distribution)}"
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def _code_version() -> dict[str, str | None]:
+    """The proto-language and proto-tools code a checkpoint was written with (see ``_source_version``)."""
+    import proto_tools
+
+    import proto_language
+
+    return {
+        "proto_language": _source_version(Path(proto_language.__file__).resolve().parent, "proto-language"),
+        "proto_tools": _source_version(Path(proto_tools.__file__).resolve().parent, "proto-tools"),
+    }
 
 
 def _settings(config: Any) -> Any:
@@ -668,9 +730,10 @@ class Program:
             logger.warning("checkpoint_dir is set but seed is None; a resumed run will not match an uninterrupted one")
         # Taken before any stage runs: some optimizers adjust their own config while running.
         fingerprint = self._checkpoint_fingerprint() if ckpt_dir is not None else {}
+        code_version = _code_version() if ckpt_dir is not None else {}
         if resume:
             assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
-            self._load_checkpoint(ckpt_dir, fingerprint)
+            self._load_checkpoint(ckpt_dir, fingerprint, code_version)
         elif ckpt_dir is not None:
             # A fresh run owns the directory, but _write_checkpoint replaces earlier runs' files only once
             # its first stage completes, which leaves time to abort a run started without resume=True.
@@ -692,7 +755,7 @@ class Program:
                 if self.optimizers[optimizer_stage_idx]._stop_reason == "deadline":
                     raise TimeoutError(f"Deadline cut {stage_label} short; it is not checkpointed and reruns on resume")
                 if ckpt_dir is not None:
-                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint)
+                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint, code_version)
                 remaining = len(self.optimizers) - optimizer_stage_idx - 1
                 if remaining and deadline is not None and time.time() >= deadline:
                     raise TimeoutError(f"Deadline reached after {stage_label}; {remaining} stage(s) not run")
@@ -740,12 +803,15 @@ class Program:
         safe = make_json_safe(fingerprint)
         return dict(json.loads(json.dumps(safe, default=str)))
 
-    def _write_checkpoint(self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any]) -> None:
+    def _write_checkpoint(
+        self, checkpoint_dir: Path, stage_index: int, fingerprint: dict[str, Any], code_version: dict[str, str | None]
+    ) -> None:
         """Atomically write the cumulative checkpoint for a completed stage and drop older ones."""
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         payload = {
             "stage": stage_index,
             "fingerprint": fingerprint,
+            "code_version": code_version,
             "state": self.serialize_state(),
             "energy_scores": self.optimizers[stage_index].energy_scores,
             "stage_results": self._stage_results,
@@ -762,8 +828,14 @@ class Program:
                 old.unlink()
         logger.info(f"Checkpoint written: {path}")
 
-    def _load_checkpoint(self, checkpoint_dir: Path, fingerprint: dict[str, Any]) -> None:
-        """Restore the last completed stage from ``checkpoint_dir``, if any."""
+    def _load_checkpoint(
+        self, checkpoint_dir: Path, fingerprint: dict[str, Any], code_version: dict[str, str | None]
+    ) -> None:
+        """Restore the last completed stage from ``checkpoint_dir``, if any.
+
+        Raises on a fingerprint (settings) mismatch; only warns when the code differs from the
+        code that wrote the checkpoint, since resuming after a deliberate fix is often intended.
+        """
         files = _checkpoint_files(checkpoint_dir)
         if not files:
             logger.info(f"No checkpoint in {checkpoint_dir}; starting fresh")
@@ -774,6 +846,17 @@ class Program:
         if diffs:
             more = f" (+{len(diffs) - 5} more)" if len(diffs) > 5 else ""
             raise ValueError(f"Checkpoint {path} does not match this program: {'; '.join(diffs[:5])}{more}")
+        saved_code = payload.get("code_version") or {}
+        changed = [
+            f"{name} {saved_code[name]} -> {now}"
+            for name, now in code_version.items()
+            if saved_code.get(name) and now and saved_code[name] != now
+        ]
+        if changed:
+            logger.warning(
+                f"Resuming {path} with different code than wrote it ({'; '.join(changed)}). The resume check "
+                "compares settings, not code, so the result may differ from an uninterrupted run."
+            )
         stage = payload["stage"]
         self.restore_state(payload["state"], stage_index=stage + 1)
         self._stage_results = payload["stage_results"]

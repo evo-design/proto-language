@@ -171,6 +171,34 @@ def test_fingerprint_lists_only_non_default_config_fields(tmp_path: Path) -> Non
         changed.run(checkpoint_dir=tmp_path, resume=True)
 
 
+@pytest.mark.parametrize("later_code", ["abc123", "def456"], ids=["same-code", "changed-code"])
+def test_resume_warns_when_code_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, later_code: str
+) -> None:
+    """Different code than wrote the checkpoint warns but still resumes; the same code is silent."""
+    import proto_language.core.program as program_module
+
+    monkeypatch.setattr(program_module, "_code_version", lambda: {"proto_language": "abc123", "proto_tools": "v1"})
+    _make_program().run(checkpoint_dir=tmp_path)
+    monkeypatch.setattr(program_module, "_code_version", lambda: {"proto_language": later_code, "proto_tools": "v1"})
+    resumed = _make_program()
+    with caplog.at_level(logging.WARNING, logger="proto_language.core.program"):
+        resumed.run(checkpoint_dir=tmp_path, resume=True)
+    assert resumed.current_stage == 2
+    warned = [r.message for r in caplog.records if "different code" in r.message]
+    assert warned == ([] if later_code == "abc123" else [warned[0]])
+    if warned:
+        assert "proto_language abc123 -> def456" in warned[0] and "proto_tools" not in warned[0]
+
+
+def test_code_version_identifies_both_packages() -> None:
+    from proto_language.core.program import _code_version
+
+    version = _code_version()
+    assert set(version) == {"proto_language", "proto_tools"}
+    assert all(value for value in version.values())
+
+
 def test_resume_ignores_run_environment_fields(tmp_path: Path) -> None:
     _make_program().run(checkpoint_dir=tmp_path)
     resumed = _make_program()
