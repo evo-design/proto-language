@@ -406,6 +406,7 @@ def protein_dna_ipsae_constraint(
 _NO_ALIGNED_PAE_TOOLS: dict[str, str] = {
     "esmfold": "its multi-chain PAE matrix includes the inter-chain linker, so it does not align with the residues",
     "alphafold2_binder": "it is a template-based binder backend, not a predict_structures predictor",
+    "rf3": "it emits no per-token PAE matrix (RF3Config rejects include_pae_matrix)",
 }
 
 
@@ -441,6 +442,7 @@ class ProteinProteinIpsaeConfig(StructureBasedConstraintConfig):
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
         alphafold2_config (AlphaFold2Config): AlphaFold2 multimer config (used when structure_tool="alphafold2").
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; the AF2 binder backend is refused.
+        rf3_config (RF3Config): Unused; RF3 emits no PAE matrix.
     """
 
     desired_ipsae: float = ConfigField(

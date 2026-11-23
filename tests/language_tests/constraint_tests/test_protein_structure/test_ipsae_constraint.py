@@ -295,7 +295,11 @@ _BINDER_TARGET = [(Sequence("MKTAYIAK", "protein"), Sequence("GSHMLEDP", "protei
 
 @pytest.mark.parametrize(
     "tool,reason",
-    [("esmfold", "includes the inter-chain linker"), ("alphafold2_binder", "not a predict_structures predictor")],
+    [
+        ("esmfold", "includes the inter-chain linker"),
+        ("alphafold2_binder", "not a predict_structures predictor"),
+        ("rf3", "emits no per-token PAE matrix"),
+    ],
 )
 def test_pp_config_refuses_predictors_without_aligned_pae(tool, reason):
     with pytest.raises(ValidationError, match=reason):
