@@ -35,7 +35,6 @@ from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.dna_binding_structure_helper import resolve_structure_paths
 from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
 from proto_language.core import ConstraintOutput, Sequence
-from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import ConfigField
 
 logger = logging.getLogger(__name__)
@@ -330,14 +329,11 @@ def _evaluate_motif_specificity(
     config: _BaseDNAMotifSpecificityConfig,
     run_specificity: Callable[[list[str]], Any],
     source_method: str,
-    soft_fail_on_tool_error: bool = False,
 ) -> list[ConstraintOutput]:
     """Shared implementation for NA-MPNN and DeepPBS motif specificity constraints.
 
-    Structure resolution and the prediction-count check raise (batch-level
-    failures). Only the specificity tool call is soft-failable: when
-    ``soft_fail_on_tool_error`` is set, a tool crash degrades every candidate to
-    the worst score with an explanatory metadata key instead of raising.
+    Structure resolution, the specificity tool call, and the prediction-count
+    check are batch-level, so their failures raise.
     """
     if not input_sequences:
         return []
@@ -348,19 +344,7 @@ def _evaluate_motif_specificity(
         tool_config=config.tool_config,
     )
 
-    try:
-        tool_output = run_specificity(pdb_paths)
-    except Exception as exc:
-        if not soft_fail_on_tool_error:
-            raise
-        logger.warning("%s motif specificity tool call failed; assigning worst score: %s", source_method, exc)
-        return [
-            ConstraintOutput(
-                score=MAX_ENERGY, metadata={"source_method": source_method, f"{source_method}_error": str(exc)}
-            )
-            for _ in input_sequences
-        ]
-
+    tool_output = run_specificity(pdb_paths)
     results = list(tool_output.results)
     if len(results) != len(input_sequences):
         raise RuntimeError("Specificity tool returned a mismatched number of predictions.")
@@ -503,9 +487,8 @@ def deeppbs_motif_specificity_constraint(
 ) -> list[ConstraintOutput]:
     """Specificity score from DeepPBS predicted base-preference matrices.
 
-    Same scoring as the NA-MPNN constraint, but with DeepPBS predictions. If the
-    DeepPBS tool call fails, every candidate receives the worst score with an
-    explanatory metadata key rather than crashing (structure prediction still raises).
+    Same scoring as the NA-MPNN constraint, but with DeepPBS predictions. A failed
+    DeepPBS call raises, as for NA-MPNN.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-candidate tuples (protein +
@@ -525,5 +508,4 @@ def deeppbs_motif_specificity_constraint(
         config=config,
         run_specificity=_run,
         source_method="deeppbs",
-        soft_fail_on_tool_error=True,
     )

@@ -12,8 +12,8 @@ over natural / scrambled HTH operators. The consensus statistic is
 where a higher ``C`` means the design discriminates its target more strongly than
 typical natural operators. The score squashes ``C`` to ``[0, 1]`` (lower is better)
 via ``0.5 - 0.5 * tanh(C / 2)`` so a large positive consensus drives the score
-toward 0. DeepPBS failures degrade gracefully to ``z_DeepPBS = 0`` rather than
-crashing.
+toward 0. A failed NA-MPNN or DeepPBS batch call raises rather than scoring on
+one model alone.
 
 Examples:
     >>> # cfg = ConsensusSpecificityConfig(
@@ -280,7 +280,7 @@ def consensus_operator_specificity_constraint(
     NA-MPNN and DeepPBS readout models, computes each model's dyad-aware
     sliding-window specificity margin (target vs. best off-target), z-normalizes
     each margin against the shipped reference distribution, and combines them as
-    ``C = z_NA-MPNN + z_DeepPBS``. DeepPBS failures degrade to ``z_DeepPBS = 0``.
+    ``C = z_NA-MPNN + z_DeepPBS``.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-candidate tuples (protein +
@@ -292,6 +292,10 @@ def consensus_operator_specificity_constraint(
             Score is ``0.5 - 0.5 * tanh(C / 2)`` so a large positive consensus
             (strong discrimination) maps toward 0.0. Metadata carries each model's
             margin, z-score, and the consensus ``C``.
+
+    Raises:
+        RuntimeError: If NA-MPNN or DeepPBS returns a mismatched number of
+            predictions; tool crashes propagate unchanged.
     """
     if not input_sequences:
         return []
@@ -311,17 +315,10 @@ def consensus_operator_specificity_constraint(
     if len(na_results) != len(pdb_paths):
         raise RuntimeError("NA-MPNN specificity returned a mismatched number of predictions.")
 
-    deeppbs_results: list[Any] | None = None
-    deeppbs_error: str | None = None
-    try:
-        pbs_output = run_deeppbs_specificity(DeepPBSSpecificityInput(pdb_paths=pdb_paths), config.deeppbs_config)
-        candidate_results = list(pbs_output.results)
-        if len(candidate_results) != len(pdb_paths):
-            raise RuntimeError("DeepPBS specificity returned a mismatched number of predictions.")
-        deeppbs_results = candidate_results
-    except Exception as exc:  # DeepPBS failures degrade to z_deeppbs=0, not crash
-        deeppbs_error = str(exc)
-        logger.warning("consensus-operator-specificity: DeepPBS failed; using z_deeppbs=0 for this candidate: %s", exc)
+    pbs_output = run_deeppbs_specificity(DeepPBSSpecificityInput(pdb_paths=pdb_paths), config.deeppbs_config)
+    deeppbs_results = list(pbs_output.results)
+    if len(deeppbs_results) != len(pdb_paths):
+        raise RuntimeError("DeepPBS specificity returned a mismatched number of predictions.")
 
     outputs: list[ConstraintOutput] = []
     for idx, pdb_path in enumerate(pdb_paths):
@@ -329,12 +326,9 @@ def consensus_operator_specificity_constraint(
         na_advantage = na_margin["advantage"]
         z_na = z_score(na_advantage, na_ref["mean"], na_ref["std"]) if np.isfinite(na_advantage) else 0.0
 
-        pbs_advantage = float("nan")
-        z_pbs = 0.0
-        if deeppbs_results is not None:
-            pbs_margin = _margin_for_result(deeppbs_results[idx], config)
-            pbs_advantage = pbs_margin["advantage"]
-            z_pbs = z_score(pbs_advantage, pbs_ref["mean"], pbs_ref["std"]) if np.isfinite(pbs_advantage) else 0.0
+        pbs_margin = _margin_for_result(deeppbs_results[idx], config)
+        pbs_advantage = pbs_margin["advantage"]
+        z_pbs = z_score(pbs_advantage, pbs_ref["mean"], pbs_ref["std"]) if np.isfinite(pbs_advantage) else 0.0
 
         consensus = z_na + z_pbs
         score = consensus_score(consensus)
@@ -353,8 +347,6 @@ def consensus_operator_specificity_constraint(
             "dna_chain_label": int(config.dna_chain_label),
             "reference_path": config.reference_path,
         }
-        if deeppbs_error is not None:
-            metadata["deeppbs_error"] = deeppbs_error
         outputs.append(ConstraintOutput(score=score, metadata=metadata))
 
     return outputs

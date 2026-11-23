@@ -208,21 +208,26 @@ class TestConstraintScoring:
         assert specific.score < nonspecific.score
         assert specific.metadata["consensus"] > nonspecific.metadata["consensus"]
 
-    def test_deeppbs_failure_soft_fails_candidate(self, tmp_path, caplog):
-        """DeepPBS failure degrades to z_deeppbs=0 with a logged warning and error metadata."""
+    @pytest.mark.parametrize(
+        ("pbs_effect", "error_match"),
+        [
+            (RuntimeError("DeepPBS boom"), "DeepPBS boom"),
+            (SimpleNamespace(results=[]), "DeepPBS specificity returned a mismatched number"),
+        ],
+        ids=["crash", "mismatched-count"],
+    )
+    def test_deeppbs_batch_failure_raises(self, tmp_path, pbs_effect, error_match):
+        """A failed DeepPBS batch call raises instead of scoring on NA-MPNN alone."""
         config = _config(tmp_path)
         na = SimpleNamespace(results=[_result_for_motif("ACGTAC")])
+        pbs_patch = {"side_effect": pbs_effect} if isinstance(pbs_effect, Exception) else {"return_value": pbs_effect}
         with (
             patch.object(csc, "resolve_structure_paths", return_value=["a.pdb"]),
             patch.object(csc, "run_na_mpnn_specificity", return_value=na),
-            patch.object(csc, "run_deeppbs_specificity", side_effect=RuntimeError("DeepPBS boom")),
+            patch.object(csc, "run_deeppbs_specificity", **pbs_patch),
         ):
-            with caplog.at_level("WARNING", logger=csc.__name__):
-                (result,) = consensus_operator_specificity_constraint([self._candidate()], config)
-        assert result.metadata["deeppbs_z"] == 0.0
-        assert np.isnan(result.metadata["deeppbs_margin"])
-        assert result.metadata["deeppbs_error"] == "DeepPBS boom"
-        assert "DeepPBS failed" in caplog.text
+            with pytest.raises(RuntimeError, match=error_match):
+                consensus_operator_specificity_constraint([self._candidate()], config)
 
     def test_metadata_propagation(self, tmp_path):
         """Per-candidate metadata round-trips the config and both models' margins/z-scores."""
@@ -242,4 +247,3 @@ class TestConstraintScoring:
         assert meta["off_target_motifs"] == ["TGCATG"]
         assert meta["reference_path"] == config.reference_path
         assert meta["consensus"] == pytest.approx(meta["na_mpnn_z"] + meta["deeppbs_z"])
-        assert "deeppbs_error" not in meta
