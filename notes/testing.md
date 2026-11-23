@@ -100,6 +100,7 @@ Autouse fixtures in `tests/conftest.py`:
 
 - `mock_generator_registry`: maps optimizer-test mock generator classes to real registry keys so compatibility checks see the expected generator category and input type.
 - `_no_env_builds`: under `--no-envs`, raises when a test reaches `ToolInstance._ensure_env` (see Flag interactions).
+- `_default_raise_mode`: clears `PROTO_CAPTURE_ERRORS` so tool wrappers raise as by default (see `notes/error-handling.md`); a test that needs capture mode sets it with `monkeypatch.setenv`.
 - `setup_test_logging`: writes `logs/pytest_{timestamp}.log` or `logs/pytest_{k_expression}.log`, suppresses noisy third-party loggers, and keeps console logging configurable with `--no-log-console`.
 
 Other common fixtures:

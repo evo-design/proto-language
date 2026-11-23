@@ -397,6 +397,18 @@ def _no_env_builds(request, monkeypatch):
     monkeypatch.setattr(ToolInstance, "_ensure_env", _refuse_env)
 
 
+@pytest.fixture(autouse=True)
+def _default_raise_mode(monkeypatch):
+    """Run every test in proto-tools' default raise mode.
+
+    If ``PROTO_CAPTURE_ERRORS`` leaks in from the shell or CI, tool wrappers return
+    ``success=False`` outputs instead of raising, and a test asserting the error a tool raises
+    sees a different one (or none) instead. A test that needs capture mode sets it with
+    ``monkeypatch.setenv("PROTO_CAPTURE_ERRORS", "1")``.
+    """
+    monkeypatch.delenv("PROTO_CAPTURE_ERRORS", raising=False)
+
+
 # Sample PDB content for testing (minimal valid structure)
 SAMPLE_PDB_CONTENT = """ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00  0.00           N
 ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00  0.00           C
