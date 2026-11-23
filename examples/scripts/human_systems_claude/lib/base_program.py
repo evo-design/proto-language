@@ -473,7 +473,7 @@ def score_single_complex_with_af3(
                     'target_structure': experimental_pdb_content,
                     'structure_tool': 'alphafold3',
                     'alphafold3_config': af3_tool_config,
-                    'plddt_threshold': 50.,  # Filter low pLDDT regions.
+                    'plddt_threshold': 0.5,  # Filter low pLDDT regions (0-1 scale).
                     'tm_score_normalization': 'max',
                 },
                 label='af3_tmscore_similarity',

@@ -35,27 +35,44 @@ from proto_language.utils.base import ConfigField
 logger = getLogger(__name__)
 
 
-def _filter_pdb_by_plddt(pdb_text: str, threshold: float) -> str:
-    """Filters PDB text, keeping only residues with B-factor (pLDDT) >= threshold."""
-    if threshold <= 0:
-        return pdb_text
+def _filter_structure_by_plddt(structure: Structure, threshold: float) -> str:
+    """Drop residues whose normalized pLDDT is below ``threshold`` and return PDB text.
 
-    filtered_lines = []
-    for line in pdb_text.splitlines():
-        # PDB ATOM records: B-factor is columns 61-66 (index 60:66)
-        if line.startswith(("ATOM", "HETATM")):
-            try:
-                b_factor = float(line[60:66])
-                if b_factor >= threshold:
-                    filtered_lines.append(line)
-            except ValueError:
-                # Keep line if B-factor parsing fails to be safe
-                filtered_lines.append(line)
-        else:
-            # Keep header/footer lines
-            filtered_lines.append(line)
+    pLDDT is read through ``Structure.per_residue_plddt``, which normalizes the
+    B-factor column to 0-1 from the structure's ``b_factor_type`` (ESMFold writes
+    0-1, AlphaFold3/Boltz-2/Chai-1 write 0-100), so ``threshold`` is on the 0-1
+    scale for every predictor.
 
-    return "\n".join(filtered_lines)
+    Args:
+        structure (Structure): Predicted proposal structure with pLDDT B-factors.
+        threshold (float): Minimum per-residue pLDDT (0-1 scale) to keep a residue.
+
+    Returns:
+        str: PDB text with the low-confidence residues removed.
+
+    Raises:
+        ValueError: If the structure's B-factors do not encode pLDDT.
+    """
+    plddt = structure.per_residue_plddt
+    if plddt is None:
+        raise ValueError(
+            f"structure-tmscore: plddt_threshold={threshold} needs per-residue pLDDT, but the predicted "
+            f"structure's B-factor type is {structure.b_factor_type.value!r} (source={structure.source!r})"
+        )
+    struct = structure.gemmi_struct.clone()
+    # Same traversal and empty-residue skipping as Structure.per_residue_plddt.
+    residue_keys = [
+        (m, c, r)
+        for m, model in enumerate(struct)
+        for c, chain in enumerate(model)
+        for r, residue in enumerate(chain)
+        if len(residue) > 0
+    ]
+    drop = [key for key, value in zip(residue_keys, plddt, strict=True) if value < threshold]
+    for m, c, r in reversed(drop):
+        del struct[m][c][r]
+    struct.remove_empty_chains()
+    return struct.make_pdb_string()  # type: ignore[no-any-return]
 
 
 # ============================================================================
@@ -216,8 +233,11 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
 
     Attributes:
         plddt_threshold (float | None):
-            If provided, this will first filter out atoms in the predicted structure
-            with pLDDT less than this threshold. Defaults to ``None``.
+            If provided, residues of the predicted proposal structure with pLDDT below
+            this threshold are removed before alignment. The scale is 0-1 for every
+            predictor: pLDDT is read through ``Structure.per_residue_plddt``, which
+            normalizes 0-100 outputs (AlphaFold3, Boltz-2, ...) to 0-1, matching
+            ``min_target_plddt``. Defaults to ``None``.
 
         tm_score_normalization (Literal['structure1', 'structure2', 'max', 'min', 'mean']):
             How to select or combine the two TM-scores (normalized by different structure
@@ -234,7 +254,9 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
     plddt_threshold: float | None = ConfigField(
         title="pLDDT Threshold",
         default=None,
-        description="Drop residues with pLDDT (0-100 scale, in B-factor) below this before alignment; None keeps all.",
+        description="Drop proposal residues with pLDDT (0-1 scale) below this before alignment; None keeps all.",
+        ge=0.0,
+        le=1.0,
     )
     tm_score_normalization: Literal["structure1", "structure2", "max", "min", "mean"] = ConfigField(
         title="TM-score Normalization",
@@ -428,7 +450,8 @@ def structure_tmscore_constraint(
 
     Raises:
         ValueError: If a target folded from ``target_chains`` fails the
-            ``min_target_plddt`` check (see ``StructureSimilarityConfig``).
+            ``min_target_plddt`` check, or ``plddt_threshold`` is set and the
+            predicted structure carries no pLDDT B-factors.
 
     Note:
         The two raw TM-scores are combined per ``config.tm_score_normalization``
@@ -461,7 +484,7 @@ def structure_tmscore_constraint(
         # Apply pLDDT filtering at the constraint level before alignment.
         proposal_pdb = proposal_structure.structure_pdb
         if config.plddt_threshold is not None:
-            proposal_pdb = _filter_pdb_by_plddt(proposal_pdb, config.plddt_threshold)
+            proposal_pdb = _filter_structure_by_plddt(proposal_structure, config.plddt_threshold)
             if not any(line.startswith("ATOM") for line in proposal_pdb.splitlines()):
                 results.append(
                     ConstraintOutput(
