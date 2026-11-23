@@ -1,5 +1,7 @@
 """Public API surface for proto-language."""
 
+__version__ = "0.1.0"
+
 # The registry decorators (`constraint`, `generator`, `optimizer`) are deliberately
 # not re-exported: binding those names here would shadow the subpackages of the
 # same name and break `import proto_language.constraint.<module>`. Import them

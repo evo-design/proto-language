@@ -29,6 +29,7 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizerConfig,
 )
 from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
+from proto_language.utils.run_info import collect_run_info
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
 _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
@@ -229,6 +230,14 @@ def test_resume_ignores_run_environment_fields(tmp_path: Path) -> None:
     resumed.optimizers[0].config.verbose = True
     resumed.run(checkpoint_dir=tmp_path, resume=True)
     assert resumed.current_stage == 2
+
+
+def test_export_records_run_info(tmp_path: Path) -> None:
+    program = _make_program()
+    program.run()
+    expected = collect_run_info(["random-nucleotide-sample"])  # the generator's tools_called
+
+    assert json.loads((program.export(tmp_path / "out") / "run_info.json").read_text()) == expected
 
 
 @pytest.mark.parametrize(("kind", "last_time_step"), [("mcmc", 1), ("ga", 1), ("rejection-sampling", 4)])
