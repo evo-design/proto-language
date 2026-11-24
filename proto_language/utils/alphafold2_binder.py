@@ -43,6 +43,7 @@ from proto_tools.tools.structure_prediction.alphafold2 import (
 from pydantic import BaseModel, ConfigDict
 
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    PAE_MAXIMUM,
     AlphaFold2BinderStructureConfig,
     StructureBasedConstraintConfig,
 )
@@ -73,9 +74,11 @@ AF2_BINDER_TOOL_LOSS_ALIASES: dict[str, str] = {
 AF2_BINDER_CANONICAL_LOSS_ALIASES: dict[str, str] = {
     tool_key: canonical_key for canonical_key, tool_key in AF2_BINDER_TOOL_LOSS_ALIASES.items()
 }
-# ColabDesign's AF2 binder PAE/iPAE scale (max_error_bin); distinct from the
-# generic predictor's 31.75 Angstrom constant in structure_confidence_constraint.py.
+# ColabDesign's pae/i_pae terms divide by its max_error_bin (31 A), but AF2's expected PAE reaches
+# PAE_MAXIMUM (31.75 A). The adapter rescales those terms to PAE_MAXIMUM, so the gradient objective
+# equals the score structure-pae and structure-ipae report.
 AF2_BINDER_PAE_MAXIMUM: float = 31.0
+_PAE_RESCALE: float = AF2_BINDER_PAE_MAXIMUM / PAE_MAXIMUM
 AF2_BINDER_TOOL_OBJECTIVE_KEYS: frozenset[str] = frozenset(
     {
         "plddt",
@@ -249,8 +252,9 @@ def run_af2_binder(
 
     The tool returns one raw value and gradient per term; this restores the previous contract of
     one weighted loss, its gradient, and ColabDesign-convention per-term losses in the metrics
-    (``1 - confidence`` for pLDDT and ipTM). Three adjustments keep results equal to the
-    previous ``alphafold2-gradient`` tool:
+    (``1 - confidence`` for pLDDT and ipTM), except that ``pae``/``ipae`` are rescaled from
+    ColabDesign's 31 A to ``PAE_MAXIMUM`` so they match the structure-pae/ipae scores. Three
+    adjustments keep results equal to the previous ``alphafold2-gradient`` tool:
 
     - ``temperature`` is halved: that tool left ColabDesign's logit scale at 2.0, which this
       tool pins to 1.0, and ``softmax(2x / T)`` equals ``softmax(x / (T / 2))``.
@@ -375,6 +379,9 @@ def run_af2_binder(
             )
         elif key in _CONFIDENCE_LOSS_KEYS:
             term_loss, term_grad = 1.0 - values[0].term_value, None if grads[0] is None else -grads[0]
+        elif key in ("pae", "ipae"):
+            term_loss = values[0].term_value * _PAE_RESCALE
+            term_grad = None if grads[0] is None else grads[0] * _PAE_RESCALE
         else:
             term_loss, term_grad = values[0].term_value, grads[0]
         metrics[AF2_BINDER_TOOL_LOSS_ALIASES.get(key, key)] = term_loss
@@ -451,7 +458,7 @@ def canonical_af2_binder_metrics(output_metrics: dict[str, Any]) -> dict[str, An
 
     loss_pae = _metric_float(metrics, "loss_pae")
     if "avg_pae" not in metrics and loss_pae is not None:
-        metrics["avg_pae"] = loss_pae * AF2_BINDER_PAE_MAXIMUM
+        metrics["avg_pae"] = loss_pae * PAE_MAXIMUM
 
     loss_iplddt = _metric_float(metrics, "loss_iplddt")
     if "iplddt" not in metrics and loss_iplddt is not None:
@@ -459,7 +466,7 @@ def canonical_af2_binder_metrics(output_metrics: dict[str, Any]) -> dict[str, An
 
     loss_ipae = _metric_float(metrics, "loss_ipae")
     if "ipae" not in metrics and loss_ipae is not None:
-        metrics["ipae"] = loss_ipae * AF2_BINDER_PAE_MAXIMUM
+        metrics["ipae"] = loss_ipae * PAE_MAXIMUM
 
     return metrics
 

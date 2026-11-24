@@ -16,7 +16,6 @@ from proto_language.constraint import (
     structure_termini_distance_constraint,
 )
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
-    PAE_MAXIMUM,
     TOOL_AVAILABLE_METRICS,
     StructureBasedConstraintConfig,
     _predict_confidence_records,
@@ -28,6 +27,7 @@ from proto_language.constraint.protein_structure.structure_confidence_constraint
     structure_plddt_constraint,
     structure_ptm_constraint,
 )
+from proto_language.constraint.protein_structure.structure_constraint_config import PAE_MAXIMUM
 from proto_language.core import Sequence
 from proto_language.utils.alphafold2_binder import (
     AF2_BINDER_CONFIDENCE_LOSS_BY_METRIC,
@@ -388,7 +388,9 @@ class TestToolDispatching:
         assert tool_config.compute_gradient is False
         assert [term.id for term in tool_config.gradient_terms] == [tool_term]
         assert result.metadata["af2_loss_key"] == expected_loss
-        assert result.metadata[f"loss_{expected_loss}"] == (0.25 if expected_loss == "plddt" else 0.5)
+        # ipae's loss is rescaled from ColabDesign's 31 A to PAE_MAXIMUM, so it equals the score.
+        expected_term_loss = {"plddt": 0.25, "ipae": 0.5 * AF2_BINDER_PAE_MAXIMUM / PAE_MAXIMUM}.get(expected_loss, 0.5)
+        assert result.metadata[f"loss_{expected_loss}"] == pytest.approx(expected_term_loss)
         assert len(result.structures) == 2
 
     def test_af2_iplddt_needs_design_positions(self, protein_sequence):
