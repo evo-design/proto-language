@@ -1,6 +1,7 @@
 """Tests for GradientGuidedMutationGenerator."""
 
 import numpy as np
+import pytest
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import BaseModel
 
@@ -52,3 +53,16 @@ def test_fixed_positions_never_mutated() -> None:
         seq = seg.proposal_sequences[0].sequence
         assert seq[2] == "A"
         assert seq[0] == "C" and sum(a != "A" for a in seq) == 2
+
+
+def test_no_differentiable_constraint_explains_missing_backward() -> None:
+    from proto_language.constraint import parade_utr_activity_constraint
+
+    seg = Segment(sequence="ACGT" * 5, sequence_type="dna")
+    gen = GradientGuidedMutationGenerator(GradientGuidedMutationGeneratorConfig())
+    gen.assign(seg)
+    gen._bind_constraints(
+        [Constraint(inputs=[seg], function=parade_utr_activity_constraint, function_config={"device": "cpu"})]
+    )
+    with pytest.raises(RuntimeError, match=r"ConstraintRegistry.create\('parade-utr-activity'"):
+        gen.sample()

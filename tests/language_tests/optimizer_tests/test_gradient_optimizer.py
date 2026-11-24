@@ -1358,6 +1358,20 @@ class TestCompiledConstraints:
         assert score == 4.0
         assert any("Using grouped loss" in record.message for record in caplog.records)
 
+    def test_dual_mode_constraint_without_backward_names_the_registered_backward(self) -> None:
+        from proto_language.constraint import parade_utr_activity_constraint
+
+        seg = Segment(sequence="ACGT" * 5, sequence_type="dna")
+        con = Constraint(inputs=[seg], function=parade_utr_activity_constraint, function_config={"device": "cpu"})
+        with pytest.raises(ValueError, match=r"ConstraintRegistry.create\('parade-utr-activity'"):
+            GradientOptimizer(
+                target_segment=seg,
+                constructs=[Construct([seg])],
+                generators=[PositionWeightGenerator(PositionWeightGeneratorConfig())],
+                constraints=[con],
+                config=GradientOptimizerConfig(num_steps=1),
+            )
+
     def test_rejects_discrete_constraint_without_compiled_gradient(self) -> None:
         seg = Segment(sequence="AA", sequence_type="protein")
         con = Constraint(inputs=[seg], function=_scorer, function_config=_Cfg(), label="plain")

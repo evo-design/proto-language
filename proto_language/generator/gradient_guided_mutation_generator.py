@@ -110,10 +110,13 @@ class GradientGuidedMutationGenerator(Generator):
         )
 
         if self._providers is None:
-            usable = [c for c in self._constraints if constraint_supports_compiled_gradient(c, self.segment)[0]]
+            checks = [(c, *constraint_supports_compiled_gradient(c, self.segment)) for c in self._constraints]
+            usable = [c for c, ok, _ in checks if ok]
             if not usable:
+                reasons = "".join(f" {reason}" for _, _, reason in checks if reason)
                 raise RuntimeError(
-                    f"{type(self).__name__} found no differentiable constraint for segment '{self.segment.label}'."
+                    f"{type(self).__name__} found no differentiable constraint for segment "
+                    f"'{self.segment.label}'.{reasons}"
                 )
             self._providers = compile_gradient_providers(usable, self.segment)
         # Gradient at the one-hot current sequence: unit temperature/soft/hard weights

@@ -23,7 +23,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from proto_language.constraint.constraint_registry import ConstraintSpec
+from proto_language.constraint.constraint_registry import ConstraintRegistry, ConstraintSpec
 from proto_language.constraint.protein_structure.structure_constraint_config import gradient_structure_tool
 from proto_language.constraint.sequence_annotation.malinois_activity_constraint import (
     malinois_activity_constraint,
@@ -211,7 +211,7 @@ def compile_gradient_providers(constraints: list[Constraint], target_segment: Se
 
         objective_key = af2b.objective_key_for_constraint(constraint)
         if objective_key is None:
-            reason = af2b.unsupported_gradient_reason(constraint)
+            reason = af2b.unsupported_gradient_reason(constraint) or _missing_backward_reason(constraint)
             raise ValueError(reason or f"Constraint '{constraint.label}' does not support gradient evaluation.")
 
         config = af2b.config_for_constraint(constraint, strict=True)
@@ -346,6 +346,29 @@ def evaluate_scoring_constraints(
     return outputs
 
 
+def _missing_backward_reason(constraint: Constraint) -> str | None:
+    """Explain a dual-mode constraint built from its forward function alone.
+
+    ``Constraint(function=...)`` does not pick up the backward registered alongside that
+    function, so such a constraint is forward-only even though its key is dual-mode.
+
+    Args:
+        constraint (Constraint): Constraint without a backward or compiled gradient path.
+
+    Returns:
+        str | None: How to build the constraint with its registered backward, or ``None`` when
+            the function registers none.
+    """
+    key = ConstraintRegistry.find_key(constraint)
+    backward = ConstraintRegistry.get(key).backward if key is not None else None
+    if backward is None:
+        return None
+    return (
+        f"Constraint '{constraint.label}' was built without the backward that '{key}' registers; "
+        f"create it with ConstraintRegistry.create('{key}', ...) or pass backward={backward.__name__}."
+    )
+
+
 def constraint_supports_compiled_gradient(
     constraint: Constraint, target_segment: Segment | None = None
 ) -> tuple[bool, str | None]:
@@ -429,7 +452,7 @@ def constraint_supports_compiled_gradient(
 
     objective_key = af2b.objective_key_for_constraint(constraint)
     if objective_key is None:
-        reason = af2b.unsupported_gradient_reason(constraint)
+        reason = af2b.unsupported_gradient_reason(constraint) or _missing_backward_reason(constraint)
         if reason is not None:
             return False, reason
         return False, f"Constraint '{constraint.label}' does not support gradient evaluation."
