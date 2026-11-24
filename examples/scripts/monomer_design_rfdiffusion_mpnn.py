@@ -1,15 +1,16 @@
-"""De novo monomer design or motif scaffolding with the RFdiffusion3 + ProteinMPNN generators.
+"""De novo monomer design or motif scaffolding with the RFdiffusion + inverse-folding generators.
 
 Without ``--motif-structure`` the ``rfdiffusion-mpnn-monomer`` generator diffuses
-unconditional backbones of ``--length`` residues. With ``--motif-structure`` and ``--contig``
-the ``rfdiffusion-mpnn-motif-scaffold`` generator keeps the contig's motif residues (input
-coordinates and residue identities) and diffuses the rest; the segment length is the contig's
-total length. Either way ProteinMPNN designs each backbone's sequence (motif positions fixed),
-an ESMFold2 pLDDT constraint scores the designed sequence, and a ``RejectionSamplingOptimizer``
-keeps the most confident designs.
+unconditional RFdiffusion3 backbones of ``--length`` residues. With ``--motif-structure`` and
+``--contig`` the ``rfdiffusion-mpnn-motif-scaffold`` generator keeps the contig's motif residues
+(input coordinates and residue identities) and diffuses the rest with ``--backbone-model``
+(RFdiffusion3 or RFD4-Proteina); the segment length is the contig's total length. Either way
+the ``--inverse-folding`` model (ProteinMPNN, LigandMPNN, ESM-IF1/ProteinDPO or Caliby) designs
+each backbone's sequence (motif positions fixed), an ESMFold2 pLDDT constraint scores the
+designed sequence, and a ``RejectionSamplingOptimizer`` keeps the most confident designs.
 
-This example calls RFdiffusion3, ProteinMPNN and ESMFold2, so it requires GPU access to
-actually run; it is illustrative and is not executed in CI.
+This example calls a backbone model, an inverse-folding model and ESMFold2, so it requires
+GPU access to actually run; it is illustrative and is not executed in CI.
 
 Example:
     PYTHONPATH=$PWD/proto-tools:$PWD python examples/scripts/monomer_design_rfdiffusion_mpnn.py \
@@ -21,7 +22,16 @@ import argparse
 import logging
 from pathlib import Path
 
-from proto_tools import ProteinMPNNSampleConfig, RFdiffusion3Config
+from typing import Any
+
+from proto_tools import (
+    CalibySampleConfig,
+    ESMIF1SampleConfig,
+    LigandMPNNSampleConfig,
+    ProteinMPNNSampleConfig,
+    RFD4DesignConfig,
+    RFdiffusion3Config,
+)
 
 from proto_language import StructureBasedConstraintConfig, structure_plddt_constraint
 from proto_language.core import Constraint, Construct, Program, Segment
@@ -42,6 +52,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--length", type=int, default=70, help="Monomer length (ignored with --contig).")
     parser.add_argument("--motif-structure", type=Path, default=None, help="Structure holding the motif.")
     parser.add_argument("--contig", default=None, help="Motif contig with fixed lengths, e.g. '25,A36-55,25'.")
+    parser.add_argument(
+        "--inverse-folding", choices=["proteinmpnn", "ligandmpnn", "esm-if1", "caliby"], default="proteinmpnn"
+    )
+    parser.add_argument(
+        "--backbone-model",
+        choices=["rfdiffusion3", "rfd4"],
+        default="rfdiffusion3",
+        help="Motif scaffolding only; rfd4 does not pair with ligandmpnn.",
+    )
     parser.add_argument("--num-samples", type=int, default=8, help="Total designs to generate and score.")
     parser.add_argument("--num-results", type=int, default=2, help="Top designs to keep (highest pLDDT).")
     parser.add_argument("--device", default="cuda")
@@ -57,30 +76,37 @@ def main() -> None:
         raise SystemExit("--motif-structure and --contig must be given together.")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s")
 
-    rfdiffusion3_config = RFdiffusion3Config(device=args.device)
-    proteinmpnn_config = ProteinMPNNSampleConfig(device=args.device)
+    # Only the config of the selected inverse-folding model is used.
+    if_config_field, if_config_class = {
+        "proteinmpnn": ("proteinmpnn_config", ProteinMPNNSampleConfig),
+        "ligandmpnn": ("ligandmpnn_config", LigandMPNNSampleConfig),
+        "esm-if1": ("esm_if1_config", ESMIF1SampleConfig),
+        "caliby": ("caliby_config", CalibySampleConfig),
+    }[args.inverse_folding]
+    shared: dict[str, Any] = {
+        "inverse_folding": args.inverse_folding,
+        "rfdiffusion3_config": RFdiffusion3Config(device=args.device),
+        if_config_field: if_config_class(device=args.device),
+    }
     generator: RFdiffusionMPNNMonomerGenerator | RFdiffusionMPNNMotifScaffoldGenerator
     if args.motif_structure is not None:
         generator = RFdiffusionMPNNMotifScaffoldGenerator(
             RFdiffusionMPNNMotifScaffoldGeneratorConfig(
                 motif_structure=str(args.motif_structure),
                 contig=args.contig,
-                rfdiffusion3_config=rfdiffusion3_config,
-                proteinmpnn_config=proteinmpnn_config,
+                backbone_model=args.backbone_model,
+                rfd4_config=RFD4DesignConfig(device=args.device) if args.backbone_model == "rfd4" else None,
+                **shared,
             )
         )
         length = generator.design_length
     else:
-        generator = RFdiffusionMPNNMonomerGenerator(
-            RFdiffusionMPNNMonomerGeneratorConfig(
-                rfdiffusion3_config=rfdiffusion3_config, proteinmpnn_config=proteinmpnn_config
-            )
-        )
+        generator = RFdiffusionMPNNMonomerGenerator(RFdiffusionMPNNMonomerGeneratorConfig(**shared))
         length = args.length
     protein = Segment(length=length, sequence_type="protein", label="protein")
     generator.assign(protein)
 
-    # Re-fold the designed sequence (not the RFdiffusion3 backbone) and score its confidence.
+    # Re-fold the designed sequence (not the diffused backbone) and score its confidence.
     plddt_constraint = Constraint(
         inputs=[protein],
         function=structure_plddt_constraint,
