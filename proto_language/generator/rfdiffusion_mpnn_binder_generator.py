@@ -81,8 +81,7 @@ class RFdiffusionMPNNBinderGeneratorConfig(InverseFoldingChoiceConfig):
     epitope hotspots, and which inverse-folding model designs the sequence); the
     per-tool knobs live in nested ``rfdiffusion3_config`` and an inverse-folding config
     (``proteinmpnn_config``, ``ligandmpnn_config``, ``esm_if1_config`` or ``caliby_config``),
-    matching how constraints nest
-    tool configs (e.g. ``esmfold_config``). Only the config matching ``inverse_folding``
+    matching how constraints nest tool configs (e.g. ``esmfold_config``). Only the config matching ``inverse_folding``
     is used; it defaults to its tool default when omitted. The binder length is taken
     from the assigned segment's length, not from this config.
 
@@ -339,7 +338,7 @@ class RFdiffusionMPNNBinderGenerator(Generator):
         if len(records) < num_proposals:
             raise RuntimeError(
                 f"Binder design produced {len(records)} sequences, fewer than the {num_proposals} "
-                f"requested. Raise {self.inverse_folding}_config.num_sequences_per_structure or check "
+                f"requested. Raise {self.inverse_folding.replace('-', '_')}_config.num_sequences_per_structure or check "
                 "the RFdiffusion3 output."
             )
         records = records[:num_proposals]

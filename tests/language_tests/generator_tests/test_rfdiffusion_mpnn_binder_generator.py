@@ -426,12 +426,18 @@ class TestRFdiffusionMPNNBinderGeneratorSample:
         with pytest.raises(RuntimeError, match="no binder backbones"):
             gen.sample()
 
-    def test_fewer_designs_than_requested_raises(self, monkeypatch, sample_pdb_content: str) -> None:
+    @pytest.mark.parametrize("model", ["proteinmpnn", "ligandmpnn", "esm-if1", "caliby"])
+    def test_fewer_designs_than_requested_raises(self, monkeypatch, sample_pdb_content: str, model: str) -> None:
+        """The error names the selected model's real config field (``esm_if1_config``, not ``esm-if1_config``)."""
         captured: dict[str, Any] = {}
         _patch_tools(monkeypatch, captured, output_chain_ids=["A", "B"], base_pdb=sample_pdb_content, n_backbones=1)
-        gen = RFdiffusionMPNNBinderGenerator(RFdiffusionMPNNBinderGeneratorConfig(target_structure=sample_pdb_content))
+        gen = RFdiffusionMPNNBinderGenerator(
+            RFdiffusionMPNNBinderGeneratorConfig(target_structure=sample_pdb_content, inverse_folding=model)
+        )
         gen.assign(_binder_segment(length=5, num_proposals=3))
-        with pytest.raises(RuntimeError, match="fewer than"):
+        config_field = f"{model.replace('-', '_')}_config"
+        assert config_field in RFdiffusionMPNNBinderGeneratorConfig.model_fields
+        with pytest.raises(RuntimeError, match=rf"fewer than .* Raise {config_field}\.num_sequences_per_structure"):
             gen.sample()
 
     def test_seed_advances_across_tools(self, monkeypatch, sample_pdb_content: str) -> None:
