@@ -64,6 +64,7 @@ from proto_tools.tools.tool_registry import ToolRegistry
 from proto_tools.utils.tool_pool import ToolPool
 from pydantic import BaseModel
 
+from proto_language.core.constraint import Constraint
 from proto_language.core.generator import Generator, GeneratorInputType
 from proto_language.core.optimizer import Optimizer, derive_seeds
 from proto_language.utils.base import BaseConfig, ConfigField
@@ -554,9 +555,11 @@ class Program:
             - ``STRUCTURE``: ``generator.config.structure_inputs`` must be non-empty, or the stage must be a
               ``CyclingOptimizer`` (named pipeline or conditioning_fn supplies structures). With
               ``structure_source="proposal_structure"`` the stage must not be cycling, and the target segment
-              must be able to carry structures: its starting sequences have one, or an earlier stage (or an
-              earlier generator in the same stage) writes the segment. A missing structure still raises at
-              sample time.
+              must be able to carry structures: its starting sequences have one, the last earlier generator on
+              it keeps structures (``_preserve_structure_after_sample()``, e.g. a backbone generator), or an
+              earlier constraint on it can attach a predicted one (a registered constraint that calls a
+              ``structure_prediction`` tool, or any unregistered constraint). A missing structure still raises
+              at sample time.
             - Logits: a generator that reads ``proposal.logits`` needs them on its segment: from the segment's
               starting sequences, a stage whose ``_seeded_logits_segments()`` includes it (e.g. ``GradientOptimizer``
               seeds its target), or earlier stages whose generators all keep logits. No other generator on that segment in the same stage may clear them.
@@ -574,8 +577,8 @@ class Program:
             for segment in construct.segments
             if segment.populated_sequences
         }
-        # Segments that may carry structures going into each stage: attached to their starting sequences, or
-        # written by an earlier generator or constraint (backbone generators, structure-prediction constraints).
+        # Segments that may carry structures going into each stage: attached to their starting sequences, kept by
+        # the last generator on them, or attached by a structure-predicting constraint.
         structure_segments: set[int] = {
             id(segment)
             for construct in self.constructs
@@ -660,16 +663,45 @@ class Program:
                         f"Set segment.input_sequence, or place a prior optimizer stage that writes to it."
                     )
 
-                # (4) Mark target segments as populated so downstream STARTING_SEQUENCE checks see them, and as
-                # possibly carrying structures for later proposal-structure generators.
+                # (4) Mark target segments as populated so downstream STARTING_SEQUENCE checks see them. sample()
+                # clears proposal structures unless the generator keeps them, as it does logits.
                 for target in target_segments:
                     populated_segments.add(id(target))
-                    structure_segments.add(id(target))
+                    if generator._preserve_structure_after_sample():
+                        structure_segments.add(id(target))
+                    else:
+                        structure_segments.discard(id(target))
 
-            # Constraints may attach predicted structures to their inputs (written after this stage's generators).
+            # Constraints run after this stage's generators and may attach predicted structures to their inputs.
             structure_segments.update(
-                id(segment) for constraint in optimizer.constraints for segment in constraint.inputs
+                id(segment)
+                for constraint in optimizer.constraints
+                if self._may_attach_structures(constraint)
+                for segment in constraint.inputs
             )
+
+    @staticmethod
+    def _may_attach_structures(constraint: Constraint) -> bool:
+        """Whether ``constraint`` can attach predicted structures to its inputs' proposals.
+
+        A registered constraint can when it calls a ``structure_prediction`` tool (its ``tools_called``).
+        An unregistered one may return structures from any function, so it is assumed to.
+
+        Args:
+            constraint (Constraint): A stage's constraint.
+
+        Returns:
+            bool: True if the constraint may attach structures.
+        """
+        from proto_language.constraint.constraint_registry import ConstraintRegistry
+
+        key = ConstraintRegistry.find_key(constraint)
+        if key is None:
+            return True
+        return any(
+            ToolRegistry.get(tool).category == "structure_prediction"
+            for tool in ConstraintRegistry.get(key).tools_called
+        )
 
     def _log_stage_results(self, stage_index: int, results: list[dict[str, Any]]) -> None:
         """Log results for a completed optimization stage."""

@@ -912,6 +912,44 @@ class TestProgramGeneratorInputs:
             num_results=2,
         )
 
+    @pytest.mark.parametrize("predicts_structure", [False, True], ids=["length-only", "structure-plddt"])
+    def test_structure_proposal_source_needs_an_earlier_stage_that_leaves_structures(self, predicts_structure):
+        """A random generator clears proposal structures, so only a structure-predicting constraint leaves one."""
+        from proto_language.constraint import (
+            StructureBasedConstraintConfig,
+            protein_length_constraint,
+            structure_plddt_constraint,
+        )
+        from proto_language.constraint.protein_quality.protein_length_constraint import ProteinLengthConfig
+
+        seg = Segment(length=10, sequence_type="protein", label="binder")
+        construct = Construct([seg])
+        stage_1 = RandomProteinGenerator(RandomProteinGeneratorConfig())
+        stage_1.assign(seg)
+        if predicts_structure:
+            scorer = Constraint(
+                inputs=[seg],
+                function=structure_plddt_constraint,
+                function_config=StructureBasedConstraintConfig(structure_tool="esmfold"),
+            )
+        else:
+            scorer = Constraint(
+                inputs=[seg],
+                function=protein_length_constraint,
+                function_config=ProteinLengthConfig(min_length=1, max_length=20),
+            )
+        stage_2 = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        stage_2.assign(seg)
+        optimizers = [
+            _rejection(construct, [stage_1], [scorer]),
+            _rejection(construct, [stage_2], [_protein_constraint(seg)]),
+        ]
+        if predicts_structure:
+            Program(optimizers=optimizers, num_results=2)
+        else:
+            with pytest.raises(ValueError, match="segment 'binder' has no structure at this stage"):
+                Program(optimizers=optimizers, num_results=2)
+
     def test_structure_proposal_source_under_cycling_raises(self):
         """CyclingOptimizer passes its own structure inputs, which proposal structures would contradict."""
         seg = Segment(length=10, sequence_type="protein")
