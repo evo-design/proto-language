@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ValidationError
 
 from proto_language.core import Constraint
 
@@ -27,6 +28,35 @@ def _sum_weights_by_objective_key(weighted_keys: Iterable[tuple[str, float]]) ->
     for objective_key, weight in weighted_keys:
         loss_weights[objective_key] = loss_weights.get(objective_key, 0.0) + weight
     return loss_weights
+
+
+def parse_constraint_config[ConfigT: BaseModel](
+    constraint: Constraint, config_class: type[ConfigT], *, strict: bool = False
+) -> ConfigT | None:
+    """Return a constraint's ``function_config`` as ``config_class``, the shared body of each provider's ``config_for_constraint``.
+
+    A constraint carries either a config object or a dict from serialized program construction.
+    Support checks keep ``strict=False``, so a config of another kind returns ``None``; execution
+    paths pass ``strict=True`` to keep field-level validation errors.
+
+    Args:
+        constraint (Constraint): Constraint whose ``function_config`` to parse.
+        config_class (type[ConfigT]): Config model the provider expects.
+        strict (bool): If True, re-raise parse errors instead of returning ``None``.
+
+    Returns:
+        ConfigT | None: The parsed config, or ``None`` if it is absent or does not parse.
+    """
+    config = constraint.function_config
+    if isinstance(config, config_class):
+        return config
+    if isinstance(config, dict):
+        try:
+            return config_class(**config)
+        except (TypeError, ValidationError):
+            if strict:
+                raise
+    return None
 
 
 def raise_for_failed_tool_output(output: Any, label: str) -> None:

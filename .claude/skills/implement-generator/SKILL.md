@@ -73,7 +73,7 @@ Each generator declares its `input_type` via a classvar. The Program-build valid
 |---|---|---|
 | `STARTING_SEQUENCE` | `mutation`, or **unconditional / de-novo** | `segment.proposal_sequences[].sequence` (from `segment.input_sequence` or prior stage); base validator raises if empty **unless** the generator sets `allows_empty_starting_sequence = True` (then it generates from an empty length-only segment — the de-novo case, as `RandomProteinGenerator` does) |
 | `PROMPT` | `autoregressive` | `config.prompts` or `_sample(prompts=...)` from CyclingOptimizer |
-| `STRUCTURE` | `inverse_folding` | `config.structure_inputs` or `_sample(structure_inputs=...)` from CyclingOptimizer; segment seeded with `'X' * length` if no prior sequence |
+| `STRUCTURE` | `inverse_folding` | `config.structure_inputs`, `_sample(structure_inputs=...)` from CyclingOptimizer, or with `structure_source="proposal_structure"` each proposal's attached `structure` (from an earlier stage); segment seeded with `'X' * length` if no prior sequence |
 | `LOGITS` | `gradient` | `segment.proposal_sequences[].logits` from a prior `GradientOptimizer` stage |
 
 For concrete examples per category, use `GeneratorRegistry.list_all()` and filter on `spec.input_type`.
@@ -157,6 +157,7 @@ Generators do NOT implement batching loops. The tool layer owns all batching log
 2. Generator config stores `batch_size` — passed through to tool config unchanged
 3. Never write a batching loop in a generator — the tool handles chunking internally
 4. Inverse folding special case (e.g., ProteinMPNN): When one structure generates N sequences, `batch_size` controls sequences per forward pass. When N structures each generate 1 sequence, `batch_size` is forced to 1 by the generator.
+   Name a knob after what the tool batches: Caliby's tool `batch_size` counts conformers, so `CalibyGenerator` exposes it as `conformer_batch_size` and leaves `Generator.batch_size` at 1.
 
 ## Documentation
 
@@ -191,6 +192,7 @@ Copy this and check off as you go:
 - [ ] `@final` decorator on class
 - [ ] `input_type` classvar set to the right `GeneratorInputType` value
 - [ ] If the generator takes dynamic conditioning data via `CyclingOptimizer`, the conditioning kwarg is the **first non-self positional argument** of `_sample()` (`prompts` for autoregressive, `structure_inputs` for inverse folding)
+- [ ] `STRUCTURE` generators: config inherits `StructureSourceConfig` and `_sample()` gets its inputs from `resolve_structure_inputs()` (`proto_language/generator/structure_source.py`), so `structure_source="proposal_structure"` works without a per-generator copy; add the generator to `tests/language_tests/generator_tests/test_structure_source.py`
 - [ ] `__init__` calls `super().__init__()`
 - [ ] `assign()` calls `super().assign(segments)` first (only if overriding)
 - [ ] `_sample()` calls `self._validate_generator()` first

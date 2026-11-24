@@ -45,6 +45,54 @@ program = Program(optimizers=[opt1, opt2], num_results=5)
 program.run()
 ```
 
+## Multi-Stage: Backbones Then Inverse Folding
+
+Redesign the structures an earlier stage attached to each proposal (`Sequence.structure`), e.g.
+RFdiffusion3 binder backbones, with any structure-input generator (`proteinmpnn`,
+`proteinmpnn-homooligomer`, `ligandmpnn`, `fampnn`, `esm-if1`, `caliby`) by setting
+`structure_source="proposal_structure"` and leaving `structure_inputs` unset. Each proposal is
+designed on its own structure; `output_chain_id` names the chain the segment designs (inferred
+when the structure has one protein chain; `proteinmpnn-homooligomer` ties every protein chain),
+and the other chains stay fixed as context. A proposal without a structure, or whose chain does
+not match the segment length, raises.
+
+```python
+binder = Segment(length=60, sequence_type="protein", label="binder")
+target = Segment(sequence=target_seq, sequence_type="protein", label="target")
+construct = Construct([binder, target])
+
+# Stage 1: backbones (rfdiffusion-mpnn-binder writes each target+binder complex to proposal.structure;
+# the binder is the last chain, "B" for a one-chain target).
+gen1 = RFdiffusionMPNNBinderGenerator(RFdiffusionMPNNBinderGeneratorConfig(target_structure=target_pdb, target_chains=["A"]))
+gen1.assign(binder)
+opt1 = RejectionSamplingOptimizer(constructs=[construct], generators=[gen1], constraints=[cheap_binder_constraint],
+                                  config=RejectionSamplingOptimizerConfig(num_samples=8, num_results=8))
+
+# Stage 2: redesign every stage-1 backbone (2 designs each), refold, keep the best.
+gen2 = ESMIF1Generator(ESMIF1GeneratorConfig(structure_source="proposal_structure", output_chain_id="B", temperature=0.1))
+gen2.assign(binder)
+plddt = Constraint(inputs=[binder], function=structure_plddt_constraint,
+                   function_config=StructureBasedConstraintConfig(structure_tool="esmfold2"))
+opt2 = RejectionSamplingOptimizer(constructs=[construct], generators=[gen2], constraints=[plddt],
+                                  config=RejectionSamplingOptimizerConfig(num_samples=16, num_results=8))
+Program(optimizers=[opt1, opt2], num_results=8).run()
+```
+
+The generator reads whatever structure each proposal carries **when it samples**:
+
+- Use `RejectionSamplingOptimizer` for stage 2: every batch restarts from the stage's starting pool, so each
+  design is on a stage-1 structure. Iterative optimizers (MCMC) sample from their current results, and a
+  structure-prediction constraint (e.g. `structure-plddt`) replaces `proposal.structure` with its prediction,
+  so later steps redesign the refolded structure instead of the original backbone.
+- Do not let a stage-1 structure-prediction constraint score the backbone segment, for the same reason: the
+  stage-2 generator would then design on the prediction, not the backbone.
+- For homo-oligomer backbones (e.g. `rfdiffusion-mpnn-homooligomer`) use `proteinmpnn-homooligomer`, which ties
+  every protomer chain. A single-chain generator with `output_chain_id` designs that chain against the other
+  protomers' existing sequences; mirrored onto tied segments, the protomers no longer match the context they were
+  designed in, and the assembly can refold with a different interface even when each protomer folds.
+- Structures travel through stage handoff, `serialize_state()`/`restore_state()` and checkpoints, so a
+  resumed run designs on the same structures. Not under `CyclingOptimizer`, which passes its own structures.
+
 ## Program-Level `num_results`
 
 Set `num_results` on Program to provide a default for all optimizers. Each optimizer resolves its result count as: **config num_results > program num_results > error**.
@@ -59,11 +107,13 @@ program = Program(optimizers=[opt1, opt2], num_results=5)
 
 ## Checkpoints, Deadline, and Plateau Stop
 
-`run(checkpoint_dir=...)` keeps the latest completed stage in `stage_{i}.json`; `resume=True` continues after it (same program and seed). `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively, and `plateau_patience` / `plateau_min_delta` (MCMC, GA, CMA-ES, cycling, gradient, rejection sampling, MAP-Elites, surrogate) end a stage once the best energy stops improving. Semantics: `notes/error-handling.md` (Time Limits); files: `notes/filesystem.md` (Checkpoints); what a seed reproduces on resume: `notes/seeding.md`. `run(device="modal")` sends GPU tool calls to Modal; local runs keep workers warm in a `ToolPool`, and programs that alternate GPU tools can reload models every iteration (`notes/execution.md`).
+`run(checkpoint_dir=...)` keeps the latest completed stage in `stage_{i}.json`; `resume=True` continues after it (same program and seed). For a stage too long for one job, set `checkpoint_interval=N` on its config (MCMC, GA, rejection sampling, where a rejection-sampling iteration is one proposal batch): the stage is also checkpointed every N iterations (`stage_{i}_iter_{k}.json`), and resume continues it from there with the same seeds as an uninterrupted run. Other optimizers refuse the field with a reason. `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively, and `plateau_patience` / `plateau_min_delta` (MCMC, GA, CMA-ES, cycling, gradient, rejection sampling, MAP-Elites, surrogate) end a stage once the best energy stops improving. Semantics: `notes/error-handling.md` (Time Limits); files: `notes/filesystem.md` (Checkpoints); what a seed reproduces on resume: `notes/seeding.md`. `run(device="modal")` sends GPU tool calls to Modal; local runs keep workers warm in a `ToolPool`, and programs that alternate GPU tools can reload models every iteration (`notes/execution.md`).
 
 ```python
 program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)  # TimeoutError if not finished
-program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages
+program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages, continues a mid-stage checkpoint
+
+MCMCOptimizerConfig(num_results=1, num_steps=5000, checkpoint_interval=100)  # a preempted job loses < 100 steps
 
 MCMCOptimizerConfig(num_results=1, num_steps=5000, plateau_patience=500)
 ```
@@ -272,3 +322,23 @@ Program([optimizer], num_results=20, seed=0).run()
 ```
 
 Dual-mode constraints (any registered with both forward and `backward=`) can be reused in a downstream MCMC stage without re-registration; the optimizer selects the gradient or discrete callable automatically.
+
+Structure constraints have no `backward=` of their own; the constraint compiler differentiates them when `structure_tool` names a gradient backend: `esmfold` (pLDDT, pTM, PAE), `alphafold2_binder` (binder against a target), `alphafold2_hallucination` (one chain from scratch) or `alphafold2_fixbb` (a sequence for a reference backbone). Constraints on the same segment and backend config share one tool call per step. The single-chain backends take one protein input; fixbb's segment must have one residue per residue of `reference_chain`:
+
+```python
+from proto_language import StructureBasedConstraintConfig, structure_distogram_cce_constraint, structure_plddt_constraint
+from proto_language.constraint.protein_structure.structure_constraint_config import AF2ReferenceStructureConstraintConfig
+
+fixbb = {"structure_tool": "alphafold2_fixbb",
+         "alphafold2_fixbb_config": {"reference_pdb": "backbone.pdb", "reference_chain": "A"}}
+constraints = [
+    Constraint(inputs=[segment], function=structure_distogram_cce_constraint,
+               function_config=AF2ReferenceStructureConstraintConfig(**fixbb), weight=1.0),
+    Constraint(inputs=[segment], function=structure_plddt_constraint,
+               function_config=StructureBasedConstraintConfig(**fixbb), weight=0.1),
+]
+```
+
+Which constraint accepts which backend is its config's `structure_tool` Literal: contact and helix take all three AF2 backends; radius of gyration, termini distance and beta strand take binder and hallucination; distogram CCE takes binder and fixbb; pTM is forward-only on the design backends.
+
+Fixbb as a gradient objective is experimental: from a random start it settles in local minima far from the native (random-level sequence recovery in testing). For a sequence on a known backbone, use the ProteinMPNN or LigandMPNN generators, and use fixbb's distogram CCE as a forward score of how well a sequence folds into the reference.

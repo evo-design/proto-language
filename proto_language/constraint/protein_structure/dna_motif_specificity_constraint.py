@@ -71,6 +71,8 @@ class _BaseDNAMotifSpecificityConfig(StructureBasedConstraintConfig):
         rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
     """
 
     target_motif: str = ConfigField(
@@ -187,6 +189,8 @@ class NAMPNNMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
         rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
@@ -222,6 +226,8 @@ class DeepPBSMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
         alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
         rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """

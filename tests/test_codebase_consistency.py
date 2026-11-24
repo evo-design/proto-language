@@ -18,7 +18,9 @@ from proto_tools import ToolRegistry
 from proto_tools.utils import BaseConfig as ToolsBaseConfig
 
 from proto_language.constraint import ConstraintRegistry
+from proto_language.core import GeneratorInputType
 from proto_language.generator import GeneratorRegistry
+from proto_language.generator.structure_source import StructureSourceConfig
 from proto_language.optimizer import OptimizerRegistry
 from proto_language.utils.base import BaseConfig as LanguageBaseConfig
 
@@ -121,19 +123,36 @@ def test_tools_called_are_registered(component_key: str, tool_key: str):
     )
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [spec for spec in GeneratorRegistry.list_all() if spec.input_type == GeneratorInputType.STRUCTURE],
+    ids=lambda spec: spec.key,
+)
+def test_structure_generators_take_a_structure_source(spec):
+    """Every structure-input generator's config inherits ``StructureSourceConfig``.
+
+    ``resolve_structure_inputs`` and Program validation read ``structure_source`` from it; a
+    config without it would fail only when the generator first samples.
+    """
+    assert issubclass(spec.config_model, StructureSourceConfig), (
+        f"{spec.key}: {spec.config_model.__name__} must inherit StructureSourceConfig"
+    )
+
+
 def test_gradient_optimizer_declares_its_backends_gradient_tools():
     """The gradient optimizer's ``tools_called`` is exactly the gradient tools its compiled backends call.
 
     The list is written by hand on the decorator, so this catches a backend added to
-    ``constraint_compiler`` (or ``utils.alphafold2_binder``) without updating it.
+    ``constraint_compiler`` (or ``utils.alphafold2_binder`` / ``utils.alphafold2_design``) without updating it.
     """
     import importlib
     import pkgutil
 
     import proto_language.optimizer.constraint_compiler as compiler_pkg
     import proto_language.utils.alphafold2_binder as alphafold2_binder
+    import proto_language.utils.alphafold2_design as alphafold2_design
 
-    modules = [alphafold2_binder]
+    modules = [alphafold2_binder, alphafold2_design]
     modules += [
         importlib.import_module(f"{compiler_pkg.__name__}.{info.name}")
         for info in pkgutil.iter_modules(compiler_pkg.__path__)
@@ -171,7 +190,8 @@ def test_structure_tool_choices_are_in_tools_called():
 
     Configs narrow ``structure_tool`` to the predictors a constraint can run, so the choices are the
     contract: ``auto`` can resolve to ESMFold2 or (for ligand chains) Boltz-2, a predictor to its
-    ``-prediction`` tool, and the AF2 binder backend to its de novo or template-redesign gradient tool.
+    ``-prediction`` tool, the AF2 binder backend to its de novo or template-redesign gradient tool, and
+    each AF2 single-chain design backend to its own gradient tool.
     """
     from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
 
@@ -181,6 +201,10 @@ def test_structure_tool_choices_are_in_tools_called():
     )
 
     af2_binder_tools = {"alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"}
+    af2_design_tools = {
+        "alphafold2_hallucination": "alphafold2-hallucination-gradient",
+        "alphafold2_fixbb": "alphafold2-fixbb-gradient",
+    }
     # The distogram loss compares against a binder template, so only the redesign tool can run.
     only_redesign = {"structure-distogram-cce"}
     checked, missing = [], {}
@@ -195,6 +219,8 @@ def test_structure_tool_choices_are_in_tools_called():
             expected |= {f"{tool}-prediction" for tool in predictors if tool in SP_TOOL_MAP}
             if choice == "alphafold2_binder":
                 expected |= {"alphafold2-binder-redesign-gradient"} if spec.key in only_redesign else af2_binder_tools
+            if choice in af2_design_tools:
+                expected.add(af2_design_tools[choice])
         if expected - set(spec.tools_called):
             missing[spec.key] = sorted(expected - set(spec.tools_called))
     assert {"protein-dna-ipsae", "structure-rmsd", "structure-plddt", "structure-contact"} <= set(checked)

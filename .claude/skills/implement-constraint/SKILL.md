@@ -161,6 +161,7 @@ def my_constraint(
 | `supported_sequence_types` | `list[str]` | Yes | Non-empty list from: `"dna"`, `"rna"`, `"protein"`, `"ligand"` |
 | `input_labels` | `list[str \| InputSlot] \| None` | No | Default `["Sequence"]`. Strings for plain labels (`["Query", "Reference"]`), or `InputSlot(label=..., requires_logits=True, requires_structure=True)` for per-slot swap-detection. Use `None` for any number of interchangeable inputs |
 | `requires_generators` | `list[str] \| None` | No | Generator registry keys required in the same optimizer stage. Validated at construction time |
+| `attaches_structures` | `bool` | No | Set when the constraint returns proposal structures without calling a `structure_prediction` tool (e.g. packing onto a scaffold), so `Program` validation lets a later `structure_source="proposal_structure"` generator read them. Default `False` |
 | `backward` | `Callable \| None` | No | Gradient callable: `(input_sequences, *, config, **kwargs) -> list[GradientConstraintOutput]` |
 | `backward_config` | `Type[BaseModel] \| None` | No | Separate config class for backward callable. If `None`, uses `config` |
 
@@ -255,7 +256,7 @@ def my_forward(
 
 **Canonical use case: AF2 binder design.** The forward callable scores designed binders via AlphaFold2 + interface contact loss; the backward callable computes gradients through the same AF2 fold (`compute_gradient=True`). Both paths share one config — only `soft`, `hard`, and `compute_gradient` differ between modes. For working dual-mode constraints in the repo, grep for `backward=` under `proto_language/constraint/`; use `ConstraintRegistry.list_all()` and filter on `spec.mode == "dual"` at runtime.
 
-**Consuming proto-tools gradient tools.** Gradient tools take candidates in `inputs=[...]` and return one `results[i]` per candidate, each holding raw per-quantity `terms[j]` (`term_value`, `gradient`) plus `metrics`. No weight, direction or loss shaping is folded in: request the terms you need via the config's `gradient_terms` (with selectors such as AF2 `positions`), then build the constraint's loss with `proto_tools.utils.gradient.objectives.compose_terms` and goals (`SigmoidGoal`, `MinimizeGoal`, ...), or the explicit chain rule, so the reported score and gradient stay consistent. See `utils/alphafold2_binder.py` and the PARADE constraints for worked examples.
+**Consuming proto-tools gradient tools.** Gradient tools take candidates in `inputs=[...]` and return one `results[i]` per candidate, each holding raw per-quantity `terms[j]` (`term_value`, `gradient`) plus `metrics`. No weight, direction or loss shaping is folded in: request the terms you need via the config's `gradient_terms` (with selectors such as AF2 `positions`), then build the constraint's loss with `proto_tools.utils.gradient.objectives.compose_terms` and goals (`SigmoidGoal`, `MinimizeGoal`, ...), or the explicit chain rule, so the reported score and gradient stay consistent. See `utils/alphafold2_binder.py`, `utils/alphafold2_design.py` (hallucination and fixbb) and the PARADE constraints for worked examples.
 
 ## Scoring Convention
 

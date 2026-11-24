@@ -14,15 +14,16 @@ from proto_tools import (
     Structure,
     run_ligandmpnn_sample,
 )
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
 from proto_language.generator.mpnn_mutation_generator import LIGANDMPNN_DEFAULT_CHECKPOINT
-from proto_language.utils.base import BaseConfig, ConfigField
+from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.utils.base import ConfigField
 
 
-class LigandMPNNGeneratorConfig(BaseConfig):
+class LigandMPNNGeneratorConfig(StructureSourceConfig):
     """Configuration object for LigandMPNNGenerator.
 
     This class defines configuration parameters for the LigandMPNN generator, which
@@ -37,6 +38,10 @@ class LigandMPNNGeneratorConfig(BaseConfig):
     - Cofactor-dependent protein design
 
     Attributes:
+        structure_source (StructureSource): ``"configured_structure_inputs"`` (default) designs on
+            ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
+            structure, redesigning only ``output_chain_id`` with the other chains (and any
+            ligands) fixed as context. ``structure_inputs`` must then be unset.
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) with per-structure
             design constraints. Each ``InverseFoldingStructureInput`` bundles a structure with optional
             ``chains_to_redesign`` and ``fixed_positions`` specific to that structure.
@@ -59,6 +64,10 @@ class LigandMPNNGeneratorConfig(BaseConfig):
             - A single ``InverseFoldingStructureInput`` object
             - A list of strings or ``InverseFoldingStructureInput`` objects
             - A list of dicts with ``structure``, ``chains_to_redesign``, ``fixed_positions`` keys
+
+        output_chain_id (str | None): With ``structure_source="proposal_structure"``, the chain of
+            each proposal's structure to redesign; inferred when it has one protein chain. Leave
+            unset with configured inputs (select chains with ``chains_to_redesign`` there).
 
         implementation (LigandMPNNImplementation): Which LigandMPNN code runs:
             ``"foundry"`` (default) or ``"original"``, the upstream code, which
@@ -150,6 +159,11 @@ class LigandMPNNGeneratorConfig(BaseConfig):
         title="Structure Inputs",
         description="Structure(s) with optional chains_to_redesign and fixed_positions constraints.",
     )
+    output_chain_id: str | None = ConfigField(
+        default=None,
+        title="Output Chain",
+        description="Chain of each proposal's structure to redesign (structure_source='proposal_structure').",
+    )
     implementation: LigandMPNNImplementation = ConfigField(
         default="foundry",
         title="Implementation",
@@ -233,6 +247,16 @@ class LigandMPNNGeneratorConfig(BaseConfig):
                 raise ValueError(f"Unsupported structure_inputs item type: {type(item)}")
         return result
 
+    @model_validator(mode="after")
+    def check_output_chain_id(self) -> "LigandMPNNGeneratorConfig":
+        """Reject ``output_chain_id`` with configured inputs, which select chains themselves."""
+        if self.output_chain_id is not None and self.structure_source == "configured_structure_inputs":
+            raise ValueError(
+                "LigandMPNN output_chain_id applies to structure_source='proposal_structure'; with "
+                "structure_inputs, set chains_to_redesign instead."
+            )
+        return self
+
 
 @generator(
     key="ligandmpnn",
@@ -287,6 +311,7 @@ class LigandMPNNGenerator(Generator):
         self.config = config
 
         self.structure_inputs = config.structure_inputs
+        self.output_chain_id = config.output_chain_id
         self.implementation = config.implementation
         self.temperature = config.temperature
         self.excluded_amino_acids = config.excluded_amino_acids
@@ -307,19 +332,18 @@ class LigandMPNNGenerator(Generator):
                 ``Structure`` objects, file paths, or ``InverseFoldingStructureInput`` objects.
                 If provided, generates one sequence per structure. If None, uses
                 config structure_inputs (single structure generates num_proposals
-                sequences, multiple structures generate one sequence each).
+                sequences, multiple structures generate one sequence each), or with
+                ``structure_source="proposal_structure"`` each proposal's attached structure.
 
         Raises:
-            ValueError: If no structure_inputs provided and none configured.
+            ValueError: If no structure_inputs provided and none configured, or a proposal
+                structure is missing or does not match the segment.
         """
         self._validate_generator()
         num_proposals = self.segment.num_proposals
 
-        # Normalize and use provided structure_inputs, or fall back to config
-        sampling_structure_inputs = (
-            LigandMPNNGeneratorConfig.normalize_structure_inputs(structure_inputs)
-            if structure_inputs is not None
-            else self.structure_inputs
+        sampling_structure_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(
+            self, structure_inputs
         )
 
         if sampling_structure_inputs is None:

@@ -147,6 +147,7 @@ class GradientOptimizerConfig(PlateauStopConfig):
         min_lr_scale (float): Floor for effective LR scale.
         tracking_interval (int): Steps between progress snapshots.
         track_proposals (bool): Record per-proposal results in history.
+        checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
         save_best (bool): Return the lowest-loss result instead of the last iteration; costs one extra
@@ -411,11 +412,13 @@ class GradientOptimizerConfig(PlateauStopConfig):
     label="Gradient Optimizer",
     config=GradientOptimizerConfig,
     description="Continuous, differentiable optimization: represents the sequence as per-position residue logits and descends them with SGD or Adam using gradients backpropagated through differentiable constraints, annealing from a soft probabilistic sequence to a hard discrete one.",
-    # Backward passes of the compiled ESMFold, AF2 binder and Malinois providers (constraint_compiler/).
+    # Backward passes of the compiled ESMFold, AF2 binder/hallucination/fixbb and Malinois providers.
     tools_called=[
         "esmfold-gradient",
         "alphafold2-binder-gradient",
         "alphafold2-binder-redesign-gradient",
+        "alphafold2-hallucination-gradient",
+        "alphafold2-fixbb-gradient",
         "malinois-gradient",
     ],
     compatible_generators=["position-weight"],
@@ -504,6 +507,7 @@ class GradientOptimizer(Optimizer):
     # Class attribute required by OptimizerRegistry
     config_class = GradientOptimizerConfig
     config: GradientOptimizerConfig
+    _mid_stage_checkpoint_refusal = "its learning-rate optimizer state and save_best buffers are not serialized"
     _supports_early_stop = True
 
     def __init__(

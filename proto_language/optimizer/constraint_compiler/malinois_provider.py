@@ -21,7 +21,6 @@ from proto_tools import (
     run_malinois_score,
 )
 from proto_tools.utils import SigmoidGoal, compose_terms
-from pydantic import ValidationError
 
 from proto_language.constraint.sequence_annotation.malinois_activity_constraint import (
     MalinoisActivityCellType,
@@ -36,6 +35,7 @@ from proto_language.optimizer.constraint_compiler.base import (
     EffectiveWeight,
     GradientProvider,
     GradientProviderOutput,
+    parse_constraint_config,
     raise_for_failed_tool_output,
 )
 
@@ -162,23 +162,9 @@ def objective_key_for_constraint(constraint: Constraint) -> str | None:
     return None
 
 
-def config_for_constraint(
-    constraint: Constraint,
-    *,
-    strict: bool = False,
-) -> MalinoisActivityConfig | None:
-    """Parse a constraint's Malinois config into the canonical config model."""
-    config = constraint.function_config
-    if isinstance(config, MalinoisActivityConfig):
-        return config
-    if isinstance(config, dict):
-        try:
-            return MalinoisActivityConfig(**config)
-        except (TypeError, ValidationError):
-            if strict:
-                raise
-            return None
-    return None
+def config_for_constraint(constraint: Constraint, *, strict: bool = False) -> MalinoisActivityConfig | None:
+    """Parse a constraint's Malinois config (``parse_constraint_config``); ``strict`` re-raises parse errors."""
+    return parse_constraint_config(constraint, MalinoisActivityConfig, strict=strict)
 
 
 def missing_config_message(constraint: Constraint) -> str:
