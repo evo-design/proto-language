@@ -15,6 +15,7 @@ chain each constraint scores, so the input need not be chain A.
 Constraints:
 - dssp-secondary-structure: DSSP helix/sheet/loop percentages of one chain vs. target ranges.
 - pyrosetta-sap: PyRosetta Spatial Aggregation Propensity of one chain (solubility proxy).
+- pyrosetta-energy: PyRosetta total energy per residue of one chain.
 - pdockq2: pDockQ2 interface quality of a multi-chain complex (needs its PAE matrix).
 
 Examples:
@@ -43,6 +44,11 @@ from proto_tools.tools.structure_scoring.dssp.dssp import (
     run_dssp_secondary_structure,
 )
 from proto_tools.tools.structure_scoring.pdockq2.pdockq2 import PDockQ2Config, PDockQ2Input, run_pdockq2
+from proto_tools.tools.structure_scoring.pyrosetta.pyrosetta_energy import (
+    PyRosettaEnergyConfig,
+    PyRosettaEnergyInput,
+    run_pyrosetta_energy,
+)
 from proto_tools.tools.structure_scoring.pyrosetta.pyrosetta_sap import (
     PyRosettaSAPConfig,
     PyRosettaSAPInput,
@@ -284,6 +290,125 @@ def pyrosetta_sap_constraint(
         sap = float(metrics.sap_score)
         score = min(MAX_ENERGY, max(MIN_ENERGY, sap / config.max_sap_score))
         results.append(ConstraintOutput(score=score, metadata={"sap_score": sap, "sap_chain": chain}))
+    return results
+
+
+# ============================================================================
+# pyrosetta-energy
+# ============================================================================
+
+
+class PyRosettaEnergyConstraintConfig(BaseConfig):
+    """Config for the PyRosetta total-energy constraint.
+
+    Energies are in Rosetta Energy Units (REU), lower is better. ``total_energy`` grows with
+    chain length, so the constraint scores it per residue. Values depend on the score function
+    and on whether the structure was relaxed, so tune the thresholds per design setup.
+    Unlike the bare ``pyrosetta-energy`` tool, the constraint runs FastRelax before scoring by
+    default: attached structures are predicted, and the proto-tools README recommends relaxing raw
+    predicted structures because their steric clashes can dominate the energy.
+
+    Attributes:
+        chain (str | None): Chain to score in the attached structure; ``None`` uses the chain
+            whose sequence equals the input sequence. Only that chain is passed to PyRosetta, so a
+            binder cut from a binder-target complex is scored as if isolated.
+        desired_energy_per_residue (float): Energy per residue (REU) at or below which the score is 0.
+        tolerance (float): REU per residue above ``desired_energy_per_residue`` at which the score
+            reaches 1; the score rises linearly in between.
+        pyrosetta_config (PyRosettaEnergyConfig): PyRosetta energy settings: score function and the
+            FastRelax pre-pass (``pre_relax_structures``, on by default here; set it ``False`` to
+            score the attached structure as given).
+    """
+
+    chain: str | None = ConfigField(
+        default=None,
+        title="Chain",
+        description="Chain to score in the attached structure; None uses the chain matching the input.",
+    )
+    desired_energy_per_residue: float = ConfigField(
+        default=-2.0,
+        title="Desired REU per Residue",
+        description="Energy per residue (REU) at or below which the score is 0.",
+    )
+    tolerance: float = ConfigField(
+        default=2.0,
+        gt=0.0,
+        title="Tolerance (REU per Residue)",
+        description="REU per residue above the desired value at which the score reaches 1.",
+    )
+    pyrosetta_config: PyRosettaEnergyConfig = ConfigField(
+        default_factory=lambda: PyRosettaEnergyConfig(pre_relax_structures=True),
+        title="PyRosetta Config",
+        description="PyRosetta energy configuration (score function, FastRelax pre-pass on by default).",
+    )
+
+
+@constraint(
+    key="pyrosetta-energy",
+    label="PyRosetta Energy",
+    config=PyRosettaEnergyConstraintConfig,
+    description="Penalize high Rosetta total energy per residue of one chain of an attached structure",
+    uses_gpu=False,
+    tools_called=["pyrosetta-energy"],
+    category="protein_structure",
+    supported_sequence_types=["protein"],
+    input_labels=[InputSlot(label="Structure Carrier", requires_structure=True)],
+)
+def pyrosetta_energy_constraint(
+    input_sequences: list[tuple[Sequence, ...]],
+    config: PyRosettaEnergyConstraintConfig,
+) -> list[ConstraintOutput]:
+    """Score one chain's Rosetta total energy per residue (lower is more favourable).
+
+    ``chain`` is cut out of the attached structure (``Structure.select_chain``) and scored
+    alone, so other chains add no energy. With ``e`` the total energy divided by the number of
+    scored residues, the score is ``clip((e - desired_energy_per_residue) / tolerance, 0, 1)``.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): Per-proposal 1-tuples whose
+            sequence carries an attached ``Structure``.
+        config (PyRosettaEnergyConstraintConfig): Chain, per-residue target and PyRosetta settings.
+
+    Returns:
+        list[ConstraintOutput]: Per-proposal score in ``[0, 1]`` with ``total_energy`` /
+            ``energy_per_residue`` / ``energy_terms`` / ``energy_chain`` metadata.
+
+    Raises:
+        ValueError: If a proposal has no attached structure, or a stale or unrelated one.
+
+    Examples:
+        >>> from proto_language.core import Constraint, Segment
+        >>> protein = Segment(length=80, sequence_type="protein")
+        >>> energy = Constraint(
+        ...     inputs=[protein],
+        ...     function=pyrosetta_energy_constraint,
+        ...     function_config={"desired_energy_per_residue": -2.5},
+        ... )
+    """
+    if not input_sequences:
+        return []
+    attached = _attached(input_sequences, "pyrosetta-energy")
+    chains = [config.chain or matching[0] for _, matching in attached]
+    output = run_pyrosetta_energy(
+        PyRosettaEnergyInput(
+            inputs=[
+                ScoringStructureInput(structure=s.select_chain(c)) for (s, _), c in zip(attached, chains, strict=True)
+            ]
+        ),
+        config.pyrosetta_config,
+    )
+    results: list[ConstraintOutput] = []
+    for metrics, chain in zip(output.results, chains, strict=True):
+        total = float(metrics.total_energy)
+        per_residue = total / len(metrics.per_residue)
+        excess = (per_residue - config.desired_energy_per_residue) / config.tolerance
+        metadata: dict[str, Any] = {
+            "total_energy": total,
+            "energy_per_residue": per_residue,
+            "energy_terms": metrics.energy_terms,
+            "energy_chain": chain,
+        }
+        results.append(ConstraintOutput(score=min(MAX_ENERGY, max(MIN_ENERGY, excess)), metadata=metadata))
     return results
 
 
