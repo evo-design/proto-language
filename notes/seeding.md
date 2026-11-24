@@ -56,9 +56,13 @@ An unseeded program reproduces nothing. `Program.run(checkpoint_dir=...)` warns 
 
 ## Resume
 
-Checkpoints are per stage (`notes/filesystem.md`, Checkpoints). The fingerprint compares the program seed and leaves out component `seed`/`seeds` fields (`_FINGERPRINT_EXCLUDED_FIELDS`, `proto_language/core/program.py`), since each stage rewrites them from the program seed. Without a program seed, a changed component seed is not detected.
+Checkpoints are written per completed stage and, with `checkpoint_interval`, every N iterations within a stage (`notes/filesystem.md`, Checkpoints). The fingerprint compares the program seed and leaves out component `seed`/`seeds` fields (`_FINGERPRINT_EXCLUDED_FIELDS`, `proto_language/core/program.py`), since each stage rewrites them from the program seed. Without a program seed, a changed component seed is not detected.
 
-A resumed run restores the last completed stage's results and runs the next stage from its start. That stage's optimizer seed was derived in `Program.__init__`, and `_reset_seed_state` restarts its streams, so it makes the same tool calls as the uninterrupted run (`test_resume_after_stage_one_reproduces_uninterrupted_run`). The limits above still apply. GPU noise can make the two runs diverge. A resume on a node with a different GPU count also splits stochastic calls differently, and `device` is excluded from the fingerprint, so this mismatch is not reported.
+A resumed run restores the last completed stage's results and runs the next stage from its start. That stage's optimizer seed was derived in `Program.__init__`, and `_reset_seed_state` restarts its streams, so it makes the same tool calls as the uninterrupted run (`test_resume_after_stage_one_reproduces_uninterrupted_run`).
+
+A resume from a mid-stage checkpoint (`stage_{i}_iter_{k}.json`) cannot restart the streams: the uninterrupted run had advanced them through `k` iterations. The checkpoint stores their positions instead: the optimizer `_rng` state (`random.Random.getstate()`), each generator's `_next_seed` stream state, and each constraint's `_evaluation_seed_offset` cursors (seeds written into constraint configs are fixed per run and are rewritten by `_reset_seed_state`). `_restore_mid_stage_state` sets them after `_reset_seed_state`, so iteration `k + 1` draws the seeds the uninterrupted run drew there (`test_resume_mid_stage_reproduces_uninterrupted_run`, which also checks every stream's final state). Run state a checkpoint cannot capture is refused up front: optimizers that build an RNG inside `run()` (gradient, CMA-ES, surrogate) or keep other unsaved state refuse `checkpoint_interval`, as does `MPNNMutationGenerator` with `rng_mode="global"`.
+
+The limits above still apply. GPU noise can make the two runs diverge. A resume on a node with a different GPU count also splits stochastic calls differently, and `device` is excluded from the fingerprint, so this mismatch is not reported.
 
 ## Authoring Rules
 

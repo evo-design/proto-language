@@ -35,6 +35,7 @@ from typing import Any, ClassVar
 
 from proto_language.core.constraint import Constraint
 from proto_language.core.segment import Segment
+from proto_language.utils.serialization import random_state_from_json, random_state_to_json
 
 logger = logging.getLogger(__name__)
 
@@ -303,6 +304,24 @@ class Generator(ABC):
         if self._rng is None:
             return None
         return self._rng.randint(0, 2**31 - 1)
+
+    def _seed_stream_state(self) -> list[Any] | None:
+        """Return the per-call seed stream's position for a mid-stage checkpoint (None if unseeded)."""
+        return random_state_to_json(self._rng)
+
+    def _restore_seed_stream_state(self, state: list[Any] | None) -> None:
+        """Continue the per-call seed stream from a ``_seed_stream_state`` capture."""
+        self._rng = random_state_from_json(state)
+
+    @property
+    def _mid_stage_checkpoint_refusal(self) -> str | None:
+        """Why this generator's run state cannot be checkpointed mid-stage, or None if it can.
+
+        The base state is the seed stream. Override when a generator keeps other state
+        across ``sample()`` calls that a resumed run could not restore. A property, unlike
+        ``Optimizer._mid_stage_checkpoint_refusal``, because the answer can depend on config.
+        """
+        return None
 
     def _validate_generator(self) -> None:
         """Validate the primary segment is ready for sampling; dispatch on ``input_type``.

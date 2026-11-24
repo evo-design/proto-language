@@ -44,6 +44,7 @@ class MAPElitesOptimizerConfig(PlateauStopConfig):
             overrides program count.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+        checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
     """
@@ -114,6 +115,7 @@ class MAPElitesOptimizer(Optimizer):
 
     config_class = MAPElitesOptimizerConfig
     config: MAPElitesOptimizerConfig
+    _mid_stage_checkpoint_refusal = "its descriptor archive is not serialized"
     _supports_early_stop = True
 
     def __init__(

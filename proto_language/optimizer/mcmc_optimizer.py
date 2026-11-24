@@ -108,6 +108,9 @@ class MCMCOptimizerConfig(PlateauStopConfig):
 
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
 
+        checkpoint_interval (int | None): With ``Program.run(checkpoint_dir=...)``, also checkpoint
+            every N steps, so a resume continues the stage from there. None: completed stages only.
+
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
 
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
@@ -246,6 +249,7 @@ class MCMCOptimizer(Optimizer):
     config_class = MCMCOptimizerConfig
     config: MCMCOptimizerConfig
     _supports_early_stop = True
+    _mid_stage_checkpoint_refusal = None
 
     def __init__(
         self,
@@ -331,32 +335,14 @@ class MCMCOptimizer(Optimizer):
             f"{len(self.constraints)} constraints ({n_filter} filter, {n_score} scoring)"
         )
 
-        # all(): score only when every design segment is ready. any() let scoring
-        # run on empty design segments paired with a fixed target.
-        if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
-            self.score_energy()
-            # Proposals start as copies of the results (same hand-off cycling), so carry their
-            # scores over; a trajectory that rejects every proposal still reports its start.
-            for segment in self.segments:
-                for result, proposal in zip(
-                    segment.result_sequences, segment.proposal_sequences[: self.num_results], strict=True
-                ):
-                    result._constraints_metadata = copy.deepcopy(proposal._constraints_metadata)
+        if self._resume_state is not None:
+            start = self._restore_mid_stage_state() + 1
         else:
-            self.energy_scores = [float("inf")] * self.num_proposals
-
-        # Truncate to num_results for initial snapshot (score_energy sets to num_proposals)
-        self.energy_scores = self.energy_scores[: self.num_results]
-        logger.debug(f"MCMCOptimizer initial energy: {self.energy_scores[0]:.4f}")
-
-        # Track initial state
-        self._save_progress_snapshot(
-            time_step=0,
-            optimizer_metadata=self._snapshot_metadata(0),
-        )
+            start = 1
+            self._score_initial_state()
 
         # MCMC loop
-        for step in range(1, self.num_steps + 1):
+        for step in range(start, self.num_steps + 1):
             # 1. Save state of result_sequences to revert if rejected by Metropolis-Hastings acceptance criterion
             old_result_sequences = self._save_sequence_state()
 
@@ -388,6 +374,43 @@ class MCMCOptimizer(Optimizer):
                 self._log_mcmc_progress(step)
             if stop:
                 break
+            self._maybe_checkpoint(step, last=step == self.num_steps)
+
+    def _score_initial_state(self) -> None:
+        """Score the starting trajectories and save the step-0 snapshot."""
+        assert self.num_proposals is not None  # noqa: S101 -- mypy type narrowing
+        # all(): score only when every design segment is ready. any() let scoring
+        # run on empty design segments paired with a fixed target.
+        if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
+            self.score_energy()
+            # Proposals start as copies of the results (same hand-off cycling), so carry their
+            # scores over; a trajectory that rejects every proposal still reports its start.
+            for segment in self.segments:
+                for result, proposal in zip(
+                    segment.result_sequences, segment.proposal_sequences[: self.num_results], strict=True
+                ):
+                    result._constraints_metadata = copy.deepcopy(proposal._constraints_metadata)
+        else:
+            self.energy_scores = [float("inf")] * self.num_proposals
+
+        # Truncate to num_results for initial snapshot (score_energy sets to num_proposals)
+        self.energy_scores = self.energy_scores[: self.num_results]
+        logger.debug(f"MCMCOptimizer initial energy: {self.energy_scores[0]:.4f}")
+
+        # Track initial state
+        self._save_progress_snapshot(
+            time_step=0,
+            optimizer_metadata=self._snapshot_metadata(0),
+        )
+
+    def _extra_mid_stage_state(self) -> dict[str, Any]:
+        """Replica-exchange swap counters, the only MCMC state beyond the shared checkpoint state."""
+        return {"attempted_swap_count": self._attempted_swap_count, "accepted_swap_count": self._accepted_swap_count}
+
+    def _restore_extra_mid_stage_state(self, state: dict[str, Any]) -> None:
+        """Restore the swap counters saved by ``_extra_mid_stage_state``."""
+        self._attempted_swap_count = state["attempted_swap_count"]
+        self._accepted_swap_count = state["accepted_swap_count"]
 
     def _save_sequence_state(self) -> list[tuple[dict[int, Sequence], float]]:
         """Save state of result sequences.

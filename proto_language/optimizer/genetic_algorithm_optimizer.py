@@ -34,6 +34,7 @@ from proto_language.utils.pareto import (
     nsga2_ranked_indices,
     nsga2_select_survivors,
 )
+from proto_language.utils.serialization import decode_floats, encode_floats
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,8 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
             The population itself is unchanged.
         tracking_interval (int): Number of generations between saved progress snapshots.
         track_proposals (bool): Whether to store proposal sequences alongside accepted results.
+        checkpoint_interval (int | None): With ``Program.run(checkpoint_dir=...)``, also checkpoint
+            every N generations, so a resume continues the stage from there. None: completed stages only.
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
     """
@@ -222,6 +225,7 @@ class GeneticAlgorithmOptimizer(Optimizer):
     _require_non_empty_generators = False
     config: GeneticAlgorithmOptimizerConfig
     _supports_early_stop = True
+    _mid_stage_checkpoint_refusal = None
 
     def __init__(
         self,
@@ -325,11 +329,15 @@ class GeneticAlgorithmOptimizer(Optimizer):
             n_score,
         )
 
-        self._initialize_population()
-        self._write_results_from_population()
-        self._save_ga_snapshot(0)
+        if self._resume_state is not None:
+            start = self._restore_mid_stage_state() + 1
+        else:
+            start = 1
+            self._initialize_population()
+            self._write_results_from_population()
+            self._save_ga_snapshot(0)
 
-        for generation in range(1, self.num_steps + 1):
+        for generation in range(start, self.num_steps + 1):
             parent_sequences = self._copy_current_population()
             parent_energies = list(self._population_energies)
             offspring = self._make_offspring(parent_sequences, parent_energies, generation)
@@ -345,6 +353,27 @@ class GeneticAlgorithmOptimizer(Optimizer):
                 self._log_ga_progress(generation)
             if stop:
                 break
+            self._maybe_checkpoint(generation, last=generation == self.num_steps)
+
+    def _extra_mid_stage_state(self) -> dict[str, Any]:
+        """Population energies and NSGA-II state; the population itself is the proposal pool."""
+        violations = self._population_violations
+        return {
+            "population_energies": encode_floats(self._population_energies),
+            "population_objectives": [encode_floats(v) for v in self._population_objectives],
+            "population_violations": None if violations is None else encode_floats(violations),
+            "population_nsga2_ranks": encode_floats(self._population_nsga2_ranks),
+            "population_nsga2_crowding": encode_floats(self._population_nsga2_crowding),
+        }
+
+    def _restore_extra_mid_stage_state(self, state: dict[str, Any]) -> None:
+        """Restore the population state saved by ``_extra_mid_stage_state``."""
+        violations = state["population_violations"]
+        self._population_energies = decode_floats(state["population_energies"])
+        self._population_objectives = [decode_floats(v) for v in state["population_objectives"]]
+        self._population_violations = None if violations is None else decode_floats(violations)
+        self._population_nsga2_ranks = decode_floats(state["population_nsga2_ranks"])
+        self._population_nsga2_crowding = decode_floats(state["population_nsga2_crowding"])
 
     def _initialize_population(self) -> None:
         for segment in self.segments:
