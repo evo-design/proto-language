@@ -1,0 +1,100 @@
+"""Tests for the AutoDock Vina docking-affinity constraint with the tool mocked."""
+
+from unittest.mock import patch
+
+import pytest
+from proto_tools import (
+    Structure,
+    VinaDockingOutput,
+    VinaDockingPose,
+    VinaDockingPoseMetrics,
+    VinaLigandResult,
+    VinaSearchBox,
+)
+
+from proto_language.constraint.protein_structure.vina_affinity_constraint import (
+    VinaAffinityConfig,
+    vina_affinity_constraint,
+)
+from proto_language.core import Sequence
+
+_PATCH = "proto_language.constraint.protein_structure.vina_affinity_constraint.run_vina_docking"
+# Encloses the conftest sample PDB, whose atoms sit within x, y in [0, 15].
+_BOX = VinaSearchBox(center=(5.0, 5.0, 0.0), size=(20.0, 20.0, 20.0))
+
+
+def _pose(rank: int, affinity: float) -> VinaDockingPose:
+    return VinaDockingPose(
+        rank=rank,
+        metrics=VinaDockingPoseMetrics(affinity=affinity, rmsd_lower_bound=0.0, rmsd_upper_bound=0.0),
+        sdf=f"pose{rank}\n$$$$\n",
+        pdbqt=f"MODEL {rank}\nENDMDL\n",
+    )
+
+
+def _output(*affinities: float) -> VinaDockingOutput:
+    result = VinaLigandResult(
+        smiles="Oc1ccccc1",
+        seed=7,
+        poses=[_pose(rank, affinity) for rank, affinity in enumerate(affinities, start=1)],
+        poses_sdf="x",
+        poses_pdbqt="x",
+    )
+    return VinaDockingOutput(
+        tool_id="vina-docking",
+        execution_time=0.0,
+        success=True,
+        results=[result],
+        seed=7,
+        search_box=_BOX,
+        scoring_function="vina",
+    )
+
+
+def _proposal(pdb_path: str) -> list[tuple[Sequence, ...]]:
+    return [(Sequence("AGSVL", "protein", structure=Structure.from_file(pdb_path)),)]
+
+
+class TestVinaAffinityConstraint:
+    """Score transform, receptor/box checks and ligand handling of ``vina-affinity``."""
+
+    @pytest.mark.parametrize(
+        ("target", "tolerance", "expected"),
+        [
+            (-10.0, 10.0, 0.2),  # (-8 + 10) / 10
+            (-6.0, 10.0, 0.0),  # better than target clips to 0
+            (-12.0, 2.0, 1.0),  # past tolerance clips to 1
+        ],
+    )
+    def test_score_maps_best_pose_affinity(self, temp_pdb_file, target, tolerance, expected) -> None:
+        """The best pose's kcal/mol affinity is scored linearly between target and tolerance."""
+        config = VinaAffinityConfig(
+            ligand="Oc1ccccc1", search_box=_BOX, target_affinity=target, affinity_tolerance=tolerance
+        )
+        with patch(_PATCH, return_value=_output(-8.0, -7.5)) as mock_run:
+            out = vina_affinity_constraint(_proposal(temp_pdb_file), config)
+
+        assert out[0].score == pytest.approx(expected)
+        assert out[0].metadata["affinity"] == pytest.approx(-8.0)
+        assert out[0].metadata["pose_affinities"] == [-8.0, -7.5]
+        assert out[0].metadata["best_pose_sdf"] == "pose1\n$$$$\n"
+        inputs = mock_run.call_args.args[0]
+        assert [ligand.smiles for ligand in inputs.ligands] == ["Oc1ccccc1"]
+        assert inputs.receptor.get_chain_ids() == ["A"]
+
+    def test_box_outside_the_structure_raises_before_docking(self, temp_pdb_file) -> None:
+        """A box in another coordinate frame fails loudly instead of docking into empty space."""
+        far_box = VinaSearchBox(center=(100.0, 100.0, 100.0), size=(20.0, 20.0, 20.0))
+        config = VinaAffinityConfig(ligand="Oc1ccccc1", search_box=far_box)
+        with patch(_PATCH) as mock_run, pytest.raises(ValueError, match="encloses no atom"):
+            vina_affinity_constraint(_proposal(temp_pdb_file), config)
+        mock_run.assert_not_called()
+
+    def test_multi_molecule_ligand_file_raises(self, temp_pdb_file, tmp_path) -> None:
+        """The constraint docks one ligand, so a file holding several molecules is rejected."""
+        smi = tmp_path / "ligands.smi"
+        smi.write_text("Oc1ccccc1 phenol\nCCO ethanol\n")
+        config = VinaAffinityConfig(ligand=str(smi), search_box=_BOX)
+        with patch(_PATCH) as mock_run, pytest.raises(ValueError, match="holds 2 molecules"):
+            vina_affinity_constraint(_proposal(temp_pdb_file), config)
+        mock_run.assert_not_called()

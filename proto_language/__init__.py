@@ -54,6 +54,7 @@ from proto_language.constraint import (
     MpnnPerplexityConfig,
     MPNNSequenceProbabilityConfig,
     NAMPNNMotifSpecificityConfig,
+    NetMHCpanPresentationConfig,
     OperatorSiteConfig,
     ParadeUTRActivityConfig,
     ParadeUTRSpecificityConfig,
@@ -71,6 +72,7 @@ from proto_language.constraint import (
     TargetScanSiteConfig,
     TrackInterval,
     UracilContentConfig,
+    VinaAffinityConfig,
     ablang_perplexity_constraint,
     ablang_perplexity_gradient_backward,
     af3_chain_pair_prot_dna_iptm_constraint,
@@ -135,6 +137,7 @@ from proto_language.constraint import (
     mpnn_perplexity_gradient_backward,
     mpnn_sequence_probability_constraint,
     na_mpnn_motif_specificity_constraint,
+    netmhcpan_presentation_constraint,
     operator_site_constraint,
     overall_protein_quality_constraint,
     parade_utr_activity_constraint,
@@ -198,6 +201,7 @@ from proto_language.constraint import (
     structure_tmscore_constraint,
     targetscan_site_constraint,
     uracil_content_constraint,
+    vina_affinity_constraint,
 )
 from proto_language.core import (
     BaseConfig,
@@ -379,6 +383,8 @@ __all__ = [
     "esmfold2_distogram_iptm_constraint",
     "Metal3DProbabilityConfig",
     "metal3d_probability_constraint",
+    "VinaAffinityConfig",
+    "vina_affinity_constraint",
     # DNA-binding repressor constraints
     "AF3ChainPairProtDNAIPTMConfig",
     "af3_chain_pair_prot_dna_iptm_constraint",
@@ -424,6 +430,8 @@ __all__ = [
     "protein_max_identity_constraint",
     "protein_nearest_neighbor_gap_gini_constraint",
     "protein_profile_hmm_constraint",
+    "NetMHCpanPresentationConfig",
+    "netmhcpan_presentation_constraint",
     # Sequence alignment constraints
     "gap_gini_constraint",
     "BlastNoveltyConfig",
