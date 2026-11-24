@@ -18,7 +18,6 @@ import logging
 from typing import Any
 
 import numpy as np
-from pydantic import ValidationError
 
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
     structure_pae_constraint,
@@ -45,6 +44,7 @@ from proto_language.optimizer.constraint_compiler.base import (
     GradientProvider,
     GradientProviderOutput,
     _sum_weights_by_objective_key,
+    parse_constraint_config,
 )
 from proto_language.utils import one_hot_protein_matrix
 from proto_language.utils.alphafold2_design import (
@@ -164,25 +164,8 @@ class AF2DesignGradientProvider(GradientProvider):
 
 
 def config_for_constraint(constraint: Constraint, *, strict: bool = False) -> StructureBasedConstraintConfig | None:
-    """Parse a constraint's structure config; ``strict`` re-raises parse errors instead of returning None.
-
-    Args:
-        constraint (Constraint): Constraint whose ``function_config`` should be a structure config.
-        strict (bool): If True, re-raise parse errors.
-
-    Returns:
-        StructureBasedConstraintConfig | None: Parsed structure config, or ``None``.
-    """
-    config = constraint.function_config
-    if isinstance(config, StructureBasedConstraintConfig):
-        return config
-    if isinstance(config, dict):
-        try:
-            return StructureBasedConstraintConfig(**config)
-        except (TypeError, ValidationError):
-            if strict:
-                raise
-    return None
+    """Parse a constraint's structure config (``parse_constraint_config``); ``strict`` re-raises parse errors."""
+    return parse_constraint_config(constraint, StructureBasedConstraintConfig, strict=strict)
 
 
 def objective_key_for_constraint(constraint: Constraint) -> str | None:
