@@ -39,7 +39,7 @@ Constraints have no stream. `Constraint._set_program_seed` (`proto_language/core
 
 The written seed stays fixed for the run: every evaluation of that constraint sends the same seed. For a deterministic tool the seed is ignored. For a stochastic tool (Boltz-2, Protenix, AlphaFold3, Chai-1, OpenDDE), a repeat of an identical batch can be served from proto-tools' whole-call cache, while different batches draw from the same seed.
 
-Two constraint families advance the seed instead, sending `seed + n` on their n-th evaluation: AF2-binder structure configs (`next_af2_binder_seed`, `proto_language/utils/alphafold2_binder.py`) and the ESMFold2 inversion binder constraints (`_next_seed`, `esmfold2_inversion_binder_constraint.py`). `_set_program_seed` resets their `_evaluation_seed_offset` to 0 at every run, seeded or not.
+Three constraint families advance the seed instead, sending `seed + n` on their n-th evaluation: AF2-binder structure configs (`next_af2_binder_seed`, `proto_language/utils/alphafold2_binder.py`), the AF2 hallucination and fixbb configs (`next_af2_design_seed`, `proto_language/utils/alphafold2_design.py`) and the ESMFold2 inversion binder constraints (`_next_seed`, `esmfold2_inversion_binder_constraint.py`). `_set_program_seed` resets their `_evaluation_seed_offset` to 0 at every run, seeded or not.
 
 Unseeded, `_set_program_seed(None)` writes nothing, so a `seed` you set on a constraint config is used as is. Seeded, it is overwritten.
 
