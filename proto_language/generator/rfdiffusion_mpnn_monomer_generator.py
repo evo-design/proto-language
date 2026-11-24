@@ -557,25 +557,28 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
         self.motif_structure = (
             motif_structure if isinstance(motif_structure, Structure) else Structure(structure=motif_structure)
         )
-        self._motif, self.design_length = self._resolve_motif()
+        self._motif, self.design_length, self._motif_ranges = self._resolve_motif()
 
-    def _resolve_motif(self) -> tuple[dict[int, str], int]:
+    def _resolve_motif(self) -> tuple[dict[int, str], int, list[tuple[str, int, int]]]:
         """Map each motif residue to its position in the designed chain.
 
         Returns:
-            tuple[dict[int, str], int]: ``{1-indexed design position: one-letter residue}``
-                and the contig's total length.
+            tuple[dict[int, str], int, list[tuple[str, int, int]]]: ``{1-indexed design
+                position: one-letter residue}``, the contig's total length, and the motif ranges
+                as ``(chain, start, end)`` in the motif structure's numbering.
 
         Raises:
             ValueError: If a motif chain or residue is missing from ``motif_structure``, or a
                 motif residue is not a standard amino acid.
         """
         motif: dict[int, str] = {}
+        ranges: list[tuple[str, int, int]] = []
         offset = 0
         for chain_id, start, end in _parse_contig(self.contig):
             if chain_id is None:
                 offset += start
                 continue
+            ranges.append((chain_id, start, end))
             if chain_id not in self.motif_structure.get_chain_ids():
                 raise ValueError(f"contig chain {chain_id!r} not found in motif_structure.")
             residue_numbers = self.motif_structure.get_chain_positions(chain_id)
@@ -588,7 +591,7 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
                     raise ValueError(f"motif residue {chain_id}{residue_number} is not a standard amino acid.")
                 offset += 1
                 motif[offset] = residue
-        return motif, offset
+        return motif, offset, ranges
 
     def assign(self, segments: Segment | Iterable[Segment]) -> None:
         """Assign the designed segment, whose length must equal the contig's total length.
@@ -620,21 +623,20 @@ class RFdiffusionMPNNMotifScaffoldGenerator(_RFdiffusionMPNNMonomerBase):
         An RFD4 contig only places the motif residues in the chain; ``fixed_coordinates``
         gives the model their coordinates and ``known_sequence`` their identities. The
         selections use the motif structure's author numbering, which proto-tools translates
-        to the label numbering RFD4 resolves.
+        to the label numbering RFD4 resolves. ``rfd4-design`` keeps atoms without coordinates
+        (unresolved sidechain atoms in a crystal structure), so the coordinate selection
+        excludes them with ``has_nan_coord()``, as upstream's selections do; residue
+        identities need no such filter.
 
         Returns:
             RFD4DesignSpec: The motif structure, contig, and motif conditions.
         """
-        selections = [
-            f"sel('{chain_id}/*/[{start}-{end}]')"
-            for chain_id, start, end in _parse_contig(self.contig)
-            if chain_id is not None
-        ]
+        residues = [f"sel('{chain_id}/*/[{start}-{end}]')" for chain_id, start, end in self._motif_ranges]
         return RFD4DesignSpec(
             input_structure=self.motif_structure,
             contig=self.contig,
-            fixed_coordinates=selections,
-            known_sequence=selections,
+            fixed_coordinates=[f"{selection} and not has_nan_coord()" for selection in residues],
+            known_sequence=residues,
         )
 
     def _diffuse(self, num_backbones: int) -> list[Structure]:

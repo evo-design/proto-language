@@ -25,6 +25,7 @@ from proto_language.generator import (
     RFdiffusionMPNNMotifScaffoldGeneratorConfig,
 )
 
+_MODULE = import_module("proto_language.generator.rfdiffusion_mpnn_monomer_generator")
 _THREE = {"A": "ALA", "G": "GLY", "K": "LYS", "V": "VAL", "W": "TRP", "Y": "TYR", "X": "UNK"}
 # Motif source: chain A numbered 11-18; the contig "2,A13-15,3" places A13-15 ("WYK") at 3-5.
 _MOTIF_SOURCE = "GGWYKVGG"
@@ -287,13 +288,19 @@ def test_rfd4_backbone_gets_the_motif_coordinates_and_sequence(monkeypatch: pyte
     gen._set_program_seed(0)
     segment = _segment(8, num_proposals=3)
     gen.assign(segment)
+    # The contig is parsed once, when the generator is built, not on every sample.
+    parses: list[str] = []
+    real_parse = _MODULE._parse_contig
+    monkeypatch.setattr(_MODULE, "_parse_contig", lambda contig: parses.append(contig) or real_parse(contig))
     gen.sample()
 
+    assert parses == []
     assert "rfd" not in captured
     rfd4_inputs, rfd4_config = captured["rfd4"]
     (spec,) = rfd4_inputs.design_specs
     assert spec.contig == _CONTIG
-    assert spec.fixed_coordinates == ["sel('A/*/[13-15]')"]
+    # Atoms without coordinates (unresolved sidechains) are not fixed; identities need no filter.
+    assert spec.fixed_coordinates == ["sel('A/*/[13-15]') and not has_nan_coord()"]
     assert spec.known_sequence == ["sel('A/*/[13-15]')"]
     assert rfd4_config.num_replicates == 2  # ceil(3 proposals / 2 sequences per backbone)
     assert rfd4_config.seed is not None
