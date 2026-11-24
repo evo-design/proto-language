@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from unittest.mock import MagicMock, patch
 
 import pytest
+from proto_tools import Mmseqs2ClusteringConfig
 
 from proto_language import (
     ConstraintOutput,
@@ -38,6 +39,7 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizerConfig,
 )
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from tests.helpers.mock_clustering import patch_clustering
 
 
 class ConcreteOptimizerConfig(BaseOptimizerConfig):
@@ -637,6 +639,33 @@ class TestScoreDistinctProposals:
 
         assert optimizer._proposal_outcomes == ["accepted", "accepted", "MockConstraint", "accepted"]
         assert optimizer._last_filter_pass_counts == {"MockConstraint": (3, 4)}
+
+
+class TestBestPerCluster:
+    """Test the cluster-based diversity selection shared by the top-k optimizers."""
+
+    @pytest.mark.parametrize(("limit", "expected"), [(2, [0, 2]), (3, [0, 1, 2])])
+    def test_keeps_best_per_cluster_then_fills_in_order(self, monkeypatch, limit, expected):
+        """Two clusters: limit 2 takes their best members; limit 3 adds the next best, kept in rank order."""
+        calls = patch_clustering(monkeypatch)
+        varying = [Sequence(s, "dna") for s in ["AAAA", "AAAT", "CCCC", "CCCG"]]
+        fixed = [Sequence("TTTT", "dna") for _ in range(4)]
+
+        kept = Optimizer._best_per_cluster(
+            [varying, fixed], [0, 1, 2, 3], limit, Mmseqs2ClusteringConfig(min_seq_id=0.7)
+        )
+
+        assert kept == expected
+        assert calls == [["AAAA", "AAAT", "CCCC", "CCCG"]]  # the fixed segment is left out
+
+    def test_rejects_mixed_sequence_types(self, monkeypatch):
+        patch_clustering(monkeypatch)
+        pools = [
+            [Sequence("AAAA", "dna"), Sequence("CCCC", "dna")],
+            [Sequence("MK", "protein"), Sequence("WW", "protein")],
+        ]
+        with pytest.raises(ValueError, match="one dna, rna or protein sequence type"):
+            Optimizer._best_per_cluster(pools, [0, 1], 1, Mmseqs2ClusteringConfig())
 
 
 class TestFilterConstraints:

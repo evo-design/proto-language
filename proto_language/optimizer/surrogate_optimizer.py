@@ -39,6 +39,7 @@ from collections.abc import Callable
 from typing import Any, final
 
 import numpy as np
+from proto_tools import Mmseqs2ClusteringConfig
 from pydantic import model_validator
 
 from proto_language.core import Constraint, Construct, Generator, Optimizer
@@ -83,6 +84,11 @@ class SurrogateOptimizerConfig(PlateauStopConfig):
         beta (float): Exploration weight in the lower confidence bound ``mean - beta * std``.
         unique_results (bool): Keep at most one copy of each candidate (compared by its sequence in every
             segment) among the results, so fewer than ``num_results`` when too few distinct ones exist.
+        diversity_clustering (Mmseqs2ClusteringConfig | None): Each round, cluster the current results
+            plus the newly scored candidates with ``mmseqs2-clustering`` over the segments that vary and
+            keep the best of each cluster, filling any remaining slots with the next best. Set
+            ``min_seq_id`` to the identity at which results count as near-duplicates (the wrapper
+            default 0.6 groups whole families). None (default) disables it.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
         checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
@@ -124,6 +130,11 @@ class SurrogateOptimizerConfig(PlateauStopConfig):
         title="Unique Results",
         description="Keep one copy of each candidate (all segments compared) in the results; may return fewer.",
     )
+    diversity_clustering: Mmseqs2ClusteringConfig | None = ConfigField(
+        default=None,
+        title="Diversity Clustering",
+        description="MMseqs2 clustering; results keep the best of each cluster first. None disables it.",
+    )
 
     @model_validator(mode="after")
     def validate_cross_field_constraints(self) -> "SurrogateOptimizerConfig":
@@ -142,6 +153,7 @@ class SurrogateOptimizerConfig(PlateauStopConfig):
     config=SurrogateOptimizerConfig,
     description="Surrogate-assisted search for expensive scorers: generators propose a large candidate pool each round, a bootstrapped ridge-regression ensemble ranks candidates by lower confidence bound, and only the most promising few are scored with the real constraints.",
     required_constraint_mode="discrete",
+    tools_called=["mmseqs2-clustering"],
 )
 @final
 class SurrogateOptimizer(Optimizer):
@@ -283,7 +295,9 @@ class SurrogateOptimizer(Optimizer):
             order = sorted(range(len(pool_energies)), key=lambda i: pool_energies[i])
             merged = [segment.result_sequences + segment.proposal_sequences for segment in self.segments]
             if self.config.unique_results:
-                order = self._first_distinct(merged, order, self.num_results)
+                order = self._first_distinct(merged, order)
+            if self.config.diversity_clustering is not None:
+                order = self._best_per_cluster(merged, order, self.num_results, self.config.diversity_clustering)
             else:
                 order = order[: self.num_results]
             for segment, pool in zip(self.segments, merged, strict=True):

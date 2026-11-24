@@ -5,12 +5,14 @@ from typing import Any
 
 import numpy as np
 import pytest
+from proto_tools import Mmseqs2ClusteringConfig
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import BaseModel, ValidationError
 
 from proto_language.core import Constraint, ConstraintOutput, Construct, Program, Segment, Sequence
 from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
 from proto_language.optimizer import SurrogateOptimizer, SurrogateOptimizerConfig
+from tests.helpers.mock_clustering import patch_clustering
 
 CALLS: list[list[str]] = []
 
@@ -196,3 +198,29 @@ def test_unique_results_replaces_duplicate_results(unique_results: bool) -> None
     assert sequences[0] == "G" * 12
     assert len(set(sequences)) == (3 if unique_results else 1)
     assert opt.energy_scores == sorted(opt.energy_scores)
+
+
+@pytest.mark.parametrize("clustering", [None, Mmseqs2ClusteringConfig(min_seq_id=0.9)], ids=["off", "on"])
+def test_diversity_clustering_keeps_best_per_cluster(
+    monkeypatch: pytest.MonkeyPatch, clustering: Mmseqs2ClusteringConfig | None
+) -> None:
+    """Starting copies of the optimum share one cluster, so diversity keeps one and fills from other clusters."""
+    calls = patch_clustering(monkeypatch)
+    segment = Segment(sequence="G" * 12, sequence_type="dna")
+    gen = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=2)))
+    gen.assign(segment)
+    constraint = Constraint(inputs=[segment], function=_non_g_constraint, function_config=_EmptyConfig())
+    config = SurrogateOptimizerConfig(
+        num_rounds=1, candidates_per_round=20, evaluations_per_round=5, num_results=3, diversity_clustering=clustering
+    )
+    assert SurrogateOptimizerConfig(num_rounds=1).diversity_clustering is None
+    opt = SurrogateOptimizer(
+        constructs=[Construct([segment])], generators=[gen], constraints=[constraint], config=config
+    )
+
+    Program(optimizers=[opt], num_results=3, seed=0).run()
+
+    sequences = [seq.sequence for seq in segment.result_sequences]
+    assert sequences.count("G" * 12) == (3 if clustering is None else 1)
+    assert opt.energy_scores == sorted(opt.energy_scores)
+    assert bool(calls) is (clustering is not None)

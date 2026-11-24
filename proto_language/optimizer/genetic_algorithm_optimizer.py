@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import Any, Literal, final
 
 import numpy as np
+from proto_tools import Mmseqs2ClusteringConfig
 from pydantic import model_validator
 
 from proto_language.core import Constraint, Construct, Generator, GeneratorInputType, Optimizer, Segment, Sequence
@@ -72,6 +73,12 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
         unique_results (bool): Return at most one copy of each population member (compared by its sequence
             in every segment), so fewer than ``num_results`` when the population has too few distinct ones.
             The population itself is unchanged.
+        diversity_clustering (Mmseqs2ClusteringConfig | None): Cluster the ranked population with
+            ``mmseqs2-clustering`` over the segments that vary and return the best member of each
+            cluster, filling any remaining result slots with the next-ranked members. Set ``min_seq_id``
+            to the identity at which results count as near-duplicates (the wrapper default 0.6 groups
+            whole families). One MMseqs2 call per generation; the population itself is unchanged.
+            None (default) disables it.
         tracking_interval (int): Number of generations between saved progress snapshots.
         track_proposals (bool): Whether to store proposal sequences alongside accepted results.
         checkpoint_interval (int | None): With ``Program.run(checkpoint_dir=...)``, also checkpoint
@@ -190,6 +197,11 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
         title="Unique Results",
         description="Keep one copy of each candidate (all segments compared) in the results; may return fewer.",
     )
+    diversity_clustering: Mmseqs2ClusteringConfig | None = ConfigField(
+        default=None,
+        title="Diversity Clustering",
+        description="MMseqs2 clustering; results keep the best of each cluster first. None disables it.",
+    )
 
     @model_validator(mode="after")
     def validate_params(self) -> GeneticAlgorithmOptimizerConfig:
@@ -209,6 +221,7 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
     config=GeneticAlgorithmOptimizerConfig,
     description="Maintains a population of discrete sequences, generates offspring by crossover and mutation, scores them with constraints, and keeps the lowest-energy candidates.",
     required_constraint_mode="discrete",
+    tools_called=["mmseqs2-clustering"],
 )
 @final
 class GeneticAlgorithmOptimizer(Optimizer):
@@ -856,9 +869,11 @@ class GeneticAlgorithmOptimizer(Optimizer):
             ranked = sorted(
                 range(len(self._population_energies)), key=lambda idx: energy_sort_key(self._population_energies[idx])
             )
+        population = [segment.proposal_sequences for segment in self.segments]
         if self.config.unique_results:
-            population = [segment.proposal_sequences for segment in self.segments]
-            selected = self._first_distinct(population, ranked, self.num_results)
+            ranked = self._first_distinct(population, ranked)
+        if self.config.diversity_clustering is not None:
+            selected = self._best_per_cluster(population, ranked, self.num_results, self.config.diversity_clustering)
         else:
             selected = ranked[: self.num_results]
         for segment in self.segments:

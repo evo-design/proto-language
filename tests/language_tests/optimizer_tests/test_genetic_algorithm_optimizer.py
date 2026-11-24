@@ -4,6 +4,7 @@ from contextlib import nullcontext
 
 import numpy as np
 import pytest
+from proto_tools import Mmseqs2ClusteringConfig
 from pydantic import BaseModel
 
 from proto_language.core import (
@@ -25,6 +26,7 @@ from proto_language.utils.pareto import (
     non_dominated_sort,
     nsga2_select_survivors,
 )
+from tests.helpers.mock_clustering import patch_clustering
 
 
 class TargetAConfig(BaseModel):
@@ -578,3 +580,33 @@ def test_genetic_algorithm_unique_results_returns_distinct_population_members(
     assert initial == first_results
     assert [sequence.sequence for sequence in segment.result_sequences] == final_results
     assert len(optimizer.energy_scores) == len(final_results)
+
+
+@pytest.mark.parametrize(
+    ("clustering", "first_results"),
+    [(None, ["AAAA", "AAAT"]), (Mmseqs2ClusteringConfig(min_seq_id=0.7), ["AAAA", "CCCC"])],
+    ids=["off", "on"],
+)
+def test_genetic_algorithm_diversity_clustering_keeps_best_per_cluster(
+    monkeypatch: pytest.MonkeyPatch, clustering: Mmseqs2ClusteringConfig | None, first_results: list[str]
+) -> None:
+    """AAAT clusters with the better AAAA, so diversity frees its result slot for CCCC; off it stays."""
+    calls = patch_clustering(monkeypatch)
+    segment = Segment(sequence="AAAA", sequence_type="dna", label="dna")
+    constraint = Constraint(inputs=[segment], function=target_a_constraint, function_config=TargetAConfig())
+    config = GeneticAlgorithmOptimizerConfig(
+        num_generations=1, population_size=4, num_results=2, crossover_rate=0.0, diversity_clustering=clustering
+    )
+    assert GeneticAlgorithmOptimizerConfig(num_generations=1, population_size=4).diversity_clustering is None
+    optimizer = GeneticAlgorithmOptimizer(
+        constructs=[Construct([segment])], generators=[], constraints=[constraint], config=config
+    )
+    program = Program(optimizers=[optimizer], num_results=2, compute=nullcontext())
+    # Seed the population with four candidates, as a previous stage's results would.
+    segment.result_sequences = [Sequence(s, "dna") for s in ["AAAA", "AAAT", "CCCC", "GGGG"]]
+
+    program.run()
+
+    initial = [result["constructs"][0]["segments"][0]["sequence"] for result in optimizer.history[0]["results"]]
+    assert initial == first_results
+    assert bool(calls) is (clustering is not None)

@@ -48,6 +48,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 from numpy.random import SeedSequence
+from proto_tools import Mmseqs2ClusteringConfig, Mmseqs2ClusteringInput, run_mmseqs2_clustering
 from proto_tools.utils.tool_cache import ToolCache, _program_tool_cache
 
 from proto_language.core.constraint import Constraint
@@ -492,6 +493,58 @@ class Optimizer(ABC):
                 seen.add(keys[idx])
                 kept.append(idx)
         return kept
+
+    @staticmethod
+    def _best_per_cluster(
+        pools: list[list[Sequence]], order: list[int], limit: int, clustering: Mmseqs2ClusteringConfig
+    ) -> list[int]:
+        """Pick up to ``limit`` candidates from ``order``: the best of each MMseqs2 cluster, then the next best.
+
+        Candidates are clustered with ``mmseqs2-clustering`` on their sequences joined over the
+        segments that vary across ``pools`` (fixed segments never tell candidates apart, as in
+        stage promotion's ``min_hamming``). The first candidate of each cluster in ``order`` is
+        kept; when there are fewer clusters than ``limit``, the remaining candidates fill the free
+        slots in ``order``'s order, so near-duplicates return only when too few clusters exist.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+            order (list[int]): Candidate indices, best first.
+            limit (int): Maximum number of candidates kept.
+            clustering (Mmseqs2ClusteringConfig): Settings for ``mmseqs2-clustering`` (``min_seq_id``,
+                ``coverage``, ...).
+
+        Returns:
+            list[int]: The kept indices, in ``order``'s order.
+
+        Raises:
+            ValueError: If the varying segments mix sequence types or hold a ligand.
+
+        Examples:
+            >>> pools = [[Sequence(s, "protein") for s in ["MKTAYIAK", "MKTAYIAR", "WWPPGGHH"]]]
+            >>> Optimizer._best_per_cluster(pools, [0, 1, 2], 2, Mmseqs2ClusteringConfig(min_seq_id=0.8))  # [0, 2]
+        """
+        varying = [pool for pool in pools if len({seq.sequence for seq in pool}) > 1]
+        types = {pool[0].sequence_type for pool in varying}
+        if len(types) > 1 or "ligand" in types:
+            raise ValueError(
+                f"diversity_clustering needs one dna, rna or protein sequence type over varying segments: {sorted(types)}"
+            )
+        keys = ["".join(pool[idx].sequence for pool in varying) for idx in range(len(pools[0]))]
+        distinct = [key for key in dict.fromkeys(keys[idx] for idx in order) if key]
+        cluster_of = {key: key for key in ["", *distinct]}  # Empty (unset) sequences form one group
+        if len(distinct) > 1:
+            output = run_mmseqs2_clustering(Mmseqs2ClusteringInput(input_sequences=distinct), clustering)
+            cluster_of.update(zip(distinct, (result.cluster_id for result in output.results), strict=True))
+        seen: set[str] = set()
+        best: list[int] = []
+        rest: list[int] = []
+        for idx in order:
+            cluster = cluster_of[keys[idx]]
+            (rest if cluster in seen else best).append(idx)
+            seen.add(cluster)
+        logger.debug(f"diversity_clustering: {len(order)} candidates in {len(seen)} clusters")
+        kept = set((best + rest)[:limit])
+        return [idx for idx in order if idx in kept]
 
     def _format_filter_summary(self) -> str | None:
         """Format filter pass/fail summary from the last score_energy call."""

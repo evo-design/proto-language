@@ -143,6 +143,8 @@ program = Program(optimizers=[opt1, opt2], num_results=32,
 
 Within a stage, `unique_results=True` on the rejection-sampling, genetic-algorithm and surrogate configs keeps one copy of each candidate in the results (a duplicate has the same sequence in every segment), returning fewer than `num_results` if too few distinct ones exist. MCMC, CMA-ES, gradient and cycling return one result per independent trajectory and MAP-Elites one per cell, so they have no such option.
 
+For near-duplicates rather than exact copies, set `diversity_clustering=Mmseqs2ClusteringConfig(min_seq_id=0.9)` (from `proto_tools`) on the same three configs: wherever the results are selected, `mmseqs2-clustering` groups the candidates over the segments that vary, the best of each cluster is kept first, and remaining slots are filled with the next best only when there are fewer clusters than `num_results`. Promotion prunes those results in energy order, so the next stage receives a subset of the same per-cluster picks; `min_hamming` covers stages whose optimizer has no such option.
+
 ## Multi-Segment: Fixed Flanks + Variable Region
 
 See `examples/scripts/program_intron_design.py`.
