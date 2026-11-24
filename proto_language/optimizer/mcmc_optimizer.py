@@ -45,8 +45,8 @@ from proto_language.core import (
     Sequence,
 )
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import ConfigField, PlateauStopConfig
-from proto_language.utils.scheduling import SCHEDULES, Schedule, Scheduler
+from proto_language.utils.base import ConfigField
+from proto_language.utils.scheduling import SCHEDULES, Schedule, Scheduler, WeightScheduleConfig
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 MAX_EXP_ARG = 700.0
 
 
-class MCMCOptimizerConfig(PlateauStopConfig):
+class MCMCOptimizerConfig(WeightScheduleConfig):
     """Configuration object for MCMCOptimizer.
 
     This class defines configuration parameters for the Metropolis-Hastings MCMC
@@ -114,6 +114,9 @@ class MCMCOptimizerConfig(PlateauStopConfig):
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
 
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
+
+        constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label weight
+            schedules that override ``Constraint.weight`` each step; the starting state is step 0.
 
     Note:
         - The field default is ``None`` (inherits the program-level ``num_results``).
@@ -218,6 +221,12 @@ class MCMCOptimizer(Optimizer):
     ladder. A step's swaps run before its early-stop check. Results are ordered coldest-first
     (index 0 is the coldest chain) and each snapshot records ``replica_temperatures`` in result
     order with ``attempted_swap_count`` and ``accepted_swap_count``.
+
+    With ``constraint_weight_schedules``, step ``t`` scores its proposals at the weights scheduled
+    for ``t``, and each trajectory's current energy is first shifted to those weights from its
+    recorded per-constraint scores (no re-evaluation), so the Metropolis-Hastings test and replica
+    swaps compare energies of one target distribution. The shift is a function of the step and the
+    saved metadata, so a resumed run uses the same weights as an uninterrupted one.
 
     Attributes:
         num_results: Number of result sequences to optimize in parallel.
@@ -343,6 +352,11 @@ class MCMCOptimizer(Optimizer):
 
         # MCMC loop
         for step in range(start, self.num_steps + 1):
+            # 0. Shift the current energies to this step's scheduled constraint weights
+            self.energy_scores = self._reweight_energies(
+                [segment.result_sequences for segment in self.segments], self.energy_scores, step
+            )
+
             # 1. Save state of result_sequences to revert if rejected by Metropolis-Hastings acceptance criterion
             old_result_sequences = self._save_sequence_state()
 
@@ -354,7 +368,8 @@ class MCMCOptimizer(Optimizer):
             generator.sample()
 
             # 4. Score proposal_sequences
-            self.score_energy()
+            with self._scheduled_weights(step):
+                self.score_energy()
 
             # 5. Metropolis-Hastings acceptance and update energy score, proposal_sequences, and result_sequences state
             self._select_topk_with_mcmc_acceptance(step, old_result_sequences)
@@ -382,7 +397,8 @@ class MCMCOptimizer(Optimizer):
         # all(): score only when every design segment is ready. any() let scoring
         # run on empty design segments paired with a fixed target.
         if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
-            self.score_energy()
+            with self._scheduled_weights(0):
+                self.score_energy()
             # Proposals start as copies of the results (same hand-off cycling), so carry their
             # scores over; a trajectory that rejects every proposal still reports its start.
             for segment in self.segments:

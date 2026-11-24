@@ -24,7 +24,7 @@ from pydantic import model_validator
 
 from proto_language.core import Constraint, Construct, Generator, GeneratorInputType, Optimizer, Segment, Sequence
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import ConfigField, PlateauStopConfig
+from proto_language.utils.base import ConfigField
 from proto_language.utils.pareto import (
     crowding_distance,
     energy_sort_key,
@@ -34,12 +34,13 @@ from proto_language.utils.pareto import (
     nsga2_ranked_indices,
     nsga2_select_survivors,
 )
+from proto_language.utils.scheduling import WeightScheduleConfig
 from proto_language.utils.serialization import decode_floats, encode_floats
 
 logger = logging.getLogger(__name__)
 
 
-class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
+class GeneticAlgorithmOptimizerConfig(WeightScheduleConfig):
     """Configuration for a general genetic algorithm optimizer.
 
     Attributes:
@@ -78,6 +79,8 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
             every N generations, so a resume continues the stage from there. None: completed stages only.
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
+        constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label weight schedules
+            that override ``Constraint.weight`` each generation; the initial population is generation 0.
     """
 
     num_generations: int = ConfigField(
@@ -214,6 +217,11 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
 class GeneticAlgorithmOptimizer(Optimizer):
     """Population-based genetic algorithm optimizer.
 
+    With ``constraint_weight_schedules``, generation ``g`` scores its offspring at the weights
+    scheduled for ``g`` after shifting the parents' energies (and NSGA-II objectives) to those
+    weights from their recorded per-constraint scores, so parent selection and survivor selection
+    compare parents and children under one set of weights.
+
     Examples:
         >>> config = GeneticAlgorithmOptimizerConfig(num_generations=5, population_size=16)
         >>> optimizer_config_key = config.parent_selection
@@ -333,16 +341,19 @@ class GeneticAlgorithmOptimizer(Optimizer):
             start = self._restore_mid_stage_state() + 1
         else:
             start = 1
-            self._initialize_population()
+            with self._scheduled_weights(0):
+                self._initialize_population()
             self._write_results_from_population()
             self._save_ga_snapshot(0)
 
         for generation in range(start, self.num_steps + 1):
+            self._reweight_population(generation)
             parent_sequences = self._copy_current_population()
             parent_energies = list(self._population_energies)
             offspring = self._make_offspring(parent_sequences, parent_energies, generation)
             self._set_proposal_population(offspring)
-            self._score_current_proposals()
+            with self._scheduled_weights(generation):
+                self._score_current_proposals()
             child_sequences = self._copy_current_population()
             child_energies = list(self.energy_scores)
             self._select_next_population(parent_sequences, parent_energies, child_sequences, child_energies)
@@ -374,6 +385,16 @@ class GeneticAlgorithmOptimizer(Optimizer):
         self._population_violations = None if violations is None else decode_floats(violations)
         self._population_nsga2_ranks = decode_floats(state["population_nsga2_ranks"])
         self._population_nsga2_crowding = decode_floats(state["population_nsga2_crowding"])
+
+    def _reweight_population(self, generation: int) -> None:
+        """Shift the population's energies and NSGA-II objectives to ``generation``'s scheduled weights."""
+        if not self._weight_schedules:
+            return
+        population = [segment.proposal_sequences for segment in self.segments]
+        self._population_energies = self._reweight_energies(population, self._population_energies, generation)
+        if self.config.survivor_selection != "energy":
+            self._population_objectives = self._objective_vectors(population)
+            self._update_nsga2_population_state()
 
     def _initialize_population(self) -> None:
         for segment in self.segments:

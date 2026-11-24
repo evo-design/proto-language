@@ -26,13 +26,14 @@ from typing import Any, final
 
 from proto_language.core import Constraint, Construct, Generator, Optimizer, Sequence
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import ConfigField, PlateauStopConfig
+from proto_language.utils.base import ConfigField
 from proto_language.utils.pareto import metadata_sequence_for_constraint
+from proto_language.utils.scheduling import WeightScheduleConfig
 
 logger = logging.getLogger(__name__)
 
 
-class MAPElitesOptimizerConfig(PlateauStopConfig):
+class MAPElitesOptimizerConfig(WeightScheduleConfig):
     """Configuration for the MAP-Elites optimizer.
 
     Attributes:
@@ -47,6 +48,8 @@ class MAPElitesOptimizerConfig(PlateauStopConfig):
         checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
+        constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label weight schedules for
+            fitness constraints, overriding ``Constraint.weight`` each iteration; the seeding pool is step 0.
     """
 
     num_iterations: int = ConfigField(
@@ -101,6 +104,11 @@ class MAPElitesOptimizer(Optimizer):
     rejection sampling does; the next stage cycles them to fill its pool. The plateau stop
     tracks the best elite's fitness, so new cells filled without a better elite do not
     reset ``plateau_patience``.
+
+    With ``constraint_weight_schedules`` (fitness constraints only; a descriptor does not count
+    toward fitness), iteration ``t`` scores its offspring at the weights scheduled for ``t`` after
+    shifting every elite's fitness to those weights from its recorded per-constraint scores, so
+    each cell compares its elite and a newcomer under one set of weights.
 
     Attributes:
         num_steps: Number of iterations.
@@ -171,6 +179,8 @@ class MAPElitesOptimizer(Optimizer):
                     f"Descriptor constraint {label!r} returns raw scores; descriptors must score in [0, 1]"
                 )
             self._descriptors.append(by_label[label])
+        if scheduled := sorted(set(self._weight_schedules) & set(config.descriptor_constraints)):
+            raise ValueError(f"Descriptor constraints {scheduled} do not count toward fitness; do not schedule them")
         self._fitness_constraints = [
             c for c in self.constraints if c.threshold is None and c.label not in config.descriptor_constraints
         ]
@@ -187,17 +197,20 @@ class MAPElitesOptimizer(Optimizer):
         self.archive = {}
         # Skip scoring a length-only (empty) starting pool.
         if all(seq.sequence for segment in self.segments for seq in segment.proposal_sequences):
-            self._score_and_insert()
+            with self._scheduled_weights(0):
+                self._score_and_insert()
         self._write_results()
         self._save_snapshot(0)
         for step in range(1, self.num_steps + 1):
+            self._reweight_archive(step)
             if self.archive:
                 elites = list(self.archive.values())
                 parents = [self._rng.choice(elites) for _ in range(self.config.offspring_per_iteration)]
                 for seg_idx, segment in enumerate(self.segments):
                     segment.proposal_sequences = [copy.deepcopy(seqs[seg_idx]) for seqs, _, _ in parents]
             self._rng.choice(self.generators).sample()
-            self._score_and_insert()
+            with self._scheduled_weights(step):
+                self._score_and_insert()
             self._write_results()
             stop = step < self.num_steps and self._should_stop()  # The last iteration is a full finish
             if step % self.tracking_interval == 0 or step == self.num_steps or stop:
@@ -210,13 +223,29 @@ class MAPElitesOptimizer(Optimizer):
             if stop:
                 break
 
+    def _reweight_archive(self, step: int) -> None:
+        """Shift every elite's fitness to the constraint weights scheduled for ``step``.
+
+        Args:
+            step (int): Iteration whose weights the fitness should reflect.
+        """
+        if not self._weight_schedules or not self.archive:
+            return
+        cells = list(self.archive)
+        population = [[self.archive[c][0][seg_idx] for c in cells] for seg_idx in range(len(self.segments))]
+        fitness = self._reweight_energies(population, [self.archive[c][1] for c in cells], step)
+        for cell, energy in zip(cells, fitness, strict=True):
+            sequences, _, scores = self.archive[cell]
+            self.archive[cell] = (sequences, energy, scores)
+
     def _score_and_insert(self) -> None:
         """Score the proposal pool and place each accepted proposal in its descriptor cell.
 
         Each distinct proposal is scored once and its results are copied to its duplicates.
         Descriptor and fitness scores are read from each proposal's constraint metadata,
         which is written even when the compiler groups scorers into one backend call.
-        Fitness sums the weighted scores of the non-descriptor scoring constraints.
+        Fitness sums the weighted scores of the non-descriptor scoring constraints, at the
+        scheduled weights when called inside ``_scheduled_weights``.
 
         Raises:
             ValueError: If a descriptor score falls outside [0, 1].

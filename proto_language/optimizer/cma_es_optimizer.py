@@ -23,7 +23,8 @@ import numpy as np
 from proto_language.core import Constraint, Construct, Generator, Optimizer, Segment, Sequence
 from proto_language.generator import PositionWeightGenerator
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import ConfigField, PlateauStopConfig
+from proto_language.utils.base import ConfigField
+from proto_language.utils.scheduling import WeightScheduleConfig
 from proto_language.utils.sequence_matrices import (
     SequenceLogitBiasConfig,
     build_sequence_logit_bias_matrix_from_sequence,
@@ -58,7 +59,7 @@ def _recombination(energies: np.ndarray, weights: np.ndarray) -> tuple[np.ndarra
     return selected, weights[: len(selected)] / weights[: len(selected)].sum()
 
 
-class CMAESOptimizerConfig(PlateauStopConfig):
+class CMAESOptimizerConfig(WeightScheduleConfig):
     """Configuration for separable CMA-ES logit search.
 
     Attributes:
@@ -71,6 +72,8 @@ class CMAESOptimizerConfig(PlateauStopConfig):
         checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
+        constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label weight schedules
+            that override ``Constraint.weight`` each generation; the starting mean is scored at step 0.
 
     Note:
         The search dimension is ``n = L * |vocab|`` (about 4000 for a 200-residue protein),
@@ -123,6 +126,11 @@ class CMAESOptimizer(Optimizer):
     the best half of each generation's passing samples updates the distribution. Results are each
     trajectory's best decoded sequence and energy, with the trajectory's current mean as
     ``logits``: the learned position-weight matrix, reusable by a later stage.
+
+    With ``constraint_weight_schedules``, generation ``t`` scores its samples at the weights
+    scheduled for ``t``; each generation's ranking uses one set of weights, and each trajectory's
+    best-so-far energy is shifted to those weights from its recorded per-constraint scores before
+    the generation's best is compared with it.
 
     Reference: Ros & Hansen (2008), "A Simple Modification in CMA-ES Achieving Linear
     Time and Space Complexity", PPSN X.
@@ -191,6 +199,7 @@ class CMAESOptimizer(Optimizer):
             track_proposals=config.track_proposals,
             seed=config.seed,
         )
+        self.num_steps = config.num_steps
 
     def _seeded_logits_segments(self) -> list[Segment]:
         """Each generation writes sampled logits onto the target segment's proposals.
@@ -246,15 +255,20 @@ class CMAESOptimizer(Optimizer):
         for i, seq in enumerate(target.proposal_sequences):
             seq.logits = mean[i // lam].reshape(shape).copy()
         self.generator.sample()
-        self._score_distinct_proposals(group_size=lam)
+        with self._scheduled_weights(0):
+            self._score_distinct_proposals(group_size=lam)
         # Logits are shared within a trajectory, but sampling may decode them differently; keep the best.
         energies0 = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
         best_idx = [k * lam + int(np.argmin(energies0[k])) for k in range(K)]
         best_energies = [float(self.energy_scores[i]) for i in best_idx]
-        best = [copy.deepcopy(target.proposal_sequences[i]) for i in best_idx]
+        # Every segment's copy is kept, since constraint metadata lands on each input's proposal.
+        best = [self._proposal_row(i) for i in best_idx]
         self._snapshot(0, best, best_energies, mean.reshape(K, *shape), sigma)
 
         for step in range(1, self.config.num_steps + 1):
+            best_energies = self._reweight_energies(
+                [[row[s] for row in best] for s in range(len(self.segments))], best_energies, step
+            )
             z = rng.standard_normal((K, lam, n))
             y = np.sqrt(cov)[:, None, :] * z
             x = mean[:, None, :] + sigma[:, None, None] * y
@@ -262,7 +276,8 @@ class CMAESOptimizer(Optimizer):
                 seq.logits = x[i // lam, i % lam].reshape(shape)
             self.generator.sample()
             # Argmax decoding often maps nearby samples to the same sequence; score each once.
-            self._score_distinct_proposals(group_size=lam)
+            with self._scheduled_weights(step):
+                self._score_distinct_proposals(group_size=lam)
             energies = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
 
             for k in range(K):
@@ -275,7 +290,7 @@ class CMAESOptimizer(Optimizer):
                     continue
                 if energies[k, selected[0]] < best_energies[k]:
                     best_energies[k] = float(energies[k, selected[0]])
-                    best[k] = copy.deepcopy(target.proposal_sequences[k * lam + selected[0]])
+                    best[k] = self._proposal_row(k * lam + int(selected[0]))
                 # Equals mu_eff unless fewer than mu samples passed and the weights were renormalized.
                 mu_eff_k = 1.0 / float(np.sum(w_k**2))
                 y_w = w_k @ y[k, selected]
@@ -298,6 +313,10 @@ class CMAESOptimizer(Optimizer):
             if stop:
                 break
 
+    def _proposal_row(self, index: int) -> list[Sequence]:
+        """Copy proposal ``index`` of every segment, in ``self.segments`` order."""
+        return [copy.deepcopy(segment.proposal_sequences[index]) for segment in self.segments]
+
     @staticmethod
     def _initial_mean(seq: Sequence, n: int) -> np.ndarray:
         """Start from the sequence's logits, else its unit-scaled one-hot, else zeros."""
@@ -312,13 +331,14 @@ class CMAESOptimizer(Optimizer):
         return bias.ravel()
 
     def _snapshot(
-        self, step: int, best: list[Sequence], best_energies: list[float], mean: np.ndarray, sigma: np.ndarray
+        self, step: int, best: list[list[Sequence]], best_energies: list[float], mean: np.ndarray, sigma: np.ndarray
     ) -> None:
-        """Sync best-so-far sequences to results, carrying each trajectory's mean as logits, and snapshot.
+        """Sync best-so-far target sequences to results, carrying each trajectory's mean as logits, and snapshot.
 
         The mean is serialized with the results (``_logits``), so the history records it next to ``sigma``.
         """
-        results = [copy.deepcopy(seq) for seq in best]
+        target_index = next(i for i, segment in enumerate(self.segments) if segment is self.target_segment)
+        results = [copy.deepcopy(row[target_index]) for row in best]
         for seq, mu_k in zip(results, mean, strict=True):
             seq.logits = mu_k.copy()
         self.target_segment.result_sequences = results

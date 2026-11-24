@@ -35,6 +35,7 @@ from proto_language.generator import (
     RandomNucleotideGeneratorConfig,
 )
 from proto_language.optimizer import (
+    ConstraintWeightSchedule,
     GeneticAlgorithmOptimizer,
     GeneticAlgorithmOptimizerConfig,
     MCMCOptimizer,
@@ -45,6 +46,7 @@ from proto_language.optimizer import (
 from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
 from proto_language.utils.program_json import serialize_program
 from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
+from proto_language.utils.scheduling import WeightScheduleConfig, linear_decay
 from proto_language.utils.serialization import make_json_safe
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
@@ -600,6 +602,33 @@ def test_resume_mid_stage_reproduces_uninterrupted_run(
         _run_info(resumed, tmp_path / "resumed")["tools_by_stage"]
         == (_run_info(reference, tmp_path / "reference")["tools_by_stage"])
     )
+
+
+@pytest.mark.parametrize("kind", ["mcmc", "ga"])
+def test_mid_stage_resume_keeps_the_weight_schedule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """A stage resumed after iteration 4 scores and re-weights iterations 5 and 6 like the uninterrupted run."""
+    unscheduled = _STAGES[kind]
+
+    def scheduled(steps: int) -> tuple[type[Optimizer], BaseOptimizerConfig]:
+        optimizer_class, config = unscheduled(steps)
+        assert isinstance(config, WeightScheduleConfig)
+        config.constraint_weight_schedules = [
+            ConstraintWeightSchedule(constraint_label="gc_content_constraint", start_weight=0.5, end_weight=3.0)
+        ]
+        return optimizer_class, config
+
+    monkeypatch.setitem(_STAGES, kind, scheduled)
+    reference, reference_calls = _reference_calls(monkeypatch, kind)
+    interrupted_calls = _preempt_stage(monkeypatch, kind, 1, 2, tmp_path)
+    resumed, resumed_calls = _resume_calls(monkeypatch, kind, 2, tmp_path)
+
+    assert interrupted_calls[: 6 + 4] + resumed_calls == reference_calls
+    assert [opt.history for opt in resumed.optimizers] == _json([opt.history for opt in reference.optimizers])
+    weight = linear_decay(0.5, 3.0)
+    for snapshot in resumed.optimizers[1].history:
+        for result in snapshot["results"]:
+            record = result["constructs"][0]["segments"][0]["constraints"]["gc_content_constraint"]
+            assert record["weight"] == pytest.approx(weight(snapshot["time_step"], 6)), snapshot["time_step"]
 
 
 def test_mid_stage_resume_keeps_the_calls_made_before_the_checkpoint(
