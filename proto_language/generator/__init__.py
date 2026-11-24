@@ -4,9 +4,11 @@ from proto_tools.transforms.masking import MaskingStrategy
 
 from proto_language.core.generator import GeneratorInputType
 from proto_language.generator.ablang_generator import AbLangGenerator, AbLangGeneratorConfig
+from proto_language.generator.caliby_generator import CalibyGenerator, CalibyGeneratorConfig
 from proto_language.generator.codonfm_generator import CodonFMGenerator, CodonFMGeneratorConfig
 from proto_language.generator.esm2_generator import ESM2Generator, ESM2GeneratorConfig
 from proto_language.generator.esm3_generator import ESM3Generator, ESM3GeneratorConfig
+from proto_language.generator.esm_if1_generator import ESMIF1Generator, ESMIF1GeneratorConfig
 from proto_language.generator.evo1_generator import Evo1Generator, Evo1GeneratorConfig
 from proto_language.generator.evo2_generator import Evo2Generator, Evo2GeneratorConfig
 from proto_language.generator.fampnn_generator import FAMPNNGenerator, FAMPNNGeneratorConfig
@@ -109,6 +111,10 @@ __all__ = [
     "ProGen3Generator",
     "ProGen3GeneratorConfig",
     # Inverse folding generators
+    "CalibyGenerator",
+    "CalibyGeneratorConfig",
+    "ESMIF1Generator",
+    "ESMIF1GeneratorConfig",
     "FAMPNNGenerator",
     "FAMPNNGeneratorConfig",
     "LigandMPNNGenerator",

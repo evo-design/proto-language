@@ -5,6 +5,10 @@ from proto_language.constraint.sequence_scoring.ablang_perplexity_constraint imp
     ablang_perplexity_constraint,
     ablang_perplexity_gradient_backward,
 )
+from proto_language.constraint.sequence_scoring.caliby_potts_energy_constraint import (
+    CalibyPottsEnergyConfig,
+    caliby_potts_energy_constraint,
+)
 from proto_language.constraint.sequence_scoring.codonfm_fitness_constraint import (
     CodonFMFitnessConstraintConfig,
     codonfm_fitness_constraint,
@@ -18,6 +22,10 @@ from proto_language.constraint.sequence_scoring.esm2_perplexity_constraint impor
     ESM2PerplexityConfig,
     esm2_perplexity_constraint,
     esm2_perplexity_gradient_backward,
+)
+from proto_language.constraint.sequence_scoring.esm_if1_sequence_probability_constraint import (
+    ESMIF1SequenceProbabilityConfig,
+    esm_if1_sequence_probability_constraint,
 )
 from proto_language.constraint.sequence_scoring.esmc_perplexity_constraint import (
     ESMCPerplexityConfig,
@@ -62,6 +70,8 @@ __all__ = [
     "IgLMPerplexityConfig",
     "ProGenPerplexityConfig",
     "MPNNSequenceProbabilityConfig",
+    "CalibyPottsEnergyConfig",
+    "ESMIF1SequenceProbabilityConfig",
     "ablang_perplexity_constraint",
     "ablang_perplexity_gradient_backward",
     "codonfm_fitness_constraint",
@@ -77,6 +87,8 @@ __all__ = [
     "iglm_perplexity_constraint",
     "progen_perplexity_constraint",
     "mpnn_sequence_probability_constraint",
+    "caliby_potts_energy_constraint",
+    "esm_if1_sequence_probability_constraint",
     "CodonFMPerplexityConfig",
     "codonfm_perplexity_constraint",
     "codonfm_perplexity_gradient_backward",
