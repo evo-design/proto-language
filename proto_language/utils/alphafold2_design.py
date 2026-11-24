@@ -40,11 +40,13 @@ from pydantic import BaseModel, ConfigDict
 
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     AF2_DESIGN_TOOLS,
+    PAE_MAXIMUM,
     AlphaFold2DesignStructureConfig,
     AlphaFold2FixBBStructureConfig,
     StructureBasedConstraintConfig,
 )
 from proto_language.core import ConstraintOutput, Segment, Sequence
+from proto_language.utils.alphafold2_binder import AF2_BINDER_PAE_MAXIMUM
 from proto_language.utils.sequence_matrices import one_hot_protein_matrix
 
 #: Public loss keys each design backend computes, from each tool's term catalog (proto-tools
@@ -57,6 +59,9 @@ AF2_DESIGN_LOSS_TERMS: dict[str, frozenset[str]] = {
 
 #: The tool reports pLDDT as the confidence; the public loss is ``1 - pLDDT``.
 _CONFIDENCE_LOSS_KEYS: frozenset[str] = frozenset({"plddt"})
+# ColabDesign's pae term divides by 31 A; rescaled to PAE_MAXIMUM, as the binder adapter does, so the
+# gradient objective equals the score structure-pae reports.
+_PAE_RESCALE: float = AF2_BINDER_PAE_MAXIMUM / PAE_MAXIMUM
 
 #: The objective each confidence metric needs, so a forward call reports its loss beside the metric.
 AF2_DESIGN_CONFIDENCE_LOSS_BY_METRIC: dict[str, str | None] = {"avg_plddt": "plddt", "avg_pae": "pae", "ptm": None}
@@ -173,8 +178,9 @@ def run_af2_design(
     ``alphafold2_fixbb`` calls ``alphafold2-fixbb-gradient`` against ``reference_chain`` of
     ``reference_pdb``. Each requested key's loss is the tool's term value, except ``plddt``, which
     the tool reports as the confidence and which is returned as ``1 - pLDDT`` (with the gradient
-    negated). ``temperature`` is passed unchanged: unlike the binder adapter there is no earlier
-    tool whose logit scale must be matched.
+    negated), and ``pae``, which is rescaled from ColabDesign's 31 A to ``PAE_MAXIMUM`` so it
+    matches the structure-pae score. ``temperature`` is passed unchanged: unlike the binder
+    adapter there is no earlier tool whose logit scale must be matched.
 
     Args:
         logits (np.ndarray): Designed-chain ``(L, 20)`` logits in ``PROTEIN_AMINO_ACIDS`` order.
@@ -259,6 +265,11 @@ def run_af2_design(
         term_grad = None if returned.gradient is None else np.asarray(returned.gradient, dtype=np.float64)
         if key in _CONFIDENCE_LOSS_KEYS:
             term_loss, term_grad = 1.0 - returned.term_value, None if term_grad is None else -term_grad
+        elif key == "pae":
+            term_loss, term_grad = (
+                returned.term_value * _PAE_RESCALE,
+                None if term_grad is None else term_grad * _PAE_RESCALE,
+            )
         else:
             term_loss = returned.term_value
         metrics[f"loss_{key}"] = term_loss

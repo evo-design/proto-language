@@ -8,6 +8,7 @@ import pytest
 from proto_tools import Structure
 
 from proto_language import AlphaFold2DesignStructureConfig, AlphaFold2FixBBStructureConfig
+from proto_language.constraint.protein_structure.structure_constraint_config import PAE_MAXIMUM
 from proto_language.core import Segment
 from proto_language.utils.alphafold2_design import run_af2_design, validate_af2_design_inputs
 from tests.helpers.mock_structure import PDL1_PDB
@@ -48,6 +49,29 @@ def test_hallucination_composes_the_weighted_loss_from_raw_terms() -> None:
     assert "iptm" not in evaluation.metrics, "a single chain has no interface to report"
     assert evaluation.gradient is not None
     np.testing.assert_allclose(evaluation.gradient, -g_plddt + 0.5 * g_con)
+
+
+def test_pae_loss_and_gradient_are_rescaled_to_the_structure_pae_scale() -> None:
+    """ColabDesign's pae term divides by 31 A; the loss and its gradient are rescaled to PAE_MAXIMUM."""
+    rng = np.random.default_rng(1)
+    g_pae = rng.normal(size=(6, 20))
+    with patch("proto_language.utils.alphafold2_design.run_alphafold2_hallucination_gradient") as tool:
+        tool.return_value = _output([0.4], [g_pae])
+        evaluation = run_af2_design(
+            np.zeros((6, 20)),
+            "alphafold2_hallucination",
+            AlphaFold2DesignStructureConfig(seed=3),
+            {"pae": 2.0},
+            temperature=1.0,
+            soft=1.0,
+            hard=0.0,
+            compute_gradient=True,
+        )
+    rescale = 31.0 / PAE_MAXIMUM
+    assert evaluation.metrics["loss_pae"] == pytest.approx(0.4 * rescale)
+    assert evaluation.loss == pytest.approx(2.0 * 0.4 * rescale)
+    assert evaluation.gradient is not None
+    np.testing.assert_allclose(evaluation.gradient, 2.0 * rescale * g_pae)
 
 
 def test_fixbb_scores_against_the_reference_chain() -> None:
