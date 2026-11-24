@@ -65,7 +65,7 @@ class ESMIF1GeneratorConfig(BaseConfig):
     """
 
     weights_variant: ESMIF1WeightsVariant = ConfigField(
-        default="protein_dpo",
+        default=ESMIF1SampleConfig.model_fields["weights_variant"].default,
         title="Weights Variant",
         description="'protein_dpo' (stability-aligned, default) or 'esmif' (original ESM-IF1).",
     )
