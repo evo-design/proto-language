@@ -21,7 +21,11 @@ from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.generator.structure_source import (
+    StructureSourceConfig,
+    check_fixed_positions_kept,
+    resolve_structure_inputs,
+)
 from proto_language.utils.base import ConfigField
 
 
@@ -47,6 +51,8 @@ class ProteinMPNNGeneratorConfig(StructureSourceConfig):
             structure (e.g. backbones from an earlier RFdiffusion stage), redesigning only
             ``output_chain_id`` (inferred for one-protein-chain structures) with the other
             chains fixed as context. ``structure_inputs`` must then be unset.
+        proposal_fixed_positions (list[int] | None): With ``"proposal_structure"``, segment
+            positions (1-indexed) kept as they are in each proposal's structure.
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) with per-structure
             design constraints. Each ``InverseFoldingStructureInput`` bundles a structure with optional
             ``chains_to_redesign`` and ``fixed_positions`` specific to that structure.
@@ -233,6 +239,8 @@ class ProteinMPNNHomooligomerGeneratorConfig(ProteinMPNNGeneratorConfig):
         structure_source (StructureSource): ``"configured_structure_inputs"`` (default) or
             ``"proposal_structure"``, which ties every protein chain of each proposal's attached
             structure as protomers (each must match the segment length).
+        proposal_fixed_positions (list[int] | None): With ``"proposal_structure"``, segment
+            positions (1-indexed) kept as they are in each proposal's structure, on every protomer.
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) whose redesigned
             chains are the protomers to tie.
         output_chain_id (str | None): Write only this protomer chain's sequence to the segment
@@ -380,6 +388,7 @@ class _ProteinMPNNBase(Generator):
                 perplexities.append(design.metrics.perplexity)
                 sequence_recoveries.append(design.metrics.sequence_recovery)
 
+        check_fixed_positions_kept(self, sampling_structure_inputs, generated_sequences)
         key = self._spec.key
         for proposal, sequence, full_sequence, perplexity, recovery in zip(
             self.segment.proposal_sequences,

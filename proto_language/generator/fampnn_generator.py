@@ -19,7 +19,11 @@ from pydantic import field_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.generator.structure_source import (
+    StructureSourceConfig,
+    check_fixed_positions_kept,
+    resolve_structure_inputs,
+)
 from proto_language.utils.base import ConfigField
 
 
@@ -36,6 +40,8 @@ class FAMPNNGeneratorConfig(StructureSourceConfig):
             ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
             structure, redesigning only ``output_chain_id`` (inferred for one-protein-chain
             structures) with the other chains fixed. ``structure_inputs`` must then be unset.
+        proposal_fixed_positions (list[int] | None): With ``"proposal_structure"``, segment
+            positions (1-indexed) kept as they are in each proposal's structure.
         structure_inputs (list[FAMPNNStructureInput] | None): Structures and redesign selections.
         output_chain_id (str | None): Chain whose sequence is written to the segment; with
             ``"proposal_structure"``, the one chain redesigned.
@@ -226,6 +232,7 @@ class FAMPNNGenerator(Generator):
                 structures.append(design.structure)
                 avg_psce_values.append(float(design.metrics.avg_psce))
 
+        check_fixed_positions_kept(self, sampling_structure_inputs, generated_sequences)
         key = self._spec.key
         for proposal, sequence, full_sequence, structure, avg_psce in zip(
             self.segment.proposal_sequences,

@@ -211,10 +211,14 @@ class MyAutoregressiveGenerator(Generator):
 
 ## Inverse Folding Generator Template (`input_type = STRUCTURE`)
 
-Inverse folding generators receive structures from `config.structure_inputs`, from the `structure_inputs` kwarg a `CyclingOptimizer` passes, or, with `structure_source="proposal_structure"`, from the structure attached to each proposal (e.g. backbones an earlier stage wrote). The config inherits `StructureSourceConfig` (the `structure_source` field, and the rule that `structure_inputs` stays unset in proposal mode); `resolve_structure_inputs()` picks the source, so the generator only normalizes and samples:
+Inverse folding generators receive structures from `config.structure_inputs`, from the `structure_inputs` kwarg a `CyclingOptimizer` passes, or, with `structure_source="proposal_structure"`, from the structure attached to each proposal (e.g. backbones an earlier stage wrote). The config inherits `StructureSourceConfig` (the `structure_source` and `proposal_fixed_positions` fields, and the rule that `structure_inputs` stays unset in proposal mode); `resolve_structure_inputs()` picks the source, so the generator only normalizes and samples. Before writing designs, call `check_fixed_positions_kept(self, inputs, sequences)`, which raises if a design changed a `proposal_fixed_positions` residue:
 
 ```python
-from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.generator.structure_source import (
+    StructureSourceConfig,
+    check_fixed_positions_kept,
+    resolve_structure_inputs,
+)
 
 
 class MyGeneratorConfig(StructureSourceConfig):
@@ -246,9 +250,8 @@ class MyInverseFoldingGenerator(Generator):
         self._validate_generator()
         # Config inputs, CyclingOptimizer inputs, or one input per proposal from its attached structure
         # (redesigning output_chain_id; raises on a missing structure or a chain that does not fit the segment).
-        sampling_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(
-            self, structure_inputs, self.structure_inputs, MyGeneratorConfig.normalize_structure_inputs, self.output_chain_id
-        )
+        # Reads structure_source, structure_inputs, output_chain_id and proposal_fixed_positions from self.config.
+        sampling_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(self, structure_inputs)
         if sampling_inputs is None:
             raise ValueError("No structure_inputs provided")
 
@@ -261,7 +264,8 @@ class MyInverseFoldingGenerator(Generator):
         else:
             raise ValueError(f"structure_inputs ({len(sampling_inputs)}) must be 1 or match num_proposals ({num_proposals})")
 
-        # ... call tool with (num_seqs, bs), then ...
+        # ... call tool with (num_seqs, bs), collect `sequences`, then ...
+        check_fixed_positions_kept(self, sampling_inputs, sequences)  # raises if a design changed a fixed residue
         for proposal, struct_input in zip(self.segment.proposal_sequences, sampling_inputs, strict=True):
             proposal.sequence = ...
             proposal.structure = struct_input.structure

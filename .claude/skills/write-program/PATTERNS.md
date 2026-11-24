@@ -92,6 +92,15 @@ The generator reads whatever structure each proposal carries **when it samples**
   designed in, and the assembly can refold with a different interface even when each protomer folds.
 - Structures travel through stage handoff, `serialize_state()`/`restore_state()` and checkpoints, so a
   resumed run designs on the same structures. Not under `CyclingOptimizer`, which passes its own structures.
+- To keep residues from the backbone, e.g. a motif after `rfdiffusion-mpnn-motif-scaffold`, set
+  `proposal_fixed_positions` to their segment positions (1-indexed). Each proposal keeps those residues as they
+  are in its structure, on every redesigned chain, and the generator raises if a design changed one. A fixed
+  contig such as `"25,A36-55,25"` puts the motif at the same positions (26-45) in every proposal:
+
+  ```python
+  gen2 = CalibyGenerator(CalibyGeneratorConfig(structure_source="proposal_structure",
+                                               proposal_fixed_positions=list(range(26, 46))))
+  ```
 
 ## Program-Level `num_results`
 

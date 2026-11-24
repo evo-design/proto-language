@@ -32,7 +32,11 @@ from pydantic import field_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.generator.structure_source import (
+    StructureSourceConfig,
+    check_fixed_positions_kept,
+    resolve_structure_inputs,
+)
 from proto_language.utils.base import ConfigField
 
 
@@ -51,6 +55,8 @@ class CalibyGeneratorConfig(StructureSourceConfig):
             ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
             structure (no conformers), redesigning only ``output_chain_id`` (inferred for
             one-protein-chain structures). ``structure_inputs`` must then be unset.
+        proposal_fixed_positions (list[int] | None): With ``"proposal_structure"``, segment
+            positions (1-indexed) kept as they are in each proposal's structure.
         structure_inputs (list[CalibyStructureInput] | None): Structure(s) to design against.
             Each may add ``conformers`` (ensemble-conditioned design), ``chains_to_redesign``,
             ``fixed_positions`` (1-indexed ordinals), ``symmetric_chains`` and
@@ -269,6 +275,7 @@ class CalibyGenerator(Generator):
                     )
                 )
 
+        check_fixed_positions_kept(self, sampling_inputs, [design[0] for design in designs])
         key = self._spec.key
         for proposal, (sequence, metadata, structure) in zip(self.segment.proposal_sequences, designs, strict=True):
             proposal.sequence = sequence
