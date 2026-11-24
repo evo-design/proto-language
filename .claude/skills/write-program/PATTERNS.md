@@ -94,8 +94,11 @@ The generator reads whatever structure each proposal carries **when it samples**
   resumed run designs on the same structures. Not under `CyclingOptimizer`, which passes its own structures.
 - To keep residues from the backbone, e.g. a motif after `rfdiffusion-mpnn-motif-scaffold`, set
   `proposal_fixed_positions` to their segment positions (1-indexed). Each proposal keeps those residues as they
-  are in its structure, on every redesigned chain, and the generator raises if a design changed one. A fixed
-  contig such as `"25,A36-55,25"` puts the motif at the same positions (26-45) in every proposal:
+  are in its structure, on every redesigned chain, and the generator raises if a design changed one. That is the
+  structure's residue, not `proposal.sequence`: an RFdiffusion backbone carries the backbone model's co-designed
+  sequence everywhere except the motif, so fixing other positions keeps those co-designed residues, not the
+  stage-1 design. A fixed contig such as `"25,A36-55,25"` puts the motif at the same positions (26-45) in every
+  proposal:
 
   ```python
   gen2 = CalibyGenerator(CalibyGeneratorConfig(structure_source="proposal_structure",

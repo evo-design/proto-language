@@ -25,10 +25,10 @@ from proto_tools.entities.structures import ChainSelection, ResidueSelection
 from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator
+from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
 from proto_language.utils.base import BaseConfig, ConfigField
 
 StructureSource = Literal["configured_structure_inputs", "proposal_structure"]
-_STANDARD_AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
 
 
 class StructureSourceConfig(BaseConfig):
@@ -44,7 +44,9 @@ class StructureSourceConfig(BaseConfig):
             ``"proposal_structure"`` designs each proposal on its attached structure.
         proposal_fixed_positions (list[int] | None): With ``"proposal_structure"``, segment
             positions (1-indexed) whose residues are kept as they are in each proposal's
-            structure, e.g. a motif's positions after motif scaffolding. With configured inputs,
+            structure, e.g. a motif's positions after motif scaffolding. That is the structure's
+            residue, not ``proposal.sequence``: on an RFdiffusion backbone it is the backbone
+            model's co-designed residue everywhere except the motif. With configured inputs,
             set ``fixed_positions`` on each structure input instead.
     """
 
@@ -56,7 +58,7 @@ class StructureSourceConfig(BaseConfig):
     proposal_fixed_positions: list[int] | None = ConfigField(
         default=None,
         title="Proposal Fixed Positions",
-        description="Segment positions (1-indexed) kept from each proposal's structure (proposal_structure).",
+        description="Segment positions (1-indexed) whose residue in the proposal's structure is kept.",
     )
 
     @field_validator("proposal_fixed_positions", mode="after")
@@ -194,7 +196,7 @@ def _proposal_input(
             )
         for chain_id in redesign:
             residues = structure.get_chain_sequence(chain_id)
-            unknown = [p for p in fixed_positions if residues[p - 1] not in _STANDARD_AMINO_ACIDS]
+            unknown = [p for p in fixed_positions if residues[p - 1] not in PROTEIN_AMINO_ACIDS]
             if unknown:
                 raise ValueError(
                     f"{where}: chain {chain_id!r} has no standard amino acid at fixed positions {unknown}, so there "
