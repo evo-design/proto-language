@@ -107,11 +107,13 @@ program = Program(optimizers=[opt1, opt2], num_results=5)
 
 ## Checkpoints, Deadline, and Plateau Stop
 
-`run(checkpoint_dir=...)` keeps the latest completed stage in `stage_{i}.json`; `resume=True` continues after it (same program and seed). `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively, and `plateau_patience` / `plateau_min_delta` (MCMC, GA, CMA-ES, cycling, gradient, rejection sampling, MAP-Elites, surrogate) end a stage once the best energy stops improving. Semantics: `notes/error-handling.md` (Time Limits); files: `notes/filesystem.md` (Checkpoints); what a seed reproduces on resume: `notes/seeding.md`. `run(device="modal")` sends GPU tool calls to Modal; local runs keep workers warm in a `ToolPool`, and programs that alternate GPU tools can reload models every iteration (`notes/execution.md`).
+`run(checkpoint_dir=...)` keeps the latest completed stage in `stage_{i}.json`; `resume=True` continues after it (same program and seed). For a stage too long for one job, set `checkpoint_interval=N` on its config (MCMC, GA, rejection sampling, where a rejection-sampling iteration is one proposal batch): the stage is also checkpointed every N iterations (`stage_{i}_iter_{k}.json`), and resume continues it from there with the same seeds as an uninterrupted run. Other optimizers refuse the field with a reason. `deadline` (absolute `time.time()` seconds) stops optimizers cooperatively, and `plateau_patience` / `plateau_min_delta` (MCMC, GA, CMA-ES, cycling, gradient, rejection sampling, MAP-Elites, surrogate) end a stage once the best energy stops improving. Semantics: `notes/error-handling.md` (Time Limits); files: `notes/filesystem.md` (Checkpoints); what a seed reproduces on resume: `notes/seeding.md`. `run(device="modal")` sends GPU tool calls to Modal; local runs keep workers warm in a `ToolPool`, and programs that alternate GPU tools can reload models every iteration (`notes/execution.md`).
 
 ```python
 program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)  # TimeoutError if not finished
-program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages
+program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages, continues a mid-stage checkpoint
+
+MCMCOptimizerConfig(num_results=1, num_steps=5000, checkpoint_interval=100)  # a preempted job loses < 100 steps
 
 MCMCOptimizerConfig(num_results=1, num_steps=5000, plateau_patience=500)
 ```

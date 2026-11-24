@@ -86,6 +86,10 @@ class BaseOptimizerConfig(BaseConfig):
             cost of larger histories.
         verbose (bool): Emit per-step debug information about proposals, scores,
             and acceptance through the logger.
+        checkpoint_interval (int | None): With ``Program.run(checkpoint_dir=...)``,
+            also checkpoint the running stage every N iterations so a resume continues
+            it from there. None checkpoints only completed stages. Optimizers that
+            cannot resume mid-stage refuse it (see ``notes/filesystem.md``, Checkpoints).
     """
 
     seed: int | None = ConfigField(
@@ -109,6 +113,12 @@ class BaseOptimizerConfig(BaseConfig):
         default=False,
         title="Verbose",
         description="Emit per-step debug information about proposals, scores, and acceptance through the logger.",
+    )
+    checkpoint_interval: int | None = ConfigField(
+        default=None,
+        ge=1,
+        title="Checkpoint Interval",
+        description="With a checkpoint_dir, checkpoint the running stage every N iterations. None: stage ends only.",
     )
 
 

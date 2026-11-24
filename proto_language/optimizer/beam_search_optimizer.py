@@ -121,6 +121,7 @@ class BeamSearchOptimizerConfig(BaseOptimizerConfig):
             iteration. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+        checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
     """
 
     # Required parameters
@@ -233,6 +234,7 @@ class BeamSearchOptimizer(Optimizer):
     # Class attribute required by OptimizerRegistry
     config_class = BeamSearchOptimizerConfig
     config: BeamSearchOptimizerConfig
+    _mid_stage_checkpoint_refusal = "its beams (running prefixes and worker-local KV caches) are not serializable"
 
     def __init__(
         self,

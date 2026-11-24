@@ -68,6 +68,7 @@ class CMAESOptimizerConfig(PlateauStopConfig):
         sigma0 (float): Initial global step size in logit units.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+        checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
 
@@ -144,6 +145,7 @@ class CMAESOptimizer(Optimizer):
 
     config_class = CMAESOptimizerConfig
     config: CMAESOptimizerConfig
+    _mid_stage_checkpoint_refusal = "its CMA mean, covariance, step sizes and NumPy RNG live inside run()"
 
     def __init__(
         self,
