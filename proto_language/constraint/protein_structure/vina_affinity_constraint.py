@@ -98,6 +98,7 @@ class VinaAffinityConfig(BaseConfig):
     label="AutoDock Vina Affinity",
     config=VinaAffinityConfig,
     description="Dock a configured ligand into each proposal's structure and score Vina's best-pose affinity.",
+    uses_gpu=True,  # the packing structure_preparation modes run GPU packers, as in metal3d-probability
     tools_called=["fampnn-pack", "ligandmpnn-sample", "vina-docking"],
     category="protein_structure",
     supported_sequence_types=["protein"],
