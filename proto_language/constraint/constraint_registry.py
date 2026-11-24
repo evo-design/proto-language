@@ -49,6 +49,11 @@ class ConstraintSpec(BaseSpec):
         title="Required Generators",
         description="Generator registry keys required in the same optimizer stage; None means none",
     )
+    attaches_structures: bool = Field(
+        default=False,
+        title="Attaches Structures",
+        description="Returns proposal structures without calling a structure_prediction tool (e.g. packing).",
+    )
 
     # Constraint mode — set during registration, exposed in API
     mode: Literal["discrete", "gradient", "dual"] = Field(
@@ -140,6 +145,7 @@ class ConstraintRegistry(BaseRegistry[ConstraintSpec]):
         supported_sequence_types: list[str] | None = None,
         input_labels: list[str | InputSlot] | None = ("Sequence",),  # type: ignore[assignment]
         requires_generators: list[str] | None = None,
+        attaches_structures: bool = False,
         backward: Callable[..., Any] | None = None,
         backward_config: type[BaseModel] | None = None,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -164,6 +170,10 @@ class ConstraintRegistry(BaseRegistry[ConstraintSpec]):
                 of interchangeable inputs.
             requires_generators (list[str] | None): Generator registry keys required in
                 the same optimizer stage. Validated at optimizer construction time.
+            attaches_structures (bool): Set when the constraint returns proposal structures
+                without calling a ``structure_prediction`` tool (e.g. it packs sequences onto a
+                scaffold). ``Program`` validation then lets a later
+                ``structure_source="proposal_structure"`` generator read them.
             backward (Callable[..., Any] | None): Explicit backward callable to pair with
                 a scoring function. Cannot be used when the decorated function itself
                 returns ``list[GradientConstraintOutput]``.
@@ -259,6 +269,7 @@ class ConstraintRegistry(BaseRegistry[ConstraintSpec]):
                 supported_sequence_types=supported_sequence_types,
                 input_labels=input_labels,
                 requires_generators=requires_generators,
+                attaches_structures=attaches_structures,
                 mode=mode,
                 backward_config_model=backward_config,
             )

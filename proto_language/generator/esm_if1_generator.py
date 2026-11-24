@@ -22,16 +22,17 @@ from proto_tools import (
     Structure,
     run_esm_if1_sample,
 )
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.utils.base import BaseConfig, ConfigField
+from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.utils.base import ConfigField
 
 ESMIF1WeightsVariant = Literal["esmif", "protein_dpo"]
 
 
-class ESMIF1GeneratorConfig(BaseConfig):
+class ESMIF1GeneratorConfig(StructureSourceConfig):
     """Configuration object for ESMIF1Generator.
 
     ESM-IF1 is an autoregressive inverse-folding transformer over a geometric backbone
@@ -42,11 +43,19 @@ class ESMIF1GeneratorConfig(BaseConfig):
         weights_variant (ESMIF1WeightsVariant): Model weights. ``"protein_dpo"`` (default, as in
             proto-tools) is ESM-IF1 fine-tuned with DPO on experimental stability data;
             ``"esmif"`` is the original ESM-IF1 model.
+        structure_source (StructureSource): ``"configured_structure_inputs"`` (default) designs on
+            ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
+            structure (e.g. backbones from an earlier RFdiffusion stage). ``structure_inputs``
+            must then be unset.
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) to design
             against. Each must name exactly one chain to redesign: set ``chains_to_redesign``
             on multi-chain structures. ``fixed_positions`` (1-indexed, per chain) keep native
             residues. Accepts a path, PDB string, ``Structure``, dict, or a list of these.
             Optional so ``CyclingOptimizer`` can pass structures at sample time.
+        output_chain_id (str | None): With ``structure_source="proposal_structure"``, the chain of
+            each proposal's structure to redesign (other chains are context); inferred when it
+            has one protein chain. Leave unset with ``structure_inputs``, whose
+            ``chains_to_redesign`` names the chain.
         temperature (float): Sampling temperature. The tool's default of ``1.0`` follows
             ESM-IF1's reference inference and is more diverse than the MPNN generators'
             ``0.1``; lower it toward ``0.1`` for near-greedy designs.
@@ -73,6 +82,11 @@ class ESMIF1GeneratorConfig(BaseConfig):
         default=None,
         title="Structure Inputs",
         description="Structure(s) with one chain to redesign and optional fixed_positions.",
+    )
+    output_chain_id: str | None = ConfigField(
+        default=None,
+        title="Output Chain",
+        description="Chain of each proposal's structure to redesign (structure_source='proposal_structure').",
     )
     temperature: float = ConfigField(
         default=1.0,
@@ -125,6 +139,16 @@ class ESMIF1GeneratorConfig(BaseConfig):
             result.append(struct_input)
         return result
 
+    @model_validator(mode="after")
+    def check_output_chain_id(self) -> "ESMIF1GeneratorConfig":
+        """Reject ``output_chain_id`` with configured inputs, whose ``chains_to_redesign`` names the chain."""
+        if self.output_chain_id is not None and self.structure_source == "configured_structure_inputs":
+            raise ValueError(
+                "ESM-IF1 output_chain_id applies to structure_source='proposal_structure'; with "
+                "structure_inputs, set chains_to_redesign instead."
+            )
+        return self
+
 
 @generator(
     key="esm-if1",
@@ -164,6 +188,7 @@ class ESMIF1Generator(Generator):
         super().__init__()
         self.config = config
         self.structure_inputs = config.structure_inputs
+        self.output_chain_id = config.output_chain_id
         self.batch_size = config.batch_size
 
     def _sample(self, structure_inputs: list[InverseFoldingStructureInput] | None = None) -> None:
@@ -172,19 +197,17 @@ class ESMIF1Generator(Generator):
         Args:
             structure_inputs (list[InverseFoldingStructureInput] | None): Structures to use
                 instead of the configured ones (e.g. from ``CyclingOptimizer``). Accepts the
-                same formats as the config field.
+                same formats as the config field. With ``structure_source="proposal_structure"``
+                each proposal's attached structure is used instead.
 
         Raises:
-            ValueError: If no structure inputs are available or their count is neither 1
-                nor the number of proposals.
+            ValueError: If no structure inputs are available, their count is neither 1
+                nor the number of proposals, or a proposal structure is missing or does not
+                match the segment.
         """
         self._validate_generator()
         num_proposals = self.segment.num_proposals
-        sampling_inputs = (
-            ESMIF1GeneratorConfig.normalize_structure_inputs(structure_inputs)
-            if structure_inputs is not None
-            else self.structure_inputs
-        )
+        sampling_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(self, structure_inputs)
         if sampling_inputs is None:
             raise ValueError(
                 "No structure_inputs provided. Either pass structure_inputs to sample() or configure "

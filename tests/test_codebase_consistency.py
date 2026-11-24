@@ -18,7 +18,9 @@ from proto_tools import ToolRegistry
 from proto_tools.utils import BaseConfig as ToolsBaseConfig
 
 from proto_language.constraint import ConstraintRegistry
+from proto_language.core import GeneratorInputType
 from proto_language.generator import GeneratorRegistry
+from proto_language.generator.structure_source import StructureSourceConfig
 from proto_language.optimizer import OptimizerRegistry
 from proto_language.utils.base import BaseConfig as LanguageBaseConfig
 
@@ -118,6 +120,22 @@ def test_tools_called_are_registered(component_key: str, tool_key: str):
     valid_tool_keys = {spec.key for spec in ToolRegistry.list_all()}
     assert tool_key in valid_tool_keys, (
         f"{component_key} declares tools_called={tool_key!r}, which is not a ToolRegistry key."
+    )
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [spec for spec in GeneratorRegistry.list_all() if spec.input_type == GeneratorInputType.STRUCTURE],
+    ids=lambda spec: spec.key,
+)
+def test_structure_generators_take_a_structure_source(spec):
+    """Every structure-input generator's config inherits ``StructureSourceConfig``.
+
+    ``resolve_structure_inputs`` and Program validation read ``structure_source`` from it; a
+    config without it would fail only when the generator first samples.
+    """
+    assert issubclass(spec.config_model, StructureSourceConfig), (
+        f"{spec.key}: {spec.config_model.__name__} must inherit StructureSourceConfig"
     )
 
 

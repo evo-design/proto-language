@@ -211,9 +211,18 @@ class MyAutoregressiveGenerator(Generator):
 
 ## Inverse Folding Generator Template (`input_type = STRUCTURE`)
 
-Inverse folding generators receive structure inputs via config or via the `structure_inputs` kwarg from `CyclingOptimizer`:
+Inverse folding generators receive structures from `config.structure_inputs`, from the `structure_inputs` kwarg a `CyclingOptimizer` passes, or, with `structure_source="proposal_structure"`, from the structure attached to each proposal (e.g. backbones an earlier stage wrote). The config inherits `StructureSourceConfig` (the `structure_source` field, and the rule that `structure_inputs` stays unset in proposal mode); `resolve_structure_inputs()` picks the source, so the generator only normalizes and samples:
 
 ```python
+from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+
+
+class MyGeneratorConfig(StructureSourceConfig):
+    structure_inputs: list[InverseFoldingStructureInput] | None = ConfigField(default=None, ...)
+    output_chain_id: str | None = ConfigField(default=None, ...)  # chain redesigned with "proposal_structure"
+    # ... normalize_structure_inputs field_validator, model fields
+
+
 @generator(
     key="my-inverse-folding",
     label="My Inverse Folding Generator",
@@ -231,11 +240,15 @@ class MyInverseFoldingGenerator(Generator):
         super().__init__()
         self.config = config
         self.structure_inputs = config.structure_inputs
-        self.model_name = config.model_name
+        self.output_chain_id = config.output_chain_id
 
     def _sample(self, structure_inputs: list[...] | None = None) -> None:
         self._validate_generator()
-        sampling_inputs = structure_inputs or self.structure_inputs
+        # Config inputs, CyclingOptimizer inputs, or one input per proposal from its attached structure
+        # (redesigning output_chain_id; raises on a missing structure or a chain that does not fit the segment).
+        sampling_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(
+            self, structure_inputs, self.structure_inputs, MyGeneratorConfig.normalize_structure_inputs, self.output_chain_id
+        )
         if sampling_inputs is None:
             raise ValueError("No structure_inputs provided")
 

@@ -161,6 +161,7 @@ def my_constraint(
 | `supported_sequence_types` | `list[str]` | Yes | Non-empty list from: `"dna"`, `"rna"`, `"protein"`, `"ligand"` |
 | `input_labels` | `list[str \| InputSlot] \| None` | No | Default `["Sequence"]`. Strings for plain labels (`["Query", "Reference"]`), or `InputSlot(label=..., requires_logits=True, requires_structure=True)` for per-slot swap-detection. Use `None` for any number of interchangeable inputs |
 | `requires_generators` | `list[str] \| None` | No | Generator registry keys required in the same optimizer stage. Validated at construction time |
+| `attaches_structures` | `bool` | No | Set when the constraint returns proposal structures without calling a `structure_prediction` tool (e.g. packing onto a scaffold), so `Program` validation lets a later `structure_source="proposal_structure"` generator read them. Default `False` |
 | `backward` | `Callable \| None` | No | Gradient callable: `(input_sequences, *, config, **kwargs) -> list[GradientConstraintOutput]` |
 | `backward_config` | `Type[BaseModel] \| None` | No | Separate config class for backward callable. If `None`, uses `config` |
 

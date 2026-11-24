@@ -122,7 +122,7 @@ Useful public helpers:
 
 ## Checkpoints
 
-`Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences, that stage's energies, all stage results and histories so far, a fingerprint of the program, and the `code_version` of the process that wrote it), so once it is written the previous checkpoint is deleted and the directory holds one checkpoint. `run(checkpoint_dir=..., resume=True)` loads the newest checkpoint (other names are ignored) and reruns from the next stage; if that was the last stage, nothing reruns and the restored results export as the finished run did.
+`Program.run(checkpoint_dir=...)` writes `<checkpoint_dir>/stage_{i}.json` after each completed stage (temp file + `os.replace`, so a file is never partial). Nothing is written without `checkpoint_dir`. Each file is cumulative (serialized result sequences with their logits and attached structures, so a resumed `structure_source="proposal_structure"` stage designs on the same structures, that stage's energies, all stage results and histories so far, a fingerprint of the program, and the `code_version` of the process that wrote it), so once it is written the previous checkpoint is deleted and the directory holds one checkpoint. `run(checkpoint_dir=..., resume=True)` loads the newest checkpoint (other names are ignored) and reruns from the next stage; if that was the last stage, nothing reruns and the restored results export as the finished run did.
 
 ### Mid-stage checkpoints
 

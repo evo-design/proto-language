@@ -4,11 +4,13 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from proto_tools import ToolRegistry, run_random_nucleotide_sample
+from proto_tools import Structure, ToolRegistry, run_random_nucleotide_sample
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import PrivateAttr
 
@@ -24,7 +26,14 @@ from proto_language.core import (
     Sequence,
     StagePromotionConfig,
 )
-from proto_language.generator import RandomNucleotideGenerator, RandomNucleotideGeneratorConfig
+from proto_language.generator import (
+    ESMIF1Generator,
+    ESMIF1GeneratorConfig,
+    ProteinMPNNGenerator,
+    ProteinMPNNGeneratorConfig,
+    RandomNucleotideGenerator,
+    RandomNucleotideGeneratorConfig,
+)
 from proto_language.optimizer import (
     GeneticAlgorithmOptimizer,
     GeneticAlgorithmOptimizerConfig,
@@ -412,6 +421,82 @@ def test_deadline_between_stages_raises_after_checkpoint(tmp_path: Path, monkeyp
     assert history[-1]["time_step"] == 3
     assert "stop_reason" not in history[-1]["optimizer"]
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
+
+
+def _zero_protein_score(input_sequences: list, config: BaseConfig) -> list[ConstraintOutput]:
+    return [ConstraintOutput(score=0.0) for _ in input_sequences]
+
+
+_zero_protein_score._constraint_supported_sequence_types = ["protein"]  # type: ignore[attr-defined]
+
+
+def _backbone_then_redesign_program(backbones: list[str]) -> Program:
+    """Stage 1 attaches one backbone per proposal; stage 2 redesigns each on its attached backbone."""
+    segment = Segment(length=5, sequence_type="protein", label="binder")
+    construct = Construct([segment])
+    attach = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_inputs=backbones))
+    attach.assign(segment)
+    redesign = ESMIF1Generator(ESMIF1GeneratorConfig(structure_source="proposal_structure"))
+    redesign.assign(segment)
+    stages = [
+        RejectionSamplingOptimizer(
+            constructs=[construct],
+            generators=[generator],
+            constraints=[Constraint(inputs=[segment], function=_zero_protein_score, function_config=BaseConfig())],
+            config=RejectionSamplingOptimizerConfig(num_results=2, num_samples=2, proposal_batch_size=2),
+        )
+        for generator in (attach, redesign)
+    ]
+    return Program(optimizers=stages, num_results=2, seed=3)
+
+
+def test_resume_between_stages_carries_proposal_structures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sample_pdb_content: str
+) -> None:
+    """A proposal-structure stage resumed from a checkpoint designs on the structures stage 1 attached."""
+    shifted = "\n".join(
+        f"{line[:30]}{float(line[30:38]) + 9.0:8.3f}{line[38:]}" if line.startswith("ATOM") else line
+        for line in sample_pdb_content.splitlines()
+    )
+    backbones = [sample_pdb_content, shifted + "\n"]
+    designed_on: list[list[str]] = []
+
+    def fake_proteinmpnn(*, inputs: Any, config: Any) -> Any:
+        design = SimpleNamespace(
+            chains=[SimpleNamespace(id="A", sequence="MKVLA")],
+            designed=[True],
+            metrics=SimpleNamespace(perplexity=1.0, sequence_recovery=0.0),
+        )
+        return SimpleNamespace(design_sets=[SimpleNamespace(complexes=[design]) for _ in inputs.inputs])
+
+    def fake_esm_if1(*, inputs: Any, config: Any) -> Any:
+        designed_on.append([item.structure.structure_pdb for item in inputs.inputs])
+        design = SimpleNamespace(
+            designed_chains=[SimpleNamespace(id="A", sequence="WWWWW")],
+            metrics={"log_likelihood": -1.0, "avg_log_likelihood": -0.2, "perplexity": 1.2},
+        )
+        return SimpleNamespace(design_sets=[SimpleNamespace(complexes=[design]) for _ in inputs.inputs])
+
+    monkeypatch.setattr(
+        import_module("proto_language.generator.proteinmpnn_generator"), "run_proteinmpnn_sample", fake_proteinmpnn
+    )
+    monkeypatch.setattr(import_module("proto_language.generator.esm_if1_generator"), "run_esm_if1_sample", fake_esm_if1)
+
+    interrupted = _backbone_then_redesign_program(backbones)
+    _run_until_stage_two_crashes(interrupted, tmp_path)
+    stage_one_pdbs = sorted(
+        seq.structure.structure_pdb for seq in interrupted.constructs[0].segments[0].result_sequences
+    )
+    saved = json.loads((tmp_path / "stage_0.json").read_text())["state"]["segments"][0]["result_sequences"]
+    assert all("structure" in seq for seq in saved)  # the checkpoint stores the structures
+
+    resumed = _backbone_then_redesign_program(backbones)
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+
+    expected = sorted(Structure(structure=pdb).structure_pdb for pdb in backbones)
+    assert stage_one_pdbs == expected
+    assert [sorted(call) for call in designed_on] == [expected]
+    assert [seq.sequence for seq in resumed.constructs[0].segments[0].result_sequences] == ["WWWWW", "WWWWW"]
 
 
 # ---------------------------------------------------------------------------
