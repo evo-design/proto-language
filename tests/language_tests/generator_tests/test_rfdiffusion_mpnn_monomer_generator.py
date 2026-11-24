@@ -102,8 +102,9 @@ def _patch_tools(
     module = import_module("proto_language.generator.rfdiffusion_mpnn_monomer_generator")
     monkeypatch.setattr(module, "run_rfdiffusion3", fake_rfd)
     monkeypatch.setattr(module, "run_rfd4_design", fake_rfd4)
+    shared = import_module("proto_language.generator.rfdiffusion_inverse_folding")
     for function_name, tool_key in _IF_TOOLS.values():
-        monkeypatch.setattr(module, function_name, fake_if(tool_key))
+        monkeypatch.setattr(shared, function_name, fake_if(tool_key))
 
 
 def _segment(length: int, num_proposals: int = 1) -> Segment:

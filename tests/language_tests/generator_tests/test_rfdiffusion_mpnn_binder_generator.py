@@ -6,18 +6,27 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from proto_tools import LigandMPNNSampleConfig, ProteinMPNNSampleConfig, Structure
+from proto_tools import (
+    CalibySampleConfig,
+    ESMIF1SampleConfig,
+    LigandMPNNSampleConfig,
+    ProteinMPNNSampleConfig,
+    Structure,
+)
 
 from proto_language.core import Segment
 from proto_language.generator import (
     RFdiffusionMPNNBinderGenerator,
     RFdiffusionMPNNBinderGeneratorConfig,
+    RFdiffusionMPNNMonomerGeneratorConfig,
 )
 
 KEY = "rfdiffusion-mpnn-binder"
 _BINDER_AAS = "ACDEFGHIKLMNPQRSTVWY"
 _PROTEINMPNN_METRICS = {"perplexity": 2.5, "sequence_recovery": 0.4}
 _LIGANDMPNN_METRICS = {"sequence_recovery": 0.4, "ligand_interface_sequence_recovery": 0.6}
+_ESM_IF1_METRICS = {"log_likelihood": -40.0, "sequence_recovery": 0.35}
+_CALIBY_METRICS = {"potts_energy": -12.0, "sequence_recovery": 0.45}
 
 
 def _relabel_chain(pdb: str, chain_id: str) -> str:
@@ -96,19 +105,21 @@ def _patch_tools(
     base_pdb: str,
     n_backbones: int | None = None,
 ) -> None:
-    """Patch RFdiffusion3 and both inverse-folding runners; only the selected one is called."""
+    """Patch RFdiffusion3 and every inverse-folding runner; only the selected one is called."""
     module = import_module("proto_language.generator.rfdiffusion_mpnn_binder_generator")
     monkeypatch.setattr(
         module,
         "run_rfdiffusion3",
         _make_rfd_mock(captured, output_chain_ids=output_chain_ids, base_pdb=base_pdb, n_backbones=n_backbones),
     )
-    monkeypatch.setattr(
-        module, "run_proteinmpnn_sample", _make_if_mock(captured, tool_name="proteinmpnn", metrics=_PROTEINMPNN_METRICS)
-    )
-    monkeypatch.setattr(
-        module, "run_ligandmpnn_sample", _make_if_mock(captured, tool_name="ligandmpnn", metrics=_LIGANDMPNN_METRICS)
-    )
+    shared = import_module("proto_language.generator.rfdiffusion_inverse_folding")
+    for runner, tool_name, metrics in [
+        ("run_proteinmpnn_sample", "proteinmpnn", _PROTEINMPNN_METRICS),
+        ("run_ligandmpnn_sample", "ligandmpnn", _LIGANDMPNN_METRICS),
+        ("run_esm_if1_sample", "esm-if1", _ESM_IF1_METRICS),
+        ("run_caliby_sample", "caliby", _CALIBY_METRICS),
+    ]:
+        monkeypatch.setattr(shared, runner, _make_if_mock(captured, tool_name=tool_name, metrics=metrics))
 
 
 def _patch_rfd4(monkeypatch: pytest.MonkeyPatch, base_pdb: str, output_chain_ids: list[str]) -> dict[str, Any]:
@@ -270,6 +281,36 @@ class TestRFdiffusionMPNNBinderGeneratorSample:
         assert metadata["ligand_interface_sequence_recovery"] == 0.6
         assert metadata["perplexity"] is None
 
+    @pytest.mark.parametrize(
+        ("model", "config_cls", "recovery"),
+        [("esm-if1", ESMIF1SampleConfig, 0.35), ("caliby", CalibySampleConfig, 0.45)],
+    )
+    def test_esm_if1_and_caliby_design_the_binder_chain(
+        self, monkeypatch, sample_pdb_content: str, model: str, config_cls: type, recovery: float
+    ) -> None:
+        """The binder offers the monomer generators' other two models through the shared dispatch."""
+        captured: dict[str, Any] = {}
+        _patch_tools(monkeypatch, captured, output_chain_ids=["A", "B"], base_pdb=sample_pdb_content)
+        gen = RFdiffusionMPNNBinderGenerator(
+            RFdiffusionMPNNBinderGeneratorConfig(target_structure=sample_pdb_content, inverse_folding=model)
+        )
+        gen._set_program_seed(3)
+        segment = _binder_segment(length=5, num_proposals=2)
+        gen.assign(segment)
+        gen.sample()
+        assert captured["if_tool"] == model
+        assert isinstance(captured["if_config"], config_cls)
+        assert captured["if_config"].seed is not None
+        assert [item.chain_ids_to_redesign for item in captured["if_inputs"].inputs] == [["B"]] * 2
+        assert [p.sequence for p in segment.proposal_sequences] == ["AAAAA", "CCCCC"]
+        assert segment.proposal_sequences[0]._generator_metadata[KEY]["sequence_recovery"] == recovery
+        assert f"{model}-sample" in gen._spec.tools_called
+
+    def test_binder_and_monomer_offer_the_same_inverse_folding_models(self) -> None:
+        binder = RFdiffusionMPNNBinderGeneratorConfig.model_fields["inverse_folding"].annotation
+        monomer = RFdiffusionMPNNMonomerGeneratorConfig.model_fields["inverse_folding"].annotation
+        assert binder == monomer
+
     def test_ligandmpnn_non_protein_target_contig_and_dispatch(self, monkeypatch, sample_pdb_content: str) -> None:
         # The headline capability: a non-protein target chain (chain B stands in for DNA) is held
         # fixed via the auto-built contig and conditions the binder; LigandMPNN is dispatched and
@@ -385,12 +426,18 @@ class TestRFdiffusionMPNNBinderGeneratorSample:
         with pytest.raises(RuntimeError, match="no binder backbones"):
             gen.sample()
 
-    def test_fewer_designs_than_requested_raises(self, monkeypatch, sample_pdb_content: str) -> None:
+    @pytest.mark.parametrize("model", ["proteinmpnn", "ligandmpnn", "esm-if1", "caliby"])
+    def test_fewer_designs_than_requested_raises(self, monkeypatch, sample_pdb_content: str, model: str) -> None:
+        """The error names the selected model's real config field (``esm_if1_config``, not ``esm-if1_config``)."""
         captured: dict[str, Any] = {}
         _patch_tools(monkeypatch, captured, output_chain_ids=["A", "B"], base_pdb=sample_pdb_content, n_backbones=1)
-        gen = RFdiffusionMPNNBinderGenerator(RFdiffusionMPNNBinderGeneratorConfig(target_structure=sample_pdb_content))
+        gen = RFdiffusionMPNNBinderGenerator(
+            RFdiffusionMPNNBinderGeneratorConfig(target_structure=sample_pdb_content, inverse_folding=model)
+        )
         gen.assign(_binder_segment(length=5, num_proposals=3))
-        with pytest.raises(RuntimeError, match="fewer than"):
+        config_field = f"{model.replace('-', '_')}_config"
+        assert config_field in RFdiffusionMPNNBinderGeneratorConfig.model_fields
+        with pytest.raises(RuntimeError, match=rf"fewer than .* Raise {config_field}\.num_sequences_per_structure"):
             gen.sample()
 
     def test_seed_advances_across_tools(self, monkeypatch, sample_pdb_content: str) -> None:
