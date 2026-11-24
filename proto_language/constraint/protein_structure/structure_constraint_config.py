@@ -38,6 +38,10 @@ AUTO_DEFAULT_TOOL = "esmfold2"  # proteins, DNA and RNA, alone or in complexes
 # What it resolves to in a gradient-compiled check: the predictor with pLDDT/pTM/PAE gradient terms.
 AUTO_GRADIENT_TOOL = "esmfold"
 
+#: Largest expected PAE AlphaFold can report, in Angstroms: the centre of its catch-all error bin above
+#: 31 A. PAE scores and losses divide by it, so they run from 0 to 1.
+PAE_MAXIMUM: float = 31.75
+
 # Predictors whose proto-tools input rejects DNA/RNA chains (per each tool's ``SUPPORTED_ENTITY_TYPES``),
 # with the reason a nucleic-acid constraint gives when it refuses one.
 _NO_NUCLEIC_ACID_TOOLS: dict[str, str] = {

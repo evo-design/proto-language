@@ -25,13 +25,13 @@ from proto_tools.tools.structure_prediction.esmfold import (
 from pydantic import ValidationError
 
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
-    PAE_MAXIMUM,
     structure_pae_constraint,
     structure_plddt_constraint,
     structure_ptm_constraint,
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     AUTO_STRUCTURE_TOOL,
+    PAE_MAXIMUM,
     StructureBasedConstraintConfig,
     gradient_structure_tool,
     predictor_config,

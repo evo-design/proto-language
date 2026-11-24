@@ -24,6 +24,7 @@ from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSA
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    PAE_MAXIMUM,
     AF2BinderStructureConstraintConfig,
     StructureBasedConstraintConfig,
     predictor_config,
@@ -58,7 +59,6 @@ TOOL_AVAILABLE_METRICS: dict[str, set[str]] = {
     "alphafold2_binder": {"avg_plddt", "ptm", "iptm", "avg_pae", "iplddt", "ipae"},
     "auto": {"avg_plddt", "ptm", "iptm", "avg_pae"},  # what ESMFold2 and Boltz2 both report
 }
-PAE_MAXIMUM: float = 31.75  # Angstroms.
 COMPOSITE_REQUIRED_METRICS: frozenset[str] = frozenset({"avg_plddt", "iptm", "ptm", "avg_pae"})
 COMPOSITE_SUPPORTED_TOOLS: frozenset[str] = frozenset(
     {"auto", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"}
