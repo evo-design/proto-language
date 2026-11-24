@@ -7,7 +7,8 @@ appends a binder of the segment's length, and optional epitope hotspots — then
 (2) designs each backbone's binder-chain sequence with the selected inverse-folding
 model (``inverse_folding``) while holding the target chains fixed as context.
 Set ``backbone_model="rfd4"`` to diffuse backbones with RFD4-Proteina instead; the
-contig, hotspots, and inverse-folding step are shared.
+contig, hotspots, and inverse-folding step are shared, and RFD4 is also told the target's
+backbone geometry and sequence (an RFD4 contig alone only places the target residues).
 
 The inverse-folding model is configurable: ``"proteinmpnn"`` (the default) sees only
 the protein backbone, so it conditions on protein targets but is blind to non-protein
@@ -103,7 +104,10 @@ class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
             its default origin.
         backbone_model (BackboneModel): Which model diffuses binder backbones:
             ``"rfdiffusion3"`` (default) or ``"rfd4"`` (RFD4-Proteina; its co-designed
-            sequence is discarded and redesigned by the inverse-folding model).
+            sequence is discarded and redesigned by the inverse-folding model). ``"rfd4"``
+            is given the target backbone as one rigid group and the target sequence, upstream's
+            binder default: the target keeps its shape and sequence but not its input pose,
+            and its sidechains are rebuilt. It needs protein target chains.
         inverse_folding (InverseFoldingModel): Which model designs the binder sequence.
             ``"proteinmpnn"`` (default) is protein-backbone only; ``"ligandmpnn"`` also
             conditions on ligand/nucleotide/metal atoms in the target.
@@ -376,12 +380,8 @@ class RFdiffusionMPNNBinderGenerator(Generator):
         """
         if self.backbone_model == "rfd4":
             assert self.rfd4_config is not None  # noqa: S101 -- guaranteed by _default_tool_configs
-            # RFD4 hotspots are atomworks selections; select every atom of each residue.
-            hotspots = [f"sel('{h[0]}/*/{h[1:]}')" for h in self.hotspots] if self.hotspots else None
             rfd4_output = run_rfd4_design(
-                inputs=RFD4Input(
-                    design_specs=[RFD4DesignSpec(input_structure=target_structure, contig=contig, hotspots=hotspots)]
-                ),
+                inputs=RFD4Input(design_specs=[self._rfd4_spec(target_structure, contig)]),
                 config=self.rfd4_config.model_copy(update={"num_replicates": num_backbones, "seed": self._next_seed()}),
             )
             return list(rfd4_output.designed_structures[0])[:num_backbones]
@@ -406,6 +406,50 @@ class RFdiffusionMPNNBinderGenerator(Generator):
         )
         # RFdiffusion3 fans out n_batches * diffusion_batch_size designs; keep what we need.
         return list(rfd_output.designed_structures[0])[:num_backbones]
+
+    def _rfd4_spec(self, target_structure: Structure, contig: str) -> RFD4DesignSpec:
+        """Build the RFD4 spec that tells the model what it knows about the target.
+
+        An RFD4 contig only places the target residues in the output; without conditions
+        the model generates their coordinates and identities from scratch. This follows
+        upstream RFD4-Proteina's protein-binder default (``binder-in-10-lines.md``,
+        ``condition_spec_ppi.yaml``): the target backbone is one rigid group (its internal
+        geometry is known, its pose relative to the binder is free), the target sequence is
+        known, and hotspots mark the epitope. All target chains share one rigid group so
+        their relative arrangement is kept. Atoms without coordinates (unresolved
+        sidechains) are left out of the group, as upstream does.
+
+        Args:
+            target_structure (Structure): Materialized target structure.
+            contig (str): Contig from ``_build_contig``.
+
+        Returns:
+            RFD4DesignSpec: The target structure, contig, and target conditions.
+
+        Raises:
+            ValueError: If a target chain is not protein; the rigid group selects protein
+                backbone atoms only, so a DNA, RNA, or ligand chain would be left unconditioned.
+        """
+        chain_types = target_structure.get_chain_types()
+        non_protein = {
+            chain: chain_types.get(chain) for chain in self.target_chains if chain_types.get(chain) != "protein"
+        }
+        if non_protein:
+            raise ValueError(
+                f"backbone_model='rfd4' conditions protein target chains only; got {non_protein}. "
+                "Use backbone_model='rfdiffusion3' for DNA, RNA, or ligand targets."
+            )
+        # RFD4 hotspots are atomworks selections; select every atom of each residue.
+        hotspots = [f"sel('{h[0]}/*/{h[1:]}')" for h in self.hotspots] if self.hotspots else None
+        return RFD4DesignSpec(
+            input_structure=target_structure,
+            contig=contig,
+            rigid_groups={
+                1: [f"sel('{chain}/*/*/[N,CA,C,O]') and not has_nan_coord()" for chain in self.target_chains]
+            },
+            known_sequence=[f"sel('{chain}')" for chain in self.target_chains],
+            hotspots=hotspots,
+        )
 
     def _build_contig(self, binder_len: int, target_structure: Structure) -> str:
         """Build the RFdiffusion3 binder contig from the target chains and binder length.
