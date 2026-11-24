@@ -12,7 +12,6 @@ import logging
 from typing import Any
 
 from proto_tools import Complex, predict_structures
-from pydantic import ValidationError
 
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
     PAE_MAXIMUM,
@@ -27,7 +26,7 @@ from proto_language.constraint.protein_structure.structure_constraint_config imp
     resolve_metric,
 )
 from proto_language.core import Constraint
-from proto_language.optimizer.constraint_compiler.base import CompiledConstraint
+from proto_language.optimizer.constraint_compiler.base import CompiledConstraint, parse_constraint_config
 from proto_language.utils import MAX_ENERGY
 
 logger = logging.getLogger(__name__)
@@ -55,23 +54,9 @@ def objective_key_for_constraint(constraint: Constraint) -> str | None:
     return PROTENIX_OBJECTIVE_BY_FUNCTION.get(constraint.function)
 
 
-def config_for_constraint(
-    constraint: Constraint,
-    *,
-    strict: bool = False,
-) -> StructureBasedConstraintConfig | None:
-    """Parse a constraint's structure config into the canonical config model."""
-    config = constraint.function_config
-    if isinstance(config, StructureBasedConstraintConfig):
-        return config
-    if isinstance(config, dict):
-        try:
-            return StructureBasedConstraintConfig(**config)
-        except (TypeError, ValidationError):
-            if strict:
-                raise
-            return None
-    return None
+def config_for_constraint(constraint: Constraint, *, strict: bool = False) -> StructureBasedConstraintConfig | None:
+    """Parse a constraint's structure config (``parse_constraint_config``); ``strict`` re-raises parse errors."""
+    return parse_constraint_config(constraint, StructureBasedConstraintConfig, strict=strict)
 
 
 def can_group_scoring_constraint(

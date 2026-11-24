@@ -22,7 +22,6 @@ from proto_tools.tools.structure_prediction.esmfold import (
     ESMFoldGradientInput,
     run_esmfold_gradient,
 )
-from pydantic import ValidationError
 
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
     PAE_MAXIMUM,
@@ -44,6 +43,7 @@ from proto_language.optimizer.constraint_compiler.base import (
     GradientProvider,
     GradientProviderOutput,
     _sum_weights_by_objective_key,
+    parse_constraint_config,
     raise_for_failed_tool_output,
 )
 from proto_language.utils import MAX_ENERGY
@@ -185,23 +185,9 @@ def unsupported_gradient_reason(constraint: Constraint) -> str | None:
     return None
 
 
-def config_for_constraint(
-    constraint: Constraint,
-    *,
-    strict: bool = False,
-) -> StructureBasedConstraintConfig | None:
-    """Parse a constraint's structure config into the canonical config model."""
-    config = constraint.function_config
-    if isinstance(config, StructureBasedConstraintConfig):
-        return config
-    if isinstance(config, dict):
-        try:
-            return StructureBasedConstraintConfig(**config)
-        except (TypeError, ValidationError):
-            if strict:
-                raise
-            return None
-    return None
+def config_for_constraint(constraint: Constraint, *, strict: bool = False) -> StructureBasedConstraintConfig | None:
+    """Parse a constraint's structure config (``parse_constraint_config``); ``strict`` re-raises parse errors."""
+    return parse_constraint_config(constraint, StructureBasedConstraintConfig, strict=strict)
 
 
 @contextmanager
