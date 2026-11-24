@@ -631,7 +631,6 @@ _KNOWN_UNDOCUMENTED_MODULES: frozenset[str] = frozenset(
         "proto_language/utils/ml_optimizers.py",
         "proto_language/utils/orf_selection.py",
         "proto_language/utils/pareto.py",
-        "proto_language/utils/scheduling.py",
         "proto_language/utils/scoring.py",
         "proto_language/utils/sequence_matrices.py",
         "proto_language/utils/serialization.py",

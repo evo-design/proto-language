@@ -1,8 +1,20 @@
-"""Scheduling utilities for optimizer temperature annealing and progress tracking."""
+"""Scheduling utilities for optimizer temperature annealing, progress tracking, and constraint weights.
+
+``ConstraintWeightSchedule`` and ``WeightScheduleConfig`` let a constraint's weight ramp across
+the steps of an iterative optimizer (gradient, MCMC, genetic algorithm, CMA-ES, MAP-Elites); the
+``Optimizer`` base applies them when it scores.
+
+Examples:
+    >>> linear_decay(0.0, 1.0)(5, 10)  # 0.5
+"""
 
 import math
 from collections.abc import Callable
 from typing import Literal
+
+from pydantic import model_validator
+
+from proto_language.utils.base import BaseConfig, ConfigField, PlateauStopConfig
 
 Schedule = Callable[[int, int], float]
 """Callable that maps ``(step, total_steps)`` to a scalar value."""
@@ -73,3 +85,82 @@ SCHEDULES: dict[Scheduler, Callable[[float, float], Schedule]] = {
     "linear": linear_decay,
     "quadratic": quadratic_decay,
 }
+
+
+class ConstraintWeightSchedule(BaseConfig):
+    """Per-step weight schedule keyed by ``Constraint.label``; overrides the static weight.
+
+    Note:
+        ``schedule="exponential"`` requires both ``start_weight`` and ``end_weight`` to be ``> 0``.
+        ``schedule="constant"`` uses ``start_weight`` only — ``end_weight`` is ignored.
+        The weight at ``step`` is ``schedule(step, num_steps)`` with ``progress = step / num_steps``,
+        so step ``num_steps`` is exactly ``end``. Gradient steps start at 1, so its first step evaluates
+        to ``start + (end - start) / num_steps`` (not exactly ``start``); MCMC, the genetic algorithm,
+        CMA-ES and MAP-Elites score their starting state as step 0, at exactly ``start``.
+
+    Attributes:
+        constraint_label (str): Label of the target constraint.
+        start_weight (float): Weight at step 0.
+        end_weight (float): Weight at final step (ignored when ``schedule="constant"``).
+        schedule (Scheduler): Interpolation between start and end.
+    """
+
+    constraint_label: str = ConfigField(
+        min_length=1,
+        title="Constraint Label",
+        description="Label of the constraint whose weight this schedule overrides.",
+    )
+    start_weight: float = ConfigField(
+        title="Start Weight",
+        ge=0.0,
+        description="Target weight near the first step; interpolating schedules reach this exactly only at step zero.",
+    )
+    end_weight: float = ConfigField(
+        title="End Weight",
+        ge=0.0,
+        description="Weight reached exactly at the final step. Ignored when the schedule is 'constant'.",
+    )
+    schedule: Scheduler = ConfigField(
+        default="linear",
+        title="Schedule",
+        description="Interpolation schedule between start_weight and end_weight.",
+    )
+
+    @model_validator(mode="after")
+    def _check_schedule_endpoints(self) -> "ConstraintWeightSchedule":
+        if self.schedule == "exponential" and min(self.start_weight, self.end_weight) <= 0.0:
+            raise ValueError("schedule='exponential' requires start_weight > 0 and end_weight > 0.")
+        if self.schedule == "hinge" and self.start_weight >= self.end_weight:
+            raise ValueError("schedule='hinge' requires start_weight < end_weight.")
+        return self
+
+
+class WeightScheduleConfig(PlateauStopConfig):
+    """Iterative optimizer config with per-constraint weight schedules.
+
+    Each schedule replaces its constraint's static weight with ``schedule(step, num_steps)`` while
+    the optimizer scores step ``step``. Optimizers that keep candidates across steps (an MCMC chain's
+    current state, genetic-algorithm parents, the CMA-ES best so far, MAP-Elites elites) shift those
+    candidates' energies to the current step's weights before comparing them with new proposals, so
+    every comparison uses one set of weights. The plateau stop compares best energies across steps,
+    which a schedule also moves.
+
+    Attributes:
+        seed (int | None): Random seed for reproducible optimization, generator,
+            and constraint tool streams.
+        tracking_interval (int): Save history and log progress every N steps.
+        track_proposals (bool): Save granular per-proposal results in history snapshots.
+        verbose (bool): Emit per-step debug information through the logger.
+        checkpoint_interval (int | None): With ``Program.run(checkpoint_dir=...)``, also
+            checkpoint the running stage every N iterations.
+        plateau_patience (int | None): Non-improving iterations before stopping; None disables it.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
+        constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label
+            weight schedules that override ``Constraint.weight`` each step.
+    """
+
+    constraint_weight_schedules: list[ConstraintWeightSchedule] | None = ConfigField(
+        default=None,
+        title="Constraint Weight Schedules",
+        description="Per-constraint weight schedules that override the constraint's static weight at each step.",
+    )

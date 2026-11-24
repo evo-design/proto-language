@@ -41,7 +41,8 @@ import math
 import random
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -63,6 +64,7 @@ from proto_language.utils.io import (
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.scheduling import SCHEDULES, Schedule, WeightScheduleConfig
 from proto_language.utils.serialization import (
     decode_floats,
     encode_floats,
@@ -135,6 +137,8 @@ class Optimizer(ABC):
     # Why config.checkpoint_interval is refused; None once run() calls _maybe_checkpoint and resumes from
     # _restore_mid_stage_state (see notes/filesystem.md, Checkpoints).
     _mid_stage_checkpoint_refusal: str | None = "it does not implement mid-stage checkpoint state"
+    # A ``constraint_weight_schedules`` label that names no constraint raises; "warn" ignores it instead.
+    _unknown_weight_schedule_label: Literal["raise", "warn"] = "raise"
     config: BaseOptimizerConfig
 
     @abstractmethod
@@ -222,6 +226,8 @@ class Optimizer(ABC):
         self._validate_optimizer()
         for generator in self.generators:
             generator._bind_constraints(self.constraints)
+        # After validation, which deduplicates the constraint labels the schedules are keyed by.
+        self._weight_schedules: dict[str, Schedule] = self._resolve_weight_schedules()
 
         if self.num_results is not None:
             self._resolve_num_results(self.num_results)
@@ -388,6 +394,118 @@ class Optimizer(ABC):
         self._proposal_energy_scores = list(self.energy_scores)
 
         self._clear_tool_cache()
+
+    def _resolve_weight_schedules(self) -> dict[str, Schedule]:
+        """Build the per-label weight schedules from ``config.constraint_weight_schedules``.
+
+        Returns:
+            dict[str, Schedule]: Schedule per scheduled constraint label; empty when the config
+                has no schedules (or no ``constraint_weight_schedules`` field).
+
+        Raises:
+            ValueError: If a label names no constraint of this optimizer (unless
+                ``_unknown_weight_schedule_label`` is ``"warn"``, which logs and skips it), or
+                names a filter constraint, which has no weight.
+        """
+        if not isinstance(self.config, WeightScheduleConfig):
+            return {}
+        labels = sorted({c.label for c in self.constraints})
+        schedules: dict[str, Schedule] = {}
+        for entry in self.config.constraint_weight_schedules or []:
+            matches = [c for c in self.constraints if c.label == entry.constraint_label]
+            if self._unknown_weight_schedule_label == "warn":
+                if not matches:
+                    logger.warning("Unknown weight-schedule label %r; ignored.", entry.constraint_label)
+                    continue
+            elif not matches:
+                raise ValueError(
+                    f"{self.__class__.__name__} constraint_weight_schedules label {entry.constraint_label!r} "
+                    f"names no constraint; available: {labels}"
+                )
+            elif any(c.threshold is not None for c in matches):
+                raise ValueError(
+                    f"{self.__class__.__name__} constraint_weight_schedules label {entry.constraint_label!r} "
+                    "names a filter constraint, which has no weight"
+                )
+            schedules[entry.constraint_label] = SCHEDULES[entry.schedule](entry.start_weight, entry.end_weight)
+        return schedules
+
+    def _effective_weight(self, constraint: Constraint, step: int) -> float:
+        """Return the weight for *constraint* at *step*, using any configured schedule."""
+        schedule = self._weight_schedules.get(constraint.label)
+        return schedule(step, self.num_steps) if schedule else constraint.weight
+
+    @contextmanager
+    def _scheduled_weights(self, step: int) -> Iterator[None]:
+        """Score with each scheduled constraint's weight at ``step``; restore the static weights after.
+
+        Wrap every scoring call of a scheduled step in it, so ``Constraint.evaluate``, the compiled
+        scoring groups and the per-constraint metadata all use that step's weight.
+
+        Args:
+            step (int): Step whose scheduled weights apply.
+        """
+        scheduled = [c for c in self.constraints if c.label in self._weight_schedules]
+        static = [c._weight for c in scheduled]
+        for constraint in scheduled:
+            constraint._weight = self._effective_weight(constraint, step)
+        try:
+            yield
+        finally:
+            for constraint, weight in zip(scheduled, static, strict=True):
+                constraint._weight = weight
+
+    def _reweight_energies(self, population: list[list[Sequence]], energies: list[float], step: int) -> list[float]:
+        """Shift energies scored at earlier steps to the weights scheduled for ``step``.
+
+        Candidates an optimizer keeps across steps were scored under an earlier step's weights.
+        Each scheduled term is recomputed from the raw ``score`` and the ``weight`` recorded in the
+        candidate's constraint metadata, without re-evaluating anything. That is exact because every
+        scorer sums ``weight x score`` terms: ``Constraint.evaluate`` and the compiled scoring groups
+        (AF2 binder/design losses are weighted sums of the per-term losses written to metadata).
+        The metadata's ``weight`` and ``weighted_score`` are updated, so the next shift and the
+        exported metadata start from the step's weight. Non-finite (filter-rejected or unscored)
+        energies are left as they are.
+
+        Args:
+            population (list[list[Sequence]]): Candidates per segment, parallel to ``self.segments``.
+            energies (list[float]): One energy per candidate.
+            step (int): Step whose weights the energies should reflect.
+
+        Returns:
+            list[float]: The shifted energies; ``energies`` itself when nothing is scheduled.
+
+        Raises:
+            RuntimeError: If a finite-energy candidate has no metadata for a scheduled constraint.
+        """
+        if not self._weight_schedules:
+            return energies
+        scheduled = [c for c in self.constraints if c.label in self._weight_schedules]
+        shifted = list(energies)
+        updates: list[tuple[dict[str, Any], float]] = []
+        for i, energy in enumerate(energies):
+            if not math.isfinite(energy):
+                continue
+            for constraint in scheduled:
+                records = [
+                    record
+                    for segment, pool in zip(self.segments, population, strict=True)
+                    if any(segment is s for s in constraint.inputs)
+                    and (record := pool[i]._constraints_metadata.get(constraint.label)) is not None
+                ]
+                if not records:
+                    raise RuntimeError(
+                        f"{self.__class__.__name__}: candidate {i} has energy {energy} but no metadata for "
+                        f"scheduled constraint {constraint.label!r}, so its energy cannot follow the schedule."
+                    )
+                weight = self._effective_weight(constraint, step)
+                shifted[i] += (weight - float(records[0]["weight"])) * float(records[0]["score"])
+                updates.extend((record, weight) for record in records)
+        # Applied after every shift is computed, so a record shared by two candidates is not shifted twice.
+        for record, weight in updates:
+            record["weight"] = weight
+            record["weighted_score"] = float(record["score"]) * weight
+        return shifted
 
     def _score_distinct_proposals(self, group_size: int | None = None) -> None:
         """Score each distinct proposal once, then copy its results to the duplicates.
