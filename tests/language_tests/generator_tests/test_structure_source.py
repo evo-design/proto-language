@@ -77,8 +77,27 @@ def _shifted_pdb(pdb: str, dx: float) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _fake_runner(calls: list[Any]) -> Any:
-    """Return a tool runner that records its inputs and designs one 'W' chain per redesigned chain."""
+def _fixed_positions(item: Any, chain_id: str) -> list[int]:
+    """The 1-indexed positions a tool input holds fixed on ``chain_id`` (homooligomer: every protomer)."""
+    if hasattr(item, "protomer_chains"):
+        return list(item.protomer_fixed_positions or [])
+    return list(item.fixed_positions.chains.get(chain_id, [])) if item.fixed_positions is not None else []
+
+
+def _fake_runner(calls: list[Any], *, keep_fixed: bool = False) -> Any:
+    """Return a tool runner that records its inputs and designs one 'W' chain per redesigned chain.
+
+    With ``keep_fixed`` it keeps the structure's residues at the input's fixed positions, as the
+    real tools do; without, it ignores them, like a tool that drops the constraint.
+    """
+
+    def designed_chain(item: Any, chain_id: str) -> str:
+        sequence = ["W"] * 5
+        if keep_fixed:
+            native = item.structure.get_chain_sequence(chain_id)
+            for position in _fixed_positions(item, chain_id):
+                sequence[position - 1] = native[position - 1]
+        return "".join(sequence)
 
     def run(*, inputs: Any, config: Any) -> Any:
         calls.append((inputs, config))
@@ -88,7 +107,9 @@ def _fake_runner(calls: list[Any]) -> Any:
                 list(item.protomer_chains.chains) if hasattr(item, "protomer_chains") else item.chain_ids_to_redesign
             )
             chain_ids = item.structure.get_chain_ids()
-            chains = [SimpleNamespace(id=c, sequence=("W" if c in redesign else "A") * 5) for c in chain_ids]
+            chains = [
+                SimpleNamespace(id=c, sequence=designed_chain(item, c) if c in redesign else "A" * 5) for c in chain_ids
+            ]
             designed = [c in redesign for c in chain_ids]
             design = SimpleNamespace(
                 chains=chains,
@@ -103,10 +124,21 @@ def _fake_runner(calls: list[Any]) -> Any:
     return run
 
 
-def _patch_runner(monkeypatch: pytest.MonkeyPatch, module: str, runner: str) -> list[Any]:
+def _patch_runner(monkeypatch: pytest.MonkeyPatch, module: str, runner: str, *, keep_fixed: bool = False) -> list[Any]:
     calls: list[Any] = []
-    monkeypatch.setattr(import_module(f"proto_language.generator.{module}"), runner, _fake_runner(calls))
+    monkeypatch.setattr(
+        import_module(f"proto_language.generator.{module}"), runner, _fake_runner(calls, keep_fixed=keep_fixed)
+    )
     return calls
+
+
+def _renumbered_pdb(pdb: str, offset: int) -> str:
+    """Shift every residue number by ``offset``, so author numbering no longer starts at 1."""
+    lines = [
+        f"{line[:22]}{int(line[22:26]) + offset:4d}{line[26:]}" if line.startswith("ATOM") else line
+        for line in pdb.splitlines()
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def _segment_with_structures(structures: list[Structure | None]) -> Segment:
@@ -222,3 +254,84 @@ class TestProposalStructureSource:
         """ESM-IF1 and LigandMPNN select configured chains with chains_to_redesign, not output_chain_id."""
         with pytest.raises(ValidationError, match="set chains_to_redesign instead"):
             config_cls(structure_inputs=sample_pdb_content, output_chain_id="A")
+
+
+class TestProposalFixedPositions:
+    """``proposal_fixed_positions`` keeps segment positions as they are in each proposal's structure."""
+
+    @pytest.mark.parametrize(("generator_cls", "config_cls", "module", "runner", "ties"), _GENERATORS, ids=_IDS)
+    def test_fixed_positions_reach_every_redesigned_chain_and_are_kept(
+        self, monkeypatch: pytest.MonkeyPatch, sample_pdb_content: str, generator_cls, config_cls, module, runner, ties
+    ) -> None:
+        """Segment positions are chain positions, not author residue numbers (here 11-15)."""
+        calls = _patch_runner(monkeypatch, module, runner, keep_fixed=True)
+        dimer = _two_chain_pdb(_renumbered_pdb(sample_pdb_content, 10))
+        output_chain = None if ties else "B"
+        generator = generator_cls(
+            config_cls(
+                structure_source="proposal_structure", output_chain_id=output_chain, proposal_fixed_positions=[4, 2]
+            )
+        )
+        segment = _segment_with_structures([Structure(structure=dimer)] * 2)
+        generator.assign(segment)
+
+        generator.sample()
+
+        ((inputs, _),) = calls
+        for item in inputs.inputs:
+            for chain_id in ["A", "B"] if ties else ["B"]:
+                assert _fixed_positions(item, chain_id) == [2, 4]
+        # Chain sequence AGSVL: positions 2 and 4 keep G and V.
+        assert [p.sequence for p in segment.proposal_sequences] == ["WGWVW", "WGWVW"]
+
+    @pytest.mark.parametrize(("generator_cls", "config_cls", "module", "runner", "ties"), _GENERATORS, ids=_IDS)
+    def test_a_tool_that_drops_fixed_positions_raises(
+        self, monkeypatch: pytest.MonkeyPatch, sample_pdb_content: str, generator_cls, config_cls, module, runner, ties
+    ) -> None:
+        """The generator checks the designs, since not every tool checks that it held them."""
+        _patch_runner(monkeypatch, module, runner, keep_fixed=False)
+        generator = generator_cls(
+            config_cls(
+                structure_source="proposal_structure",
+                output_chain_id=None if ties else "B",
+                proposal_fixed_positions=[2],
+            )
+        )
+        segment = _segment_with_structures([Structure(structure=_two_chain_pdb(sample_pdb_content))])
+        generator.assign(segment)
+
+        with pytest.raises(RuntimeError, match=r"changed fixed positions \[2\] \(expected G, got W\)"):
+            generator.sample()
+        assert segment.proposal_sequences[0].sequence == "AGSVL", "nothing is written when the check fails"
+
+    @pytest.mark.parametrize(
+        ("pdb_edit", "positions", "message"),
+        [
+            (None, [6], r"run past the segment length 5"),
+            ("UNK", [2], r"no standard amino acid at fixed positions \[2\]"),
+        ],
+        ids=["past-segment", "non-standard-residue"],
+    )
+    def test_positions_without_a_residue_to_keep_raise(
+        self, monkeypatch: pytest.MonkeyPatch, sample_pdb_content: str, pdb_edit, positions, message
+    ) -> None:
+        """Raised before any tool call."""
+        calls = _patch_runner(monkeypatch, "proteinmpnn_generator", "run_proteinmpnn_sample")
+        pdb = sample_pdb_content.replace("GLY A   2", "UNK A   2") if pdb_edit else sample_pdb_content
+        generator = ProteinMPNNGenerator(
+            ProteinMPNNGeneratorConfig(structure_source="proposal_structure", proposal_fixed_positions=positions)
+        )
+        generator.assign(_segment_with_structures([Structure(structure=pdb)]))
+
+        with pytest.raises(ValueError, match=message):
+            generator.sample()
+        assert calls == []
+
+    def test_config_requires_proposal_structure_and_positive_positions(self, sample_pdb_content: str) -> None:
+        """Configured inputs carry their own fixed_positions; positions are 1-indexed, sorted and unique."""
+        with pytest.raises(ValidationError, match="set fixed_positions on each structure input instead"):
+            ProteinMPNNGeneratorConfig(structure_inputs=sample_pdb_content, proposal_fixed_positions=[1])
+        with pytest.raises(ValidationError, match="1-indexed segment positions"):
+            ProteinMPNNGeneratorConfig(structure_source="proposal_structure", proposal_fixed_positions=[0, 2])
+        config = ProteinMPNNGeneratorConfig(structure_source="proposal_structure", proposal_fixed_positions=[3, 1, 3])
+        assert config.proposal_fixed_positions == [1, 3]

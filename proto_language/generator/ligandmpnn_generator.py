@@ -19,7 +19,11 @@ from pydantic import field_validator, model_validator
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
 from proto_language.generator.mpnn_mutation_generator import LIGANDMPNN_DEFAULT_CHECKPOINT
-from proto_language.generator.structure_source import StructureSourceConfig, resolve_structure_inputs
+from proto_language.generator.structure_source import (
+    StructureSourceConfig,
+    check_fixed_positions_kept,
+    resolve_structure_inputs,
+)
 from proto_language.utils.base import ConfigField
 
 
@@ -42,6 +46,8 @@ class LigandMPNNGeneratorConfig(StructureSourceConfig):
             ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
             structure, redesigning only ``output_chain_id`` with the other chains (and any
             ligands) fixed as context. ``structure_inputs`` must then be unset.
+        proposal_fixed_positions (list[int] | None): With ``"proposal_structure"``, segment
+            positions (1-indexed) kept as they are in each proposal's structure.
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) with per-structure
             design constraints. Each ``InverseFoldingStructureInput`` bundles a structure with optional
             ``chains_to_redesign`` and ``fixed_positions`` specific to that structure.
@@ -403,6 +409,7 @@ class LigandMPNNGenerator(Generator):
                 all_interface_recovery.append(design.metrics.get("ligand_interface_sequence_recovery", None))
                 all_pmpnn.append(design.metrics.get("pmpnn", None))
 
+        check_fixed_positions_kept(self, sampling_structure_inputs, generated_sequences)
         key = self._spec.key
         for proposal, sequence, structure, recovery, interface_recovery, pmpnn in zip(
             self.segment.proposal_sequences,

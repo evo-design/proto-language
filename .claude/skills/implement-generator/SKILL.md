@@ -192,7 +192,7 @@ Copy this and check off as you go:
 - [ ] `@final` decorator on class
 - [ ] `input_type` classvar set to the right `GeneratorInputType` value
 - [ ] If the generator takes dynamic conditioning data via `CyclingOptimizer`, the conditioning kwarg is the **first non-self positional argument** of `_sample()` (`prompts` for autoregressive, `structure_inputs` for inverse folding)
-- [ ] `STRUCTURE` generators: config inherits `StructureSourceConfig` and `_sample()` gets its inputs from `resolve_structure_inputs()` (`proto_language/generator/structure_source.py`), so `structure_source="proposal_structure"` works without a per-generator copy; add the generator to `tests/language_tests/generator_tests/test_structure_source.py`
+- [ ] `STRUCTURE` generators: config inherits `StructureSourceConfig` and `_sample()` gets its inputs from `resolve_structure_inputs()` (`proto_language/generator/structure_source.py`) and calls `check_fixed_positions_kept()` before writing designs, so `structure_source="proposal_structure"` and `proposal_fixed_positions` work without a per-generator copy; add the generator to `tests/language_tests/generator_tests/test_structure_source.py`
 - [ ] `__init__` calls `super().__init__()`
 - [ ] `assign()` calls `super().assign(segments)` first (only if overriding)
 - [ ] `_sample()` calls `self._validate_generator()` first
