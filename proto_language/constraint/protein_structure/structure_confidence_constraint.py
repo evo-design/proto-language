@@ -24,6 +24,7 @@ from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSA
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    PAE_MAXIMUM,
     AF2BinderStructureConstraintConfig,
     StructureBasedConstraintConfig,
     predictor_config,
@@ -58,7 +59,6 @@ TOOL_AVAILABLE_METRICS: dict[str, set[str]] = {
     "alphafold2_binder": {"avg_plddt", "ptm", "iptm", "avg_pae", "iplddt", "ipae"},
     "auto": {"avg_plddt", "ptm", "iptm", "avg_pae"},  # what ESMFold2 and Boltz2 both report
 }
-PAE_MAXIMUM: float = 31.75  # Angstroms.
 COMPOSITE_REQUIRED_METRICS: frozenset[str] = frozenset({"avg_plddt", "iptm", "ptm", "avg_pae"})
 COMPOSITE_SUPPORTED_TOOLS: frozenset[str] = frozenset(
     {"auto", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"}
@@ -693,8 +693,9 @@ def structure_ipae_constraint(
 
     This reads the predictor-style ``ipae`` metric exposed through the AF2
     binder adapter and returns normalized interface PAE, so lower scores
-    indicate better interface-local confidence. The underlying ColabDesign
-    objective is still preserved separately as ``loss_ipae`` metadata.
+    indicate better interface-local confidence. The adapter rescales
+    ColabDesign's ``i_pae`` term from 31 A to ``PAE_MAXIMUM``, so the
+    ``loss_ipae`` metadata equals this score.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal input tuples.
