@@ -39,6 +39,7 @@ from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils.base import BaseConfig, ConfigField
 
 _Organism = Literal["human", "mouse"]
+_REPLICATES: tuple[Literal["0", "1", "2", "3"], ...] = ("0", "1", "2", "3")  # borzoi-ensemble's replicates
 
 
 BorzoiTrackInterval = TrackInterval
@@ -54,7 +55,8 @@ class BorzoiTrackActivityConfig(BaseConfig):
         score_intervals (list[TrackInterval] | None): Target-relative intervals to score.
         direction (ActivityDirection): Whether high or low activity is preferred.
         activity_threshold (float): Activity treated as saturating success.
-        borzoi_ensemble_reduce_method (ReduceMethod): How to combine replicate signals.
+        borzoi_ensemble_reduce_method (ReduceMethod): How to combine replicate signals; the
+            gradient averages replicates, so it requires ``"mean"``.
         device (str): Device for Borzoi inference.
         batch_size (int): Candidate sequences per batch.
         trim_prefix_bp (int): Leading target bases to ignore.
@@ -89,7 +91,7 @@ class BorzoiTrackActivityConfig(BaseConfig):
     borzoi_ensemble_reduce_method: ReduceMethod = ConfigField(
         default="mean",
         title="Borzoi Ensemble Reduce",
-        description="How to combine Borzoi replicate signals.",
+        description="How to combine Borzoi replicate signals; gradient mode requires 'mean'.",
     )
     device: str = ConfigField(
         default="cuda",
@@ -151,6 +153,9 @@ def borzoi_track_activity_gradient_backward(
 ) -> list[GradientConstraintOutput]:
     """Gradient of the Borzoi track-activity energy w.r.t. relaxed target logits.
 
+    The forward scores the mean of the four ``borzoi-ensemble`` replicates, so each replicate is
+    differentiated through ``borzoi-gradient`` and the activities and gradients are averaged.
+
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Left flank, target, right flank per proposal;
             the target carries ``L x 4`` logits.
@@ -163,9 +168,14 @@ def borzoi_track_activity_gradient_backward(
     Returns:
         list[GradientConstraintOutput]: One per proposal; ``loss`` matches the forward score and
             flanks receive zero gradients.
+
+    Raises:
+        ValueError: If ``borzoi_ensemble_reduce_method`` is not ``"mean"``.
     """
     if not input_sequences:
         return []
+    if config.borzoi_ensemble_reduce_method != "mean":
+        raise ValueError("Borzoi gradient mode averages the replicates; set borzoi_ensemble_reduce_method='mean'.")
     goal = activity_goal(config.direction, config.activity_threshold)
     candidates: list[BorzoiGradientCandidate] = []
     groups: dict[int, list[int]] = {}
@@ -192,21 +202,34 @@ def borzoi_track_activity_gradient_backward(
     outputs: dict[int, GradientConstraintOutput] = {}
     for target_length, indices in groups.items():
         terms, weights = _activity_terms(config, target_length)
-        results = run_borzoi_gradient(
-            BorzoiGradientInput(
-                inputs=[candidates[idx] for idx in indices],
-                temperature=1.0 if temperature is None else temperature,
-            ),
-            BorzoiGradientConfig(
-                gradient_terms=terms, species=config.organism, soft=soft, hard=hard, device=config.device
-            ),
-        ).results
-        for idx, result in zip(indices, results, strict=True):
+        # The forward averages the four replicates of borzoi-ensemble, so differentiate each one.
+        per_replicate = [
+            run_borzoi_gradient(
+                BorzoiGradientInput(
+                    inputs=[candidates[idx] for idx in indices],
+                    temperature=1.0 if temperature is None else temperature,
+                ),
+                BorzoiGradientConfig(
+                    gradient_terms=terms,
+                    species=config.organism,
+                    replicate=replicate,
+                    soft=soft,
+                    hard=hard,
+                    device=config.device,
+                ),
+            ).results
+            for replicate in _REPLICATES
+        ]
+        for position, idx in enumerate(indices):
             candidate = input_sequences[idx]
-            mean = compose_terms(list(result.terms), goals=[MinimizeGoal()] * len(terms), weights=weights)
-            activity = mean.objective_loss
+            means = [
+                compose_terms(list(results[position].terms), goals=[MinimizeGoal()] * len(terms), weights=weights)
+                for results in per_replicate
+            ]
+            activity = float(np.mean([mean.objective_loss for mean in means]))
+            replicate_gradient = np.mean([np.asarray(mean.gradient) for mean in means], axis=0)
             target_gradient = np.zeros((len(candidate[1].sequence), 4))
-            target_gradient[config.trim_prefix_bp :] = goal.dloss_dvalue(activity) * np.asarray(mean.gradient)
+            target_gradient[config.trim_prefix_bp :] = goal.dloss_dvalue(activity) * replicate_gradient
             loss = goal.loss(activity)
             outputs[idx] = GradientConstraintOutput(
                 gradient=(
