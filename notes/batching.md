@@ -30,7 +30,8 @@ This is outer proposal batching. It does not guarantee that every downstream GPU
 
 These generators expose a user-facing `batch_size` config field, defaulting to `1`, and pass it to proto-tools:
 
-- `ESM2Generator`, `ESM3Generator`, `Evo1Generator`, `Evo2Generator`, and `ProGen2Generator` pass `batch_size` to the language-model sampling tool.
+- `AbLangGenerator`, `ESM2Generator`, `ESM3Generator`, `Evo1Generator`, `Evo2Generator`, `ProGen2Generator`, and `ProGen3Generator` pass `batch_size` to the language-model sampling tool.
+- `IgLMGenerator` and `IgLMInfillGenerator` pass `batch_size` to IgLM, where it counts candidate draws per forward pass for one input rather than inputs per pass. Both request one sequence per proposal, so IgLM draws at most two candidates per pass (`_sample_unique` in proto-tools' IgLM standalone) and a larger value only matters when candidates are rejected.
 - `ProteinMPNNGenerator`, `LigandMPNNGenerator`, and `ESMIF1Generator` pass `batch_size` to inverse folding configs. With one input structure, they request `num_proposals` sequences and let the tool chunk by `batch_size`; with one structure per proposal, they force `num_sequences_per_structure=1` and `batch_size=1`.
   For `ESMIF1Generator` the tool's `batch_size` is sequences per worker dispatch; ESM-IF1 still decodes them one at a time.
 - With `structure_source="proposal_structure"` (every structure-input generator, including `FAMPNNGenerator` and `ProteinMPNNHomooligomerGenerator`), each proposal brings its own attached structure, so the generator always takes the one-structure-per-proposal path: one tool call over `num_proposals` inputs with `num_sequences_per_structure=1`. Proposals that share a backbone (e.g. a rejection-sampling stage cycling a smaller previous-stage pool) are still sent once each.
@@ -60,7 +61,7 @@ Some constraint configs include tool-level batching fields. Current examples inc
 3. Later filters and scoring constraints only evaluate proposals that still pass.
 4. Rejected proposals receive the optimizer's filter penalty.
 
-For additive scoring, scorers go through the `evaluate_scoring_constraints()` helper in `proto_language.optimizer.constraint_compiler`. Providers currently include ESMFold, Protenix, Malinois, and AlphaFold2 binder, allowing related constraints to share a backend prediction or gradient call when their configs are compatible.
+For additive scoring, scorers go through the `evaluate_scoring_constraints()` helper in `proto_language.optimizer.constraint_compiler`. Providers currently include ESMFold, Protenix, Malinois, and the AlphaFold2 binder, hallucination and fixbb backends, allowing related constraints to share a backend prediction or gradient call when their configs are compatible.
 
 ## Tool-Level Patterns
 

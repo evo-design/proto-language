@@ -322,3 +322,23 @@ Program([optimizer], num_results=20, seed=0).run()
 ```
 
 Dual-mode constraints (any registered with both forward and `backward=`) can be reused in a downstream MCMC stage without re-registration; the optimizer selects the gradient or discrete callable automatically.
+
+Structure constraints have no `backward=` of their own; the constraint compiler differentiates them when `structure_tool` names a gradient backend: `esmfold` (pLDDT, pTM, PAE), `alphafold2_binder` (binder against a target), `alphafold2_hallucination` (one chain from scratch) or `alphafold2_fixbb` (a sequence for a reference backbone). Constraints on the same segment and backend config share one tool call per step. The single-chain backends take one protein input; fixbb's segment must have one residue per residue of `reference_chain`:
+
+```python
+from proto_language import StructureBasedConstraintConfig, structure_distogram_cce_constraint, structure_plddt_constraint
+from proto_language.constraint.protein_structure.structure_constraint_config import AF2ReferenceStructureConstraintConfig
+
+fixbb = {"structure_tool": "alphafold2_fixbb",
+         "alphafold2_fixbb_config": {"reference_pdb": "backbone.pdb", "reference_chain": "A"}}
+constraints = [
+    Constraint(inputs=[segment], function=structure_distogram_cce_constraint,
+               function_config=AF2ReferenceStructureConstraintConfig(**fixbb), weight=1.0),
+    Constraint(inputs=[segment], function=structure_plddt_constraint,
+               function_config=StructureBasedConstraintConfig(**fixbb), weight=0.1),
+]
+```
+
+Which constraint accepts which backend is its config's `structure_tool` Literal: contact and helix take all three AF2 backends; radius of gyration, termini distance and beta strand take binder and hallucination; distogram CCE takes binder and fixbb; pTM is forward-only on the design backends.
+
+Fixbb as a gradient objective is experimental: from a random start it settles in local minima far from the native (random-level sequence recovery in testing). For a sequence on a known backbone, use the ProteinMPNN or LigandMPNN generators, and use fixbb's distogram CCE as a forward score of how well a sequence folds into the reference.

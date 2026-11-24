@@ -412,11 +412,13 @@ class GradientOptimizerConfig(PlateauStopConfig):
     label="Gradient Optimizer",
     config=GradientOptimizerConfig,
     description="Continuous, differentiable optimization: represents the sequence as per-position residue logits and descends them with SGD or Adam using gradients backpropagated through differentiable constraints, annealing from a soft probabilistic sequence to a hard discrete one.",
-    # Backward passes of the compiled ESMFold, AF2 binder and Malinois providers (constraint_compiler/).
+    # Backward passes of the compiled ESMFold, AF2 binder/hallucination/fixbb and Malinois providers.
     tools_called=[
         "esmfold-gradient",
         "alphafold2-binder-gradient",
         "alphafold2-binder-redesign-gradient",
+        "alphafold2-hallucination-gradient",
+        "alphafold2-fixbb-gradient",
         "malinois-gradient",
     ],
     compatible_generators=["position-weight"],

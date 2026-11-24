@@ -183,20 +183,3 @@ class Evo1Generator(Generator):
         for proposal, sample in zip(self.segment.proposal_sequences, evo1_output.results, strict=True):
             proposal.sequence = sample.sequence
             proposal._generator_metadata[key] = {"score": sample.metrics}
-
-    def _replicate_prompts(self, prompts: list[str]) -> list[str]:
-        """Match prompt count to proposal count, replicating single prompts."""
-        num_proposals = len(self.segment.proposal_sequences)
-        if len(prompts) == num_proposals:
-            return prompts
-        if len(prompts) == 1:
-            return prompts * num_proposals
-        raise ValueError(f"Expected 1 or {num_proposals} prompts, got {len(prompts)}")
-
-    def _compute_max_new_tokens(self, prompt_length: int, prepend_prompt: bool) -> int:
-        """Max new-tokens to fill the segment: ``segment_length - prompt_length`` when prepending, else ``segment_length``."""
-        segment_length = self.segment.sequence_length
-        max_new_tokens = (segment_length - prompt_length) if prepend_prompt else segment_length
-        if max_new_tokens < 1:
-            raise ValueError(f"Prompt length ({prompt_length}) exceeds segment length ({segment_length})")
-        return max_new_tokens

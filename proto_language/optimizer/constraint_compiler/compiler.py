@@ -9,7 +9,7 @@ or differentiated directly through a public ``backward`` callable.
 Some model backends have a different execution shape. A model may need to
 combine several public constraints into one model call, use backend-specific
 objective names, or return one gradient for a weighted sum of terms. ESMFold,
-AlphaFold2 binder, and Malinois are compiled backends; their model-specific
+the AlphaFold2 binder, hallucination and fixbb backends, and Malinois are compiled backends; their model-specific
 code lives in provider modules while this module keeps the optimizer-facing
 flow small and explicit.
 
@@ -31,6 +31,7 @@ from proto_language.constraint.sequence_annotation.malinois_activity_constraint 
 from proto_language.core import Constraint, Segment
 from proto_language.core.sequence import SequenceType
 from proto_language.optimizer.constraint_compiler import alphafold2_binder_provider as af2b
+from proto_language.optimizer.constraint_compiler import alphafold2_design_provider as af2d
 from proto_language.optimizer.constraint_compiler import esmfold_provider as esmfold
 from proto_language.optimizer.constraint_compiler import malinois_provider as malinois
 from proto_language.optimizer.constraint_compiler import protenix_provider as protenix
@@ -40,6 +41,7 @@ from proto_language.optimizer.constraint_compiler.base import (
     GradientProvider,
     GradientProviderOutput,
 )
+from proto_language.utils.alphafold2_design import AF2_DESIGN_LOSS_TERMS
 
 
 class DirectGradientProvider(GradientProvider):
@@ -127,6 +129,7 @@ def compile_gradient_providers(constraints: list[Constraint], target_segment: Se
     af2_provider_by_key: dict[tuple[Any, ...], af2b.AF2BinderGradientProvider] = {}
     esmfold_provider_by_key: dict[tuple[Any, ...], esmfold.ESMFoldGradientProvider] = {}
     malinois_provider_by_key: dict[tuple[Any, ...], malinois.MalinoisGradientProvider] = {}
+    af2_design_provider_by_key: dict[tuple[Any, ...], af2d.AF2DesignGradientProvider] = {}
 
     for constraint in constraints:
         malinois_objective_key = malinois.objective_key_for_constraint(constraint)
@@ -182,6 +185,29 @@ def compile_gradient_providers(constraints: list[Constraint], target_segment: Se
         esmfold_reason = esmfold.unsupported_gradient_reason(constraint)
         if esmfold_reason is not None:
             raise ValueError(esmfold_reason)
+
+        design_objective_key = af2d.objective_key_for_constraint(constraint)
+        if design_objective_key is not None:
+            design_config = af2d.config_for_constraint(constraint, strict=True)
+            assert design_config is not None  # noqa: S101 -- the objective lookup parsed it
+            af2d.validate_gradient_constraint(constraint, target_segment, design_config)
+            group_key = af2d.group_key(constraint, design_config)
+            design_provider = af2_design_provider_by_key.get(group_key)
+            if design_provider is None:
+                design_provider = af2d.AF2DesignGradientProvider(
+                    constraints=[], config=design_config, target_segment=target_segment
+                )
+                af2_design_provider_by_key[group_key] = design_provider
+                providers.append(design_provider)
+            af2d.add_gradient_constraint(
+                design_provider,
+                CompiledConstraint(constraint=constraint, objective_key=design_objective_key),
+            )
+            continue
+
+        design_reason = af2d.unsupported_gradient_reason(constraint)
+        if design_reason is not None:
+            raise ValueError(design_reason)
 
         objective_key = af2b.objective_key_for_constraint(constraint)
         if objective_key is None:
@@ -286,6 +312,18 @@ def evaluate_scoring_constraints(
                 group_by_key[group_key].append(CompiledConstraint(constraint=constraint, objective_key=objective_key))
                 continue
 
+        objective_key = af2d.objective_key_for_constraint(constraint)
+        if af2d.can_group_scoring_constraint(constraint, objective_key):
+            assert objective_key is not None  # noqa: S101 -- mypy type narrowing
+            design_config = af2d.config_for_constraint(constraint, strict=True)
+            assert design_config is not None  # noqa: S101 -- the objective lookup parsed it
+            group_key = ("af2_design", af2d.group_key(constraint, design_config))
+            if group_key not in group_by_key:
+                group_by_key[group_key] = []
+                group_order.append(group_key)
+            group_by_key[group_key].append(CompiledConstraint(constraint=constraint, objective_key=objective_key))
+            continue
+
         objective_key = af2b.objective_key_for_constraint(constraint)
         if objective_key is None:
             _flush_scoring_groups(group_order, group_by_key, outputs, mask)
@@ -374,6 +412,21 @@ def constraint_supports_compiled_gradient(
     if esmfold_reason is not None:
         return False, esmfold_reason
 
+    if af2d.objective_key_for_constraint(constraint) is not None:
+        design_config = af2d.config_for_constraint(constraint)
+        assert design_config is not None  # noqa: S101 -- the objective lookup parsed it
+        if target_segment is None:
+            return True, None
+        try:
+            af2d.validate_gradient_constraint(constraint, target_segment, design_config)
+        except (TypeError, ValueError) as exc:
+            return False, str(exc)
+        return True, None
+
+    design_reason = af2d.unsupported_gradient_reason(constraint)
+    if design_reason is not None:
+        return False, design_reason
+
     objective_key = af2b.objective_key_for_constraint(constraint)
     if objective_key is None:
         reason = af2b.unsupported_gradient_reason(constraint)
@@ -459,6 +512,20 @@ _AF2_BINDER_RULE = GradientRule(
     ],
 )
 
+_AF2_HALLUCINATION_RULE = GradientRule(
+    label="AF2 hallucination gradient",
+    structure_tool="alphafold2_hallucination",
+    target_input_config_path=None,
+    input_requirements=[GradientInputRequirement(sequence_types=["protein"])],
+)
+
+_AF2_FIXBB_RULE = GradientRule(
+    label="AF2 fixbb gradient",
+    structure_tool="alphafold2_fixbb",
+    target_input_config_path=None,
+    input_requirements=[GradientInputRequirement(sequence_types=["protein"])],
+)
+
 _MALINOIS_RULE = GradientRule(
     label="Malinois gradient",
     structure_tool="malinois",
@@ -486,6 +553,11 @@ def gradient_support_for_constraint_spec(spec: ConstraintSpec) -> GradientSuppor
         rules.append(_MALINOIS_RULE)
     if spec.function in af2b.AF2_BINDER_STRUCTURE_LOSS_BY_FUNCTION:
         rules.append(_AF2_BINDER_RULE)
+    design_key = af2d.AF2_DESIGN_LOSS_BY_FUNCTION.get(spec.function)
+    if design_key in AF2_DESIGN_LOSS_TERMS["alphafold2_hallucination"]:
+        rules.append(_AF2_HALLUCINATION_RULE)
+    if design_key in AF2_DESIGN_LOSS_TERMS["alphafold2_fixbb"]:
+        rules.append(_AF2_FIXBB_RULE)
     return GradientSupport(rules=rules) if rules else None
 
 
@@ -500,6 +572,8 @@ def _flush_scoring_groups(
         backend, _key = group_key
         if backend == "af2":
             outputs.append(af2b.evaluate_scoring_group(group_by_key[group_key], mask))
+        elif backend == "af2_design":
+            outputs.append(af2d.evaluate_scoring_group(group_by_key[group_key], mask))
         elif backend == "esmfold":
             outputs.append(esmfold.evaluate_scoring_group(group_by_key[group_key], mask))
         elif backend == "malinois":

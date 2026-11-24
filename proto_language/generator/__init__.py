@@ -3,6 +3,7 @@
 from proto_tools.transforms.masking import MaskingStrategy
 
 from proto_language.core.generator import GeneratorInputType
+from proto_language.generator.ablang_generator import AbLangGenerator, AbLangGeneratorConfig
 from proto_language.generator.caliby_generator import CalibyGenerator, CalibyGeneratorConfig
 from proto_language.generator.codonfm_generator import CodonFMGenerator, CodonFMGeneratorConfig
 from proto_language.generator.esm2_generator import ESM2Generator, ESM2GeneratorConfig
@@ -17,6 +18,12 @@ from proto_language.generator.gradient_guided_mutation_generator import (
     GradientGuidedMutationGenerator,
     GradientGuidedMutationGeneratorConfig,
 )
+from proto_language.generator.iglm_generator import (
+    IgLMGenerator,
+    IgLMGeneratorConfig,
+    IgLMInfillGenerator,
+    IgLMInfillGeneratorConfig,
+)
 from proto_language.generator.ligandmpnn_generator import LigandMPNNGenerator, LigandMPNNGeneratorConfig
 from proto_language.generator.mpnn_mutation_generator import MPNNMutationGenerator, MPNNMutationGeneratorConfig
 from proto_language.generator.msa_generator import MSAGenerator, MSAGeneratorConfig
@@ -25,6 +32,7 @@ from proto_language.generator.position_weight_generator import (
     PositionWeightGeneratorConfig,
 )
 from proto_language.generator.progen2_generator import ProGen2Generator, ProGen2GeneratorConfig
+from proto_language.generator.progen3_generator import ProGen3Generator, ProGen3GeneratorConfig
 from proto_language.generator.proteinmpnn_generator import (
     ProteinMPNNGenerator,
     ProteinMPNNGeneratorConfig,
@@ -69,6 +77,8 @@ __all__ = [
     # Generator input contract enum
     "GeneratorInputType",
     # Mutation generators
+    "AbLangGenerator",
+    "AbLangGeneratorConfig",
     "CodonFMGenerator",
     "CodonFMGeneratorConfig",
     "ESM2Generator",
@@ -77,6 +87,8 @@ __all__ = [
     "ESM3GeneratorConfig",
     "GradientGuidedMutationGenerator",
     "GradientGuidedMutationGeneratorConfig",
+    "IgLMInfillGenerator",
+    "IgLMInfillGeneratorConfig",
     "MPNNMutationGenerator",
     "MPNNMutationGeneratorConfig",
     "MSAGenerator",
@@ -92,8 +104,12 @@ __all__ = [
     "Evo1GeneratorConfig",
     "Evo2Generator",
     "Evo2GeneratorConfig",
+    "IgLMGenerator",
+    "IgLMGeneratorConfig",
     "ProGen2Generator",
     "ProGen2GeneratorConfig",
+    "ProGen3Generator",
+    "ProGen3GeneratorConfig",
     # Inverse folding generators
     "CalibyGenerator",
     "CalibyGeneratorConfig",

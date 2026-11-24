@@ -305,6 +305,48 @@ class Generator(ABC):
             return None
         return self._rng.randint(0, 2**31 - 1)
 
+    def _replicate_prompts(self, prompts: list[str]) -> list[str]:
+        """Match a prompt list to the proposal count, replicating a single prompt (prompt-input generators).
+
+        Args:
+            prompts (list[str]): One prompt, or one per proposal.
+
+        Returns:
+            list[str]: One prompt per proposal.
+
+        Raises:
+            ValueError: If there is neither one prompt nor one per proposal.
+        """
+        num_proposals = len(self.segment.proposal_sequences)
+        if len(prompts) == num_proposals:
+            return prompts
+        if len(prompts) == 1:
+            return prompts * num_proposals
+        raise ValueError(f"Expected 1 or {num_proposals} prompts, got {len(prompts)}")
+
+    def _compute_max_new_tokens(self, prompt_length: int, prepend_prompt: bool) -> int:
+        """Return the new-token count that fills the segment (prompt-input generators).
+
+        Args:
+            prompt_length (int): Length of each prompt.
+            prepend_prompt (bool): Whether the prompt is part of the returned sequence.
+
+        Returns:
+            int: ``segment_length - prompt_length`` when the prompt is kept, else ``segment_length``.
+
+        Raises:
+            ValueError: If a kept prompt leaves no room in the segment.
+        """
+        segment_length = self.segment.sequence_length
+        if not prepend_prompt:
+            return segment_length
+        if prompt_length >= segment_length:
+            raise ValueError(
+                f"Prompt length ({prompt_length}) must be less than segment length ({segment_length}) "
+                "when prepend_prompt=True"
+            )
+        return segment_length - prompt_length
+
     def _seed_stream_state(self) -> list[Any] | None:
         """Return the per-call seed stream's position for a mid-stage checkpoint (None if unseeded)."""
         return random_state_to_json(self._rng)

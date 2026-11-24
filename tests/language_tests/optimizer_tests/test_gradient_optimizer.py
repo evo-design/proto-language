@@ -12,6 +12,7 @@ from proto_tools import Structure
 from pydantic import BaseModel
 
 from proto_language import GradientConstraintOutput
+from proto_language.constraint.protein_structure.structure_constraint_config import PAE_MAXIMUM
 from proto_language.core import Constraint, ConstraintOutput, Construct, Program, Segment
 from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
 from proto_language.generator import (
@@ -29,6 +30,7 @@ from proto_language.optimizer import (
     MCMCOptimizer,
     MCMCOptimizerConfig,
 )
+from proto_language.utils.alphafold2_binder import AF2_BINDER_PAE_MAXIMUM
 from proto_language.utils.scheduling import hinge_schedule
 from proto_language.utils.sequence_matrices import SequenceLogitBiasConfig
 
@@ -147,6 +149,11 @@ def _gradient_tool_output(
     answered = [SimpleNamespace(term_value=value, gradient=gradient) for value in term_values]
     structure = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb")
     return SimpleNamespace(results=[SimpleNamespace(terms=answered, metrics=metrics, structure=structure)])
+
+
+# The grouped loss of ``_af2_binder_confidence_problem`` when the tool returns plddt 0.5 and i_pae 2.0:
+# 2.0 * (1 - pLDDT) + 0.5 * iPAE, with iPAE rescaled from ColabDesign's 31 A to PAE_MAXIMUM.
+_AF2_GROUPED_LOSS = 2.0 * (1.0 - 0.5) + 0.5 * 2.0 * AF2_BINDER_PAE_MAXIMUM / PAE_MAXIMUM
 
 
 def _af2_binder_confidence_problem() -> tuple[Segment, Segment, Construct, list[Constraint]]:
@@ -1054,8 +1061,6 @@ class TestCompiledConstraints:
     def test_groups_af2_structure_terms_into_one_tool_call(self, mode: str) -> None:
         from proto_language.optimizer.constraint_compiler import evaluate_scoring_constraints
 
-        tool_loss = 2.0 * (1.0 - 0.5) + 0.5 * 2.0
-
         binder, target, construct, constraints = _af2_binder_confidence_problem()
         if mode == "scoring":
             binder.proposal_sequences = [binder.original_sequence]
@@ -1081,11 +1086,11 @@ class TestCompiledConstraints:
                     ),
                 )
                 opt.run()
-                assert opt.energy_scores == [pytest.approx(tool_loss)]
+                assert opt.energy_scores == [pytest.approx(_AF2_GROUPED_LOSS)]
                 metadata = binder.result_sequences[0]._constraints_metadata
             else:
                 scores = evaluate_scoring_constraints(constraints, mask=[True])
-                assert scores == [[tool_loss]]
+                assert scores == [[pytest.approx(_AF2_GROUPED_LOSS)]]
                 metadata = binder.proposal_sequences[0]._constraints_metadata
 
         assert mock_af2.call_count == 1
@@ -1143,7 +1148,7 @@ class TestCompiledConstraints:
                 opt.run()
             else:
                 scores = evaluate_scoring_constraints(constraints, mask=[True])
-                assert scores == [[pytest.approx(2.0)]]
+                assert scores == [[pytest.approx(_AF2_GROUPED_LOSS)]]
 
         assert mock_af2.call_count == 1
         assert mock_af2.call_args[0][0].inputs[0].target_pdb.source == str(first_path)
@@ -1188,7 +1193,7 @@ class TestCompiledConstraints:
             opt._prepare_run()
             opt.score_energy()
 
-        assert opt.energy_scores == [pytest.approx(2.0)]
+        assert opt.energy_scores == [pytest.approx(_AF2_GROUPED_LOSS)]
         assert mock_af2.call_count == 1
         assert [term.id for term in mock_af2.call_args[0][1].gradient_terms] == ["plddt", "i_pae"]
         assert "af2_plddt" in binder.proposal_sequences[0]._constraints_metadata
@@ -1228,6 +1233,86 @@ class TestCompiledConstraints:
         scores = evaluate_scoring_constraints([constraint], mask=[True])
 
         assert scores == [[0.0]]
+
+    @pytest.mark.parametrize("mode", ["gradient", "scoring"])
+    def test_groups_af2_hallucination_terms_into_one_tool_call(self, mode: str) -> None:
+        """Public pLDDT and contact constraints on the hallucination backend share one weighted tool call."""
+        from proto_language import (
+            StructureBasedConstraintConfig,
+            structure_contact_constraint,
+            structure_plddt_constraint,
+        )
+        from proto_language.optimizer.constraint_compiler import evaluate_scoring_constraints
+
+        designed = Segment(sequence="EVQLV", sequence_type="protein", label="designed")
+        if mode == "scoring":
+            designed.proposal_sequences = [designed.original_sequence]
+        config = {"structure_tool": "alphafold2_hallucination"}
+        constraints = [
+            Constraint(
+                inputs=[designed],
+                function=structure_plddt_constraint,
+                function_config=StructureBasedConstraintConfig(**config),
+                label="plddt",
+                weight=2.0,
+            ),
+            Constraint(
+                inputs=[designed],
+                function=structure_contact_constraint,
+                function_config=config,
+                label="con",
+                weight=0.5,
+            ),
+        ]
+        output = _gradient_tool_output([0.75, 3.0], {"ptm": 0.4}, with_gradient=mode == "gradient")
+        with patch("proto_language.utils.alphafold2_design.run_alphafold2_hallucination_gradient") as tool:
+            tool.return_value = output
+            if mode == "gradient":
+                generator = PositionWeightGenerator(PositionWeightGeneratorConfig())
+                generator.assign(designed)
+                opt = GradientOptimizer(
+                    target_segment=designed,
+                    constructs=[Construct([designed])],
+                    generators=[generator],
+                    constraints=constraints,
+                    config=GradientOptimizerConfig(
+                        num_results=1, num_steps=1, save_best=False, lr=0.1, normalize_gradients=False
+                    ),
+                )
+                opt.run()
+                assert opt.energy_scores == [pytest.approx(2.0 * 0.25 + 0.5 * 3.0)]
+                metadata = designed.result_sequences[0]._constraints_metadata
+            else:
+                assert evaluate_scoring_constraints(constraints, mask=[True]) == [
+                    [pytest.approx(2.0 * 0.25 + 0.5 * 3.0)]
+                ]
+                metadata = designed.proposal_sequences[0]._constraints_metadata
+        assert tool.call_count == 1
+        assert [term.id for term in tool.call_args[0][1].gradient_terms] == ["plddt", "con"]
+        assert metadata["plddt"]["score"] == pytest.approx(0.25)
+        assert metadata["con"]["data"]["structure_tool"] == "alphafold2_hallucination"
+
+    def test_af2_design_ptm_is_refused_as_a_gradient_objective(self) -> None:
+        """The design tools report pTM as a forward metric, not as a differentiable term."""
+        from proto_language import StructureBasedConstraintConfig, structure_ptm_constraint
+
+        designed = Segment(sequence="EVQLV", sequence_type="protein", label="designed")
+        constraint = Constraint(
+            inputs=[designed],
+            function=structure_ptm_constraint,
+            function_config=StructureBasedConstraintConfig(structure_tool="alphafold2_hallucination"),
+            label="ptm",
+        )
+        generator = PositionWeightGenerator(PositionWeightGeneratorConfig())
+        generator.assign(designed)
+        with pytest.raises(ValueError, match="'alphafold2_hallucination' is forward-only"):
+            GradientOptimizer(
+                target_segment=designed,
+                constructs=[Construct([designed])],
+                generators=[generator],
+                constraints=[constraint],
+                config=GradientOptimizerConfig(num_results=1, num_steps=1),
+            )
 
     def test_af2_config_parse_is_strict_only_when_requested(self) -> None:
         """Compiler probes can be lenient, while execution paths preserve validation errors."""
