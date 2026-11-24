@@ -3,7 +3,7 @@
 This module provides the ``beam-search`` strategy: it grows a single target Segment from a fixed
 prompt by splitting it into ``ceil(segment.sequence_length / beam_length)`` steps and expanding the
 sequence ``beam_length`` tokens at a time. At each step it asks one autoregressive language-model
-generator (Evo1/Evo2/ProGen2) for ``num_results x proposals_per_result`` continuations, scores every
+generator (Evo1/Evo2/ProGen2/ProGen3) for ``num_results x proposals_per_result`` continuations, scores every
 proposal's FULL accumulated sequence through the constraints, and keeps the top ``num_results`` beams
 (ranked by mean or last per-step energy) to seed the next step. Optionally reuses KV-cache state
 across steps for faster generation. Use it for long autoregressive design under sequence-level
@@ -185,7 +185,7 @@ class BeamSearchOptimizerConfig(BaseOptimizerConfig):
     config=BeamSearchOptimizerConfig,
     description="Beam search over an autoregressive language model: extends a single segment in fixed-length steps, scoring each candidate's full sequence against the constraints and keeping the top-scoring beams at every step.",
     targets_single_segment=True,
-    compatible_generators=["evo1", "evo2", "progen2"],
+    compatible_generators=["evo1", "evo2", "progen2", "progen3"],
 )
 class BeamSearchOptimizer(Optimizer):
     """Beam search optimizer for sequence generation.
@@ -207,7 +207,7 @@ class BeamSearchOptimizer(Optimizer):
     the prompt is included in the output, and use_kv_caching reuses generator cache state across steps
     (requires a KV-cache-capable generator). Use it for long autoregressive design under sequence-level
     constraints; it targets a single segment and requires a protein/DNA language-model generator
-    (Evo1/Evo2/ProGen2), not a CPU generator.
+    (Evo1/Evo2/ProGen2/ProGen3), not a CPU generator.
 
     Examples:
         >>> from proto_language.constraint import gc_content_constraint
@@ -317,7 +317,7 @@ class BeamSearchOptimizer(Optimizer):
 
         Extends base validation with beam-search-specific checks:
         target_segment membership, ``_sample()`` signature, KV caching interface,
-        non-empty prompt, and beam_length bounds. Generator key compatibility is
+        forward generation direction, non-empty prompt, and beam_length bounds. Generator key compatibility is
         enforced centrally via ``OptimizerSpec.compatible_generators``.
         """
         super()._validate_optimizer()
@@ -334,6 +334,14 @@ class BeamSearchOptimizer(Optimizer):
             raise ValueError(
                 f"Generator '{self.generator.__class__.__name__}' does not support KV caching "
                 f"(missing release_kv_cache method). Set use_kv_caching=False or use a generator that supports KV caching."
+            )
+
+        # Each step's residues are appended C-terminally, so a generator must grow that end.
+        direction = getattr(self.generator, "direction", "forward")
+        if direction != "forward":
+            raise ValueError(
+                f"Generator '{self.generator.__class__.__name__}' generates in direction {direction!r}; "
+                "BeamSearchOptimizer appends each step's residues to the end of the beam, so set direction='forward'."
             )
 
         # Prompt + beam_length
