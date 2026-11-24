@@ -557,9 +557,9 @@ class Program:
               ``structure_source="proposal_structure"`` the stage must not be cycling, and the target segment
               must be able to carry structures: its starting sequences have one, the last earlier generator on
               it keeps structures (``_preserve_structure_after_sample()``, e.g. a backbone generator), or an
-              earlier constraint on it can attach a predicted one (a registered constraint that calls a
-              ``structure_prediction`` tool, or any unregistered constraint). A missing structure still raises
-              at sample time.
+              earlier constraint on it can attach one (a registered constraint that calls a
+              ``structure_prediction`` tool or is registered with ``attaches_structures=True``, or any
+              unregistered constraint). A missing structure still raises at sample time.
             - Logits: a generator that reads ``proposal.logits`` needs them on its segment: from the segment's
               starting sequences, a stage whose ``_seeded_logits_segments()`` includes it (e.g. ``GradientOptimizer``
               seeds its target), or earlier stages whose generators all keep logits. No other generator on that segment in the same stage may clear them.
@@ -684,8 +684,10 @@ class Program:
     def _may_attach_structures(constraint: Constraint) -> bool:
         """Whether ``constraint`` can attach predicted structures to its inputs' proposals.
 
-        A registered constraint can when it calls a ``structure_prediction`` tool (its ``tools_called``).
-        An unregistered one may return structures from any function, so it is assumed to.
+        A registered constraint can when it calls a ``structure_prediction`` tool (its ``tools_called``)
+        or is registered with ``attaches_structures=True`` (e.g. ``metal3d-probability``, which packs
+        proposals onto a scaffold). An unregistered one may return structures from any function, so it
+        is assumed to.
 
         Args:
             constraint (Constraint): A stage's constraint.
@@ -698,9 +700,9 @@ class Program:
         key = ConstraintRegistry.find_key(constraint)
         if key is None:
             return True
-        return any(
-            ToolRegistry.get(tool).category == "structure_prediction"
-            for tool in ConstraintRegistry.get(key).tools_called
+        spec = ConstraintRegistry.get(key)
+        return spec.attaches_structures or any(
+            ToolRegistry.get(tool).category == "structure_prediction" for tool in spec.tools_called
         )
 
     def _log_stage_results(self, stage_index: int, results: list[dict[str, Any]]) -> None:

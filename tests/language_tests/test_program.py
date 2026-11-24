@@ -950,6 +950,39 @@ class TestProgramGeneratorInputs:
             with pytest.raises(ValueError, match="segment 'binder' has no structure at this stage"):
                 Program(optimizers=optimizers, num_results=2)
 
+    @pytest.mark.parametrize("attaches", [True, False], ids=["flagged", "flag-off-control"])
+    def test_structure_proposal_source_accepts_a_constraint_registered_as_attaching_structures(
+        self, attaches, monkeypatch
+    ):
+        """metal3d-probability calls no structure_prediction tool but attaches a packed structure."""
+        from tests.helpers.mock_structure import MOCK_PDB
+
+        spec = ConstraintRegistry.get("metal3d-probability")
+        assert spec.attaches_structures, "metal3d-probability is registered with attaches_structures=True"
+        monkeypatch.setattr(spec, "attaches_structures", attaches)
+        seg = Segment(length=10, sequence_type="protein", label="binder")
+        construct = Construct([seg])
+        stage_1 = RandomProteinGenerator(RandomProteinGeneratorConfig())
+        stage_1.assign(seg)
+        metal3d = ConstraintRegistry.create(
+            key="metal3d-probability",
+            segments=[seg],
+            config_dict={
+                "structure_preparation": {"mode": "fampnn_pack_from_scaffold", "scaffold_structure": MOCK_PDB}
+            },
+        )
+        stage_2 = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        stage_2.assign(seg)
+        optimizers = [
+            _rejection(construct, [stage_1], [metal3d]),
+            _rejection(construct, [stage_2], [_protein_constraint(seg)]),
+        ]
+        if attaches:
+            Program(optimizers=optimizers, num_results=2)
+        else:
+            with pytest.raises(ValueError, match="segment 'binder' has no structure at this stage"):
+                Program(optimizers=optimizers, num_results=2)
+
     def test_structure_proposal_source_under_cycling_raises(self):
         """CyclingOptimizer passes its own structure inputs, which proposal structures would contradict."""
         seg = Segment(length=10, sequence_type="protein")
