@@ -306,7 +306,9 @@ class PyRosettaEnergyConstraintConfig(BaseConfig):
     and on whether the structure was relaxed, so tune the thresholds per design setup.
     Unlike the bare ``pyrosetta-energy`` tool, the constraint runs FastRelax before scoring by
     default: attached structures are predicted, and the proto-tools README recommends relaxing raw
-    predicted structures because their steric clashes can dominate the energy.
+    predicted structures because their steric clashes can dominate the energy. FastRelax moves
+    torsions, so it repairs clashes and side-chain strain but not distorted bond lengths or angles:
+    a structure with distorted covalent geometry keeps a high energy after relaxing.
 
     Attributes:
         chain (str | None): Chain to score in the attached structure; ``None`` uses the chain
@@ -326,7 +328,7 @@ class PyRosettaEnergyConstraintConfig(BaseConfig):
         description="Chain to score in the attached structure; None uses the chain matching the input.",
     )
     desired_energy_per_residue: float = ConfigField(
-        default=-2.0,
+        default=-2.5,
         title="Desired REU per Residue",
         description="Energy per residue (REU) at or below which the score is 0.",
     )
@@ -382,7 +384,7 @@ def pyrosetta_energy_constraint(
         >>> energy = Constraint(
         ...     inputs=[protein],
         ...     function=pyrosetta_energy_constraint,
-        ...     function_config={"desired_energy_per_residue": -2.5},
+        ...     function_config={"desired_energy_per_residue": -3.0, "tolerance": 1.5},
         ... )
     """
     if not input_sequences:
