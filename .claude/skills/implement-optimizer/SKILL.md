@@ -80,6 +80,7 @@ Aggregate score = weighted sum/product of scoring constraint results
 | `_validate_optimizer()` | Comprehensive validation (called in `__init__`) |
 | `_prepare_run()` | Reset history, prepare for fresh run |
 | `_should_stop()` | Call after each completed iteration except the last; when True (deadline or plateau), save a final snapshot with `_save_progress_snapshot` (it records `stop_reason`) and `break`. Set `_supports_early_stop = True` on the class to opt in, otherwise the deadline is only checked between stages |
+| `_maybe_checkpoint(iteration, last=...)` | Call at the end of each iteration that did not stop (after the `_should_stop()` break). To support `config.checkpoint_interval`, set `_mid_stage_checkpoint_refusal = None`, save any run state beyond the shared pools/energies/history/seed streams in `_extra_mid_stage_state()` / `_restore_extra_mid_stage_state()`, and when `self._resume_state` is set, call `_restore_mid_stage_state()` after `_prepare_run()` instead of the initial scoring and continue at the returned iteration + 1 (MCMC, GA, rejection sampling). Otherwise give the class a `_mid_stage_checkpoint_refusal` reason |
 | `_capture_initial_state()` | Snapshot state before run (for multi-run) |
 | `_restore_initial_state()` | Restore to captured state |
 
