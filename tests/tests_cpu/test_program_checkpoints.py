@@ -54,6 +54,13 @@ _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]]
         GeneticAlgorithmOptimizer,
         GeneticAlgorithmOptimizerConfig(num_results=2, population_size=4, num_generations=steps),
     ),
+    # Pareto ranks in the results' metadata.
+    "ga-nsga2": lambda steps: (
+        GeneticAlgorithmOptimizer,
+        GeneticAlgorithmOptimizerConfig(
+            num_results=2, population_size=4, num_generations=steps, survivor_selection="nsga2"
+        ),
+    ),
     "rejection-sampling": lambda steps: (
         RejectionSamplingOptimizer,
         RejectionSamplingOptimizerConfig(num_results=2, proposal_batch_size=4, num_samples=steps),
@@ -114,11 +121,12 @@ def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> 
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_1.json", "stage_old.json"]
 
 
-def test_resume_after_last_stage_exports_same_results(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["mcmc", "ga-nsga2"])
+def test_resume_after_last_stage_exports_same_results(tmp_path: Path, kind: str) -> None:
     """A requeued job killed after the final checkpoint must export what the finished run did."""
-    finished = _make_program()
+    finished = _make_program(kind=kind)
     finished.run(checkpoint_dir=tmp_path / "ckpt")
-    resumed = _make_program()
+    resumed = _make_program(kind=kind)
     resumed.run(checkpoint_dir=tmp_path / "ckpt", resume=True)
 
     expected, actual = finished.export(tmp_path / "finished"), resumed.export(tmp_path / "resumed")
@@ -504,7 +512,7 @@ def test_resume_between_stages_carries_proposal_structures(
 # ---------------------------------------------------------------------------
 
 # Each kind makes one generator call per iteration (a rejection-sampling batch of 4 proposals).
-_MID_STAGE_STEPS = {"mcmc": 6, "ga": 6, "rejection-sampling": 24}
+_MID_STAGE_STEPS = {"mcmc": 6, "ga": 6, "ga-nsga2": 6, "rejection-sampling": 24}
 _PREEMPTED_AT_CALL = 5  # With checkpoint_interval=2, iteration 4 is the stage's last checkpoint.
 
 
@@ -574,12 +582,19 @@ def _json(value: Any) -> Any:
 
 
 @pytest.mark.parametrize("stage", [0, 1], ids=["first-stage", "second-stage"])
-@pytest.mark.parametrize("kind", ["mcmc", "ga", "rejection-sampling"])
+@pytest.mark.parametrize("kind", ["mcmc", "ga", "ga-nsga2", "rejection-sampling"])
 def test_resume_mid_stage_reproduces_uninterrupted_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, stage: int
 ) -> None:
     """Preempted during iteration 5 with checkpoints every 2, resume replays the uninterrupted calls from 5 on."""
     reference, reference_calls = _reference_calls(monkeypatch, kind)
+    if kind == "ga-nsga2":  # the histories compared below hold each result's pareto_rank
+        assert (
+            "pareto_rank"
+            in reference.optimizers[1].history[-1]["results"][0]["constructs"][0]["segments"][0]["metadata"][
+                "genetic_algorithm"
+            ]
+        )
     interrupted_calls = _preempt_stage(monkeypatch, kind, stage, 2, tmp_path)
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == [f"stage_{stage}_iter_4.json"]
 

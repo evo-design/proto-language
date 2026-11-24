@@ -63,6 +63,9 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
         survivor_selection (Literal["energy", "nsga2", "nsga2-constrained"]): Survivor selection criterion.
             ``"nsga2-constrained"`` is NSGA-II with constrained domination: filter-passing candidates rank
             first, failing ones by total filter threshold miss (sum of ``max(0, score - threshold)``).
+            Under either NSGA-II mode each result's ``metadata["genetic_algorithm"]`` records its
+            ``pareto_rank`` (its front in the current population, 1 = non-dominated) and
+            ``crowding_distance`` within that front (infinite at a front's ends, exported as null).
         crossover_positions (dict[str, list[int]] | None):
             Optional zero-based crossover positions, keyed by segment label.
         crossover_excluded_positions (dict[str, list[int]] | None):
@@ -848,7 +851,8 @@ class GeneticAlgorithmOptimizer(Optimizer):
     def _write_results_from_population(self) -> None:
         if self.num_results is None:
             raise RuntimeError("num_results must be resolved before writing GA results.")
-        if self.config.survivor_selection != "energy" and self._population_objectives:
+        nsga2 = self.config.survivor_selection != "energy" and bool(self._population_objectives)
+        if nsga2:
             ranked = nsga2_ranked_indices(
                 self._population_objectives, self._population_energies, self._population_violations
             )
@@ -863,6 +867,13 @@ class GeneticAlgorithmOptimizer(Optimizer):
             selected = ranked[: self.num_results]
         for segment in self.segments:
             segment.result_sequences = [copy.deepcopy(segment.proposal_sequences[idx]) for idx in selected]
+            if not nsga2:
+                continue
+            for seq, idx in zip(segment.result_sequences, selected, strict=True):
+                seq._metadata.setdefault("genetic_algorithm", {}).update(
+                    pareto_rank=int(self._population_nsga2_ranks[idx]) + 1,
+                    crowding_distance=self._population_nsga2_crowding[idx],
+                )
         self.energy_scores = [float(self._population_energies[idx]) for idx in selected]
 
     def _save_ga_snapshot(self, generation: int) -> None:

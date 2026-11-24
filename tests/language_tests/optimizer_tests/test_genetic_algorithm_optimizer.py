@@ -578,3 +578,42 @@ def test_genetic_algorithm_unique_results_returns_distinct_population_members(
     assert initial == first_results
     assert [sequence.sequence for sequence in segment.result_sequences] == final_results
     assert len(optimizer.energy_scores) == len(final_results)
+
+
+def non_c_constraint(input_sequences: list[tuple[Sequence, ...]], config: TargetAConfig) -> list[ConstraintOutput]:
+    """Score DNA proposals by the fraction of positions that are not C."""
+    del config
+    return [ConstraintOutput(score=1.0 - seq.sequence.count("C") / len(seq.sequence)) for (seq,) in input_sequences]
+
+
+@pytest.mark.parametrize("survivor_selection", ["energy", "nsga2", "nsga2-constrained"])
+def test_genetic_algorithm_records_pareto_rank_and_crowding(survivor_selection: str) -> None:
+    """AAAA, CCCC and AACC trade A for C (front 1, ends infinitely crowded); GGGG is dominated by all three."""
+    segment = Segment(sequence="AAAA", sequence_type="dna", label="dna")
+    segment.result_sequences = [Sequence(s, "dna") for s in ["GGGG", "AACC", "AAAA", "CCCC"]]
+    constraints = [
+        Constraint(inputs=[segment], function=target_a_constraint, function_config=TargetAConfig()),
+        Constraint(inputs=[segment], function=non_c_constraint, function_config=TargetAConfig()),
+    ]
+    config = GeneticAlgorithmOptimizerConfig(
+        num_generations=1, population_size=4, num_results=4, crossover_rate=0.0, survivor_selection=survivor_selection
+    )
+    optimizer = GeneticAlgorithmOptimizer(
+        constructs=[Construct([segment])], generators=[], constraints=constraints, config=config
+    )
+
+    Program(optimizers=[optimizer], num_results=4, compute=nullcontext()).run()
+
+    segments = [result["constructs"][0]["segments"][0] for result in optimizer.history[0]["results"]]
+    recorded = {s["sequence"]: s["metadata"].get("genetic_algorithm", {}) for s in segments}
+    if survivor_selection == "energy":
+        assert all("pareto_rank" not in metadata for metadata in recorded.values())
+        return
+    # Infinite crowding distances export as null.
+    assert recorded == {
+        "AAAA": {"pareto_rank": 1, "crowding_distance": None},
+        "CCCC": {"pareto_rank": 1, "crowding_distance": None},
+        "AACC": {"pareto_rank": 1, "crowding_distance": 2.0},
+        "GGGG": {"pareto_rank": 2, "crowding_distance": None},
+    }
+    assert segment.result_sequences[0]._metadata["genetic_algorithm"]["pareto_rank"] >= 1
