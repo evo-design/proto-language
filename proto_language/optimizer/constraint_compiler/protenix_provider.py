@@ -14,13 +14,13 @@ from typing import Any
 from proto_tools import Complex, predict_structures
 
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
-    PAE_MAXIMUM,
     structure_iptm_constraint,
     structure_pae_constraint,
     structure_plddt_constraint,
     structure_ptm_constraint,
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    PAE_MAXIMUM,
     StructureBasedConstraintConfig,
     predictor_config,
     resolve_metric,
