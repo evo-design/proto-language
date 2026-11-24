@@ -25,13 +25,13 @@ def _linear_constraint(segment: Segment, weights: np.ndarray) -> Constraint:
     return Constraint(inputs=[segment], backward=backward, backward_config=_Cfg(), label="linear")
 
 
-def _make(num_mutations: int = 1, fixed_positions: list[int] | None = None):
+def _make(num_mutations: int = 1, fixed_positions: list[int] | None = None, scale: float = 1.0, temperature=0.01):
     seg = Segment(sequence="AAAAA", sequence_type="protein")
     weights = np.zeros((5, len(seg.ordered_vocab())))
-    weights[2, seg.ordered_vocab().index("W")] = -10.0  # best substitution: A3W
-    weights[0, seg.ordered_vocab().index("C")] = -5.0
+    weights[2, seg.ordered_vocab().index("W")] = -10.0 * scale  # best substitution: A3W
+    weights[0, seg.ordered_vocab().index("C")] = -5.0 * scale
     strategy = MaskingStrategy(num_mutations=num_mutations, fixed_positions=fixed_positions)
-    cfg = GradientGuidedMutationGeneratorConfig(masking_strategy=strategy, temperature=0.01)
+    cfg = GradientGuidedMutationGeneratorConfig(masking_strategy=strategy, temperature=temperature)
     gen = GradientGuidedMutationGenerator(cfg)
     gen.assign(seg)
     gen._bind_constraints([_linear_constraint(seg, weights)])
@@ -43,6 +43,15 @@ def test_prefers_largest_estimated_energy_drop() -> None:
     gen.sample()
     assert seg.proposal_sequences[0].sequence == "AAWAA"
     assert seg.proposal_sequences[0].logits is None
+
+
+def test_temperature_is_relative_to_the_estimate_spread() -> None:
+    # Bounded [0, 1] energies give per-substitution estimates near 1e-3; the default temperature must still steer.
+    seg, gen = _make(scale=1e-4, temperature=0.1)
+    for _ in range(20):
+        seg.proposal_sequences[0].sequence = "AAAAA"
+        gen.sample()
+        assert seg.proposal_sequences[0].sequence == "AAWAA"
 
 
 def test_fixed_positions_never_mutated() -> None:

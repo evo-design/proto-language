@@ -36,7 +36,8 @@ class GradientGuidedMutationGeneratorConfig(BaseConfig):
         masking_strategy (MaskingStrategy): Sets how many substitutions each proposal gets
             (``num_mutations`` / ``mask_fraction``) and which positions stay fixed
             (``fixed_positions``, 1-indexed). Positions are then chosen by the gradient.
-        temperature (float): Softmax temperature over negated estimated energy changes.
+        temperature (float): Softmax temperature over negated estimated energy changes, in units of
+            their standard deviation across the allowed substitutions.
     """
 
     masking_strategy: MaskingStrategy = ConfigField(
@@ -48,7 +49,7 @@ class GradientGuidedMutationGeneratorConfig(BaseConfig):
         default=1.0,
         gt=0.0,
         title="Temperature",
-        description="Softmax temperature over -estimated energy change. Lower is greedier (> 0).",
+        description="Softmax temperature over -estimated energy change in its std units; lower is greedier.",
     )
 
 
@@ -71,7 +72,10 @@ class GradientGuidedMutationGenerator(Generator):
     ``d(energy)/d(logits)``. Substituting ``new`` at position ``i`` is estimated
     to change the energy by ``grad[i, new] - grad[i, current]``. ``masking_strategy``
     sets the substitution count and fixed positions; that many substitutions at
-    distinct free positions are drawn from a softmax over ``-estimate / temperature``. The owning optimizer supplies its constraints via
+    distinct free positions are drawn from a softmax over ``-estimate / (temperature * std)``,
+    where ``std`` is the spread of the estimates over the allowed substitutions, so the
+    temperature does not depend on the energy's scale (a uniform draw when every estimate is
+    equal). The owning optimizer supplies its constraints via
     ``_bind_constraints``; non-differentiable ones are ignored.
 
     Attributes:
@@ -164,10 +168,13 @@ class GradientGuidedMutationGenerator(Generator):
             if grad.shape != (seq_len, len(vocab)) or not np.isfinite(grad).all():
                 raise ValueError(f"Gradient must be finite with shape {(seq_len, len(vocab))}, got {grad.shape}.")
             cur_grad = np.where(cur >= 0, grad[np.arange(seq_len), np.maximum(cur, 0)], 0.0)
-            scores = -(grad - cur_grad[:, None]) / self.config.temperature
-            mask = np.zeros_like(scores, dtype=bool)
+            estimate = grad - cur_grad[:, None]
+            mask = np.zeros_like(estimate, dtype=bool)
             mask[cur >= 0, cur[cur >= 0]] = True  # current residue is not a substitution
             mask[fixed, :] = True
+            # Energies are bounded scores whose per-substitution changes are tiny in absolute terms.
+            spread = float(np.std(estimate[~mask])) if (~mask).any() else 0.0
+            scores = -estimate / (self.config.temperature * spread) if spread > 0 else np.zeros_like(estimate)
             seq_list = list(proposal.sequence)
             for _ in range(masked_seq.count(MASK_TOKEN)):
                 probs = softmax(np.where(mask, -np.inf, scores).reshape(1, -1))[0]
