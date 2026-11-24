@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from proto_tools import ToolRegistry
+from proto_tools import ToolRegistry, run_random_nucleotide_sample
 from proto_tools.transforms.masking import MaskingStrategy
+from pydantic import PrivateAttr
 
 from proto_language.constraint import ConstraintRegistry, constraint, gc_content_constraint
 from proto_language.constraint.sequence_composition.gc_content_constraint import GCContentConfig
@@ -35,6 +36,7 @@ from proto_language.optimizer import (
 from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
 from proto_language.utils.program_json import serialize_program
 from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
+from proto_language.utils.serialization import make_json_safe
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
 _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
@@ -410,3 +412,275 @@ def test_deadline_between_stages_raises_after_checkpoint(tmp_path: Path, monkeyp
     assert history[-1]["time_step"] == 3
     assert "stop_reason" not in history[-1]["optimizer"]
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
+
+
+# ---------------------------------------------------------------------------
+# Mid-stage checkpoints (checkpoint_interval)
+# ---------------------------------------------------------------------------
+
+# Each kind makes one generator call per iteration (a rejection-sampling batch of 4 proposals).
+_MID_STAGE_STEPS = {"mcmc": 6, "ga": 6, "rejection-sampling": 24}
+_PREEMPTED_AT_CALL = 5  # With checkpoint_interval=2, iteration 4 is the stage's last checkpoint.
+
+
+def _mid_stage_program(kind: str, interval: int | None) -> Program:
+    # Promotion reads the previous stage's energies, which a resume into stage 2 must not need.
+    program = _make_program(
+        kind=kind, num_steps=_MID_STAGE_STEPS[kind], promotion=StagePromotionConfig(max_candidates=1)
+    )
+    for opt in program.optimizers:
+        opt.config.checkpoint_interval = interval
+    return program
+
+
+def _record_tool_calls(
+    monkeypatch: pytest.MonkeyPatch, calls: list[tuple[int | None, tuple[str, ...]]], on_call: Callable[[int], None]
+) -> None:
+    """Record (seed, input sequences) of every generator tool call; ``on_call(n)`` runs before call n."""
+    import proto_language.generator.random_nucleotide_generator as module
+
+    def recording(*, inputs: Any, config: Any) -> Any:
+        on_call(len(calls) + 1)
+        calls.append((config.seed, tuple(str(s) for s in inputs.sequences)))
+        return run_random_nucleotide_sample(inputs=inputs, config=config)
+
+    monkeypatch.setattr(module, "run_random_nucleotide_sample", recording)
+
+
+def _reference_calls(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> tuple[Program, list[tuple[int | None, tuple[str, ...]]]]:
+    calls: list[tuple[int | None, tuple[str, ...]]] = []
+    _record_tool_calls(monkeypatch, calls, lambda _n: None)
+    reference = _mid_stage_program(kind, None)
+    reference.run()
+    return reference, calls
+
+
+def _preempt_stage(
+    monkeypatch: pytest.MonkeyPatch, kind: str, stage: int, interval: int | None, checkpoint_dir: Path
+) -> list[tuple[int | None, tuple[str, ...]]]:
+    """Run until the given stage's 5th generator call raises, as a preemption would; return the calls made."""
+    calls: list[tuple[int | None, tuple[str, ...]]] = []
+    crash_at = stage * _MID_STAGE_STEPS["mcmc"] + _PREEMPTED_AT_CALL  # every kind makes 6 calls per stage
+
+    def crash(n: int) -> None:
+        if n == crash_at:
+            raise RuntimeError("preempted")
+
+    _record_tool_calls(monkeypatch, calls, crash)
+    with pytest.raises(RuntimeError, match="preempted"):
+        _mid_stage_program(kind, interval).run(checkpoint_dir=checkpoint_dir)
+    return calls
+
+
+def _resume_calls(
+    monkeypatch: pytest.MonkeyPatch, kind: str, interval: int | None, checkpoint_dir: Path
+) -> tuple[Program, list[tuple[int | None, tuple[str, ...]]]]:
+    calls: list[tuple[int | None, tuple[str, ...]]] = []
+    _record_tool_calls(monkeypatch, calls, lambda _n: None)
+    resumed = _mid_stage_program(kind, interval)
+    resumed.run(checkpoint_dir=checkpoint_dir, resume=True)
+    return resumed, calls
+
+
+def _json(value: Any) -> Any:
+    return json.loads(json.dumps(make_json_safe(value), default=str))
+
+
+@pytest.mark.parametrize("stage", [0, 1], ids=["first-stage", "second-stage"])
+@pytest.mark.parametrize("kind", ["mcmc", "ga", "rejection-sampling"])
+def test_resume_mid_stage_reproduces_uninterrupted_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, stage: int
+) -> None:
+    """Preempted during iteration 5 with checkpoints every 2, resume replays the uninterrupted calls from 5 on."""
+    reference, reference_calls = _reference_calls(monkeypatch, kind)
+    interrupted_calls = _preempt_stage(monkeypatch, kind, stage, 2, tmp_path)
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == [f"stage_{stage}_iter_4.json"]
+
+    resumed, resumed_calls = _resume_calls(monkeypatch, kind, 2, tmp_path)
+
+    done = stage * _MID_STAGE_STEPS["mcmc"] + 4  # generator calls covered by the checkpoint
+    assert interrupted_calls[:done] + resumed_calls == reference_calls
+    assert len({seed for seed, _ in reference_calls}) == len(reference_calls)  # each call drew a new seed
+    assert _final(resumed) == _final(reference)
+    assert [opt.history for opt in resumed.optimizers] == _json([opt.history for opt in reference.optimizers])
+    # Every random stream of the stages run after the resume ends where the uninterrupted run's did,
+    # including draws no result depends on.
+    for ours, theirs in zip(resumed.optimizers[stage:], reference.optimizers[stage:], strict=True):
+        assert ours._rng.getstate() == theirs._rng.getstate()
+        assert ours.generators[0]._rng.getstate() == theirs.generators[0]._rng.getstate()  # type: ignore[union-attr]
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_1.json"]
+    assert (
+        _run_info(resumed, tmp_path / "resumed")["tools_by_stage"]
+        == (_run_info(reference, tmp_path / "reference")["tools_by_stage"])
+    )
+
+
+def test_mid_stage_resume_keeps_the_calls_made_before_the_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The running stage's calls so far are saved, so a tool called only before the checkpoint stays recorded."""
+    _preempt_stage(monkeypatch, "mcmc", 1, 2, tmp_path / "ckpt")
+    path = tmp_path / "ckpt" / "stage_1_iter_4.json"
+    payload = json.loads(path.read_text())
+    earlier, running = payload["stage_tool_calls"]
+    assert earlier == running == {_SAMPLER: ToolRegistry.get_version(_SAMPLER)}
+    # Stand in for a tool the stage called only before the checkpoint (e.g. during promotion).
+    running["random-protein-sample"] = ToolRegistry.get_version("random-protein-sample")
+    path.write_text(json.dumps(payload))
+
+    resumed, _ = _resume_calls(monkeypatch, "mcmc", 2, tmp_path / "ckpt")
+
+    first, second = _run_info(resumed, tmp_path / "out")["tools_by_stage"]
+    assert first == {"recorded": True, "tools": earlier}
+    assert second["recorded"] is True
+    assert set(second["tools"]) == {_SAMPLER, "random-protein-sample"}
+
+
+def test_resume_without_mid_stage_checkpoints_reruns_the_stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Control: without checkpoint_interval the same preemption reruns stage 2, so the call comparison fails."""
+    reference, reference_calls = _reference_calls(monkeypatch, "mcmc")
+    interrupted_calls = _preempt_stage(monkeypatch, "mcmc", 1, None, tmp_path)
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0.json"]
+
+    resumed, resumed_calls = _resume_calls(monkeypatch, "mcmc", None, tmp_path)
+
+    assert interrupted_calls[: 6 + 4] + resumed_calls != reference_calls
+    assert resumed_calls == reference_calls[6:]  # all of stage 2 again
+    assert _final(resumed) == _final(reference)
+
+
+def test_deadline_cut_resumes_from_last_mid_stage_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deadline that passes during iteration 5 stops after it; resume redoes 5 from the iteration-4 checkpoint."""
+    reference, reference_calls = _reference_calls(monkeypatch, "mcmc")
+    program = _mid_stage_program("mcmc", 2)
+    calls: list[tuple[int | None, tuple[str, ...]]] = []
+    stage_two = program.optimizers[1]
+
+    def pass_deadline(n: int) -> None:
+        if n == 6 + 5:
+            stage_two._stop_deadline = time.time() - 1
+
+    _record_tool_calls(monkeypatch, calls, pass_deadline)
+    with pytest.raises(TimeoutError, match="cut stage 2/2 short; resume continues it after iteration 4"):
+        program.run(checkpoint_dir=tmp_path, deadline=time.time() + 3600)
+    assert stage_two.history[-1]["time_step"] == 5
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_1_iter_4.json"]
+
+    resumed_calls: list[tuple[int | None, tuple[str, ...]]] = []
+    _record_tool_calls(monkeypatch, resumed_calls, lambda _n: None)
+    for opt in program.optimizers:  # The same Program resumes; the interval is not part of the fingerprint.
+        opt.config.checkpoint_interval = 3
+    program.run(checkpoint_dir=tmp_path, resume=True)
+
+    assert calls[: 6 + 4] + resumed_calls == reference_calls
+    assert _final(program) == _final(reference)
+    assert [h["time_step"] for h in stage_two.history] == list(range(7))
+    assert all("stop_reason" not in h["optimizer"] for h in stage_two.history)
+
+
+def test_mid_stage_resume_keeps_plateau_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plateau baseline and counter resume too, so the stage stops at the uninterrupted run's step."""
+
+    def build() -> Program:
+        program = _make_program(num_stages=1, num_steps=20)
+        program.optimizers[0].config.plateau_patience = 2
+        program.optimizers[0].config.checkpoint_interval = 2
+        return program
+
+    reference = build()
+    reference.run()
+    assert reference.optimizers[0].history[-1]["optimizer"]["stop_reason"] == "plateau"
+    stop_step = reference.optimizers[0].history[-1]["time_step"]
+    assert stop_step == 16  # the energy last improves at step 14, which the checkpoint below follows
+
+    calls: list[tuple[int | None, tuple[str, ...]]] = []
+
+    def crash(n: int) -> None:
+        if n == 15:
+            raise RuntimeError("preempted")
+
+    _record_tool_calls(monkeypatch, calls, crash)
+    with pytest.raises(RuntimeError, match="preempted"):
+        build().run(checkpoint_dir=tmp_path)
+    assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_0_iter_14.json"]
+    monkeypatch.undo()
+
+    resumed = build()
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+    assert resumed.optimizers[0].history[-1]["time_step"] == stop_step
+    assert _final(resumed) == _final(reference)
+
+
+def test_mid_stage_checkpoint_restores_constraint_seed_cursors(tmp_path: Path) -> None:
+    """Constraints that advance their seed per evaluation resume at the checkpointed offset."""
+
+    class _CursorConfig(BaseConfig):
+        """Config with a per-evaluation seed cursor.
+
+        Attributes:
+            seed (int | None): Runtime seed.
+        """
+
+        seed: int | None = ConfigField(default=None, title="Seed", description="Runtime seed.")
+        _evaluation_seed_offset: int = PrivateAttr(default=0)
+
+    def scored(input_sequences: list[tuple], config: _CursorConfig) -> list[ConstraintOutput]:
+        config._evaluation_seed_offset += 1
+        return [ConstraintOutput(score=1 - seq.sequence.count("G") / len(seq.sequence)) for (seq,) in input_sequences]
+
+    def build() -> Program:
+        program = _mid_stage_program("mcmc", 2)
+        for opt in program.optimizers:
+            opt.constraints[0] = Constraint(
+                inputs=opt.constraints[0].inputs, function=scored, function_config=_CursorConfig()
+            )
+        return program
+
+    crashing = build()
+    stage_two = crashing.optimizers[1]
+    real_sample = stage_two.generators[0].sample
+    samples = iter(range(1, 100))
+
+    def sample_then_crash() -> None:
+        if next(samples) == 5:
+            raise RuntimeError("preempted")
+        real_sample()
+
+    stage_two.generators[0].sample = sample_then_crash  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="preempted"):
+        crashing.run(checkpoint_dir=tmp_path)
+    payload = json.loads((tmp_path / "stage_1_iter_4.json").read_text())
+    assert payload["in_progress"]["constraints"] == [[5]]  # the initial scoring plus 4 steps
+
+    resumed = build()
+    resumed.run(checkpoint_dir=tmp_path, resume=True)
+    assert resumed.optimizers[1].constraints[0].function_config._evaluation_seed_offset == 7
+
+
+def test_checkpoint_interval_refused_with_reason_for_unsupported_optimizer() -> None:
+    from proto_language.optimizer import SurrogateOptimizer, SurrogateOptimizerConfig
+
+    def build(interval: int | None) -> SurrogateOptimizer:
+        segment = Segment(sequence="A" * 12, sequence_type="dna")
+        gen = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig())
+        gen.assign(segment)
+        gc = Constraint(inputs=[segment], function=gc_content_constraint, function_config={"min_gc": 60, "max_gc": 80})
+        config = SurrogateOptimizerConfig(
+            num_rounds=2, candidates_per_round=4, evaluations_per_round=2, num_results=1, checkpoint_interval=interval
+        )
+        return SurrogateOptimizer(constructs=[Construct([segment])], generators=[gen], constraints=[gc], config=config)
+
+    with pytest.raises(ValueError, match=r"SurrogateOptimizer checkpoint_interval=1 is not supported: its scored"):
+        build(1)
+    program = Program(optimizers=[build(None)], num_results=1, seed=0)
+    program.optimizers[0].config.checkpoint_interval = 1  # assigned after construction: refused at run time
+    with pytest.raises(ValueError, match="is not supported"):
+        program.run()
+
+
+def test_checkpoint_interval_refused_when_a_generator_cannot_resume(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(RandomNucleotideGenerator, "_mid_stage_checkpoint_refusal", property(lambda self: "global RNG"))
+    with pytest.raises(ValueError, match="MCMCOptimizer checkpoint_interval=2 is not supported: global RNG"):
+        _mid_stage_program("mcmc", 2).run()

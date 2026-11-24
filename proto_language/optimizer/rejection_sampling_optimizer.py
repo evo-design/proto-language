@@ -47,6 +47,7 @@ from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils.base import ConfigField, PlateauStopConfig
 from proto_language.utils.io import build_proposal_results
 from proto_language.utils.pareto import extract_objective_vectors, nsga2_ranked_indices, nsga2_select_survivors
+from proto_language.utils.serialization import decode_floats, encode_floats
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,8 @@ class RejectionSamplingOptimizerConfig(PlateauStopConfig):
         verbose (bool): Print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+        checkpoint_interval (int | None): With ``Program.run(checkpoint_dir=...)``, also checkpoint
+            every N proposal batches, so a resume continues the stage from there. None: completed stages only.
 
         plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
             Here an iteration is one proposal batch (``proposal_batch_size`` proposals).
@@ -255,6 +258,7 @@ class RejectionSamplingOptimizer(Optimizer):
     _allow_unpopulated_constraint_inputs_without_generators = True
     config: RejectionSamplingOptimizerConfig
     _supports_early_stop = True
+    _mid_stage_checkpoint_refusal = None  # An iteration is one proposal batch
 
     def __init__(
         self,
@@ -548,6 +552,20 @@ class RejectionSamplingOptimizer(Optimizer):
         for segment in self.segments:
             segment.result_sequences = []
 
+    def _extra_mid_stage_state(self) -> dict[str, Any]:
+        """The sorted result energies (and NSGA-II objectives) parallel to ``result_sequences``."""
+        return {
+            "result_energies": encode_floats(self._result_energies),
+            "result_objectives": [encode_floats(v) for v in self._result_objectives],
+            "last_saved_proposal_number": self._last_saved_proposal_number,
+        }
+
+    def _restore_extra_mid_stage_state(self, state: dict[str, Any]) -> None:
+        """Restore the result bookkeeping saved by ``_extra_mid_stage_state``."""
+        self._result_energies = decode_floats(state["result_energies"])
+        self._result_objectives = [decode_floats(v) for v in state["result_objectives"]]
+        self._last_saved_proposal_number = state["last_saved_proposal_number"]
+
     def _restore_initial_state(self) -> None:
         """Restore to captured state and reset optimizer-specific state."""
         super()._restore_initial_state()
@@ -621,6 +639,11 @@ class RejectionSamplingOptimizer(Optimizer):
 
         batch_num = 1
         last_batch_num = 0
+        if self._resume_state is not None:
+            # Every batch before the last is full, so the completed batches fix the proposal count.
+            last_batch_num = self._restore_mid_stage_state()
+            batch_num = last_batch_num + 1
+            proposals_generated = last_batch_num * self.proposal_batch_size
         while proposals_generated < self.num_samples:
             batch_size = min(self.proposal_batch_size, self.num_samples - proposals_generated)
             last_batch_num = batch_num
@@ -648,6 +671,7 @@ class RejectionSamplingOptimizer(Optimizer):
                 break
             if proposals_generated < self.num_samples and self._should_stop():  # The last batch is a full finish
                 break
+            self._maybe_checkpoint(batch_num, last=proposals_generated >= self.num_samples)
 
             batch_num += 1
 
