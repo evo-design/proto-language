@@ -145,6 +145,8 @@ Within a stage, `unique_results=True` on the rejection-sampling, genetic-algorit
 
 For near-duplicates rather than exact copies, set `diversity_clustering=Mmseqs2ClusteringConfig(min_seq_id=0.9)` (from `proto_tools`) on the same three configs: wherever the results are selected, `mmseqs2-clustering` groups the candidates over the segments that vary, the best of each cluster is kept first, and remaining slots are filled with the next best only when there are fewer clusters than `num_results`. Promotion prunes those results in energy order, so the next stage receives a subset of the same per-cluster picks; `min_hamming` covers stages whose optimizer has no such option.
 
+Under `survivor_selection="nsga2"` or `"nsga2-constrained"`, each GA result's `metadata["genetic_algorithm"]` holds `pareto_rank` (1 = non-dominated front of the current population) and `crowding_distance` (null at a front's ends); the export carries them in the `metadata.genetic_algorithm` column.
+
 ## Multi-Segment: Fixed Flanks + Variable Region
 
 See `examples/scripts/program_intron_design.py`.
