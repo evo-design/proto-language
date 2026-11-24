@@ -11,6 +11,8 @@ from proto_language.constraint import (
     AF3ChainPairProtDNAIPTMConfig,
     AF3OffTargetIPTMSpecificityConfig,
     AlphaFold2BinderStructureConfig,
+    AlphaFold2DesignStructureConfig,
+    AlphaFold2FixBBStructureConfig,
     AlphaGenomeSpliceJunctionConfig,
     BlastNoveltyConfig,
     Boltz2AffinityConstraintConfig,
@@ -337,6 +339,8 @@ __all__ = [
     "dinucleotide_composition_constraint",
     # Protein structure constraints
     "AlphaFold2BinderStructureConfig",
+    "AlphaFold2DesignStructureConfig",
+    "AlphaFold2FixBBStructureConfig",
     "StructureBasedConstraintConfig",
     "PyRosettaInterfaceConfig",
     "structure_plddt_constraint",

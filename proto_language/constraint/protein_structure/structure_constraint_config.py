@@ -3,7 +3,7 @@
 This module provides standardized configuration classes for constraints that
 use structure prediction tools (ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1,
 Protenix, OpenDDE, RF3, the general AlphaFold2 multimer predictor, and the
-AlphaFold2 binder-design backend).
+AlphaFold2 binder, hallucination and fixed-backbone design backends).
 """
 
 from collections.abc import Mapping
@@ -19,6 +19,7 @@ from proto_tools import (
     OpenDDEConfig,
     ProtenixConfig,
     RF3Config,
+    Structure,
 )
 from proto_tools.utils import AminoAcid
 from pydantic import PrivateAttr, field_validator, model_validator
@@ -38,12 +39,18 @@ AUTO_DEFAULT_TOOL = "esmfold2"  # proteins, DNA and RNA, alone or in complexes
 # What it resolves to in a gradient-compiled check: the predictor with pLDDT/pTM/PAE gradient terms.
 AUTO_GRADIENT_TOOL = "esmfold"
 
+#: Largest expected PAE AlphaFold can report, in Angstroms: the centre of its catch-all error bin above
+#: 31 A. PAE scores and losses divide by it, so they run from 0 to 1.
+PAE_MAXIMUM: float = 31.75
+
 # Predictors whose proto-tools input rejects DNA/RNA chains (per each tool's ``SUPPORTED_ENTITY_TYPES``),
 # with the reason a nucleic-acid constraint gives when it refuses one.
 _NO_NUCLEIC_ACID_TOOLS: dict[str, str] = {
     "esmfold": "folds protein chains only",
     "alphafold2": "folds protein chains only",
     "alphafold2_binder": "folds protein chains only",
+    "alphafold2_hallucination": "folds protein chains only",
+    "alphafold2_fixbb": "folds protein chains only",
     "chai1": "folds protein, ligand and glycan chains only (the proto-tools Chai-1 wrapper omits DNA and RNA)",
 }
 
@@ -53,11 +60,25 @@ _NUCLEIC_ACID_REFUSALS: dict[str, str] = {
     for tool, reason in _NO_NUCLEIC_ACID_TOOLS.items()
 }
 
+#: The single-chain AF2 design backends: hallucination (no reference) and fixed-backbone (fixbb) design.
+AF2_DESIGN_TOOLS: tuple[str, ...] = ("alphafold2_hallucination", "alphafold2_fixbb")
+
 # Predictors the AF2 binder backend's losses and interface metrics cannot come from.
-_AF2_BINDER_ONLY_REFUSALS: dict[str, str] = dict.fromkeys(
+_AF2_BINDER_ONLY_REFUSALS: dict[str, str] = {
+    **dict.fromkeys(
+        ("auto", "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"),
+        "cannot compute this quantity: only the AF2 binder backend (structure_tool='alphafold2_binder') does",
+    ),
+    **dict.fromkeys(AF2_DESIGN_TOOLS, "designs a single chain with no target, so it has no interface to score"),
+}
+# AF2 quantities no predictor computes; ``_refused_tool_reasons`` for the configs that also admit design backends.
+_AF2_ONLY_REFUSALS: dict[str, str] = dict.fromkeys(
     ("auto", "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"),
-    "cannot compute this quantity: only the AF2 binder backend (structure_tool='alphafold2_binder') does",
+    "cannot compute this quantity: only the AF2 design backends do",
 )
+# The fixbb catalog omits rg, NC and beta_strand (proto-tools alphafold2 README, "AlphaFold2 FixBB Gradient").
+_NOT_UNDER_FIXBB_REASON = "does not offer this shape prior: the reference backbone already fixes it"
+_NO_REFERENCE_REASON = "has no reference structure, and this quantity compares the prediction against one"
 
 
 def resolve_structure_tool(structure_tool: str, complexes: list[Any] | None = None) -> str:
@@ -378,7 +399,129 @@ class AlphaFold2BinderStructureConfig(BaseConfig):
         )
 
 
-# Configs ``predict_structures`` dispatches; the AF2 binder backend runs through its own path.
+class AlphaFold2DesignStructureConfig(BaseConfig):
+    """Configuration for the single-chain AF2 design backends; used as is for hallucination.
+
+    Hallucination folds the designed chain alone, with no target and no reference backbone. The
+    fixed-backbone backend adds the reference in :class:`AlphaFold2FixBBStructureConfig`.
+
+    Attributes:
+        omit_aas (list[AminoAcid] | None): Amino acids the softmax branch never picks.
+        num_recycles (int): Number of AF2 recycle iterations.
+        recycle_mode (Literal["last", "sample", "average", "first"]): Recycle output mode.
+        model_num (int): AF2 model parameter set number.
+        sample_models (bool): Whether to sample AF2 model parameters.
+        dropout (bool): Keep ColabDesign's dropout on; False makes the terms deterministic per seed.
+        intra_contact_num (int | None): Contacts per residue in ``con``; None keeps ColabDesign's default.
+        intra_contact_cutoff (float | None): ``con`` cutoff in Angstroms; None keeps ColabDesign's default.
+        include_pae_matrix (bool): Whether to return the full PAE matrix.
+        device (str): Device for AF2 execution.
+        seed (int | None): Base seed for deterministic AF2 evaluations.
+    """
+
+    omit_aas: list[AminoAcid] | None = ConfigField(
+        default=None,
+        title="Omit Amino Acids",
+        description="Amino acids the softmax never picks at designed positions.",
+    )
+    num_recycles: int = ConfigField(
+        default=3, title="Recycle Count", description="Number of AF2 recycle iterations.", ge=0, le=48
+    )
+    recycle_mode: Literal["last", "sample", "average", "first"] = ConfigField(
+        default="last",
+        title="Recycle Mode",
+        description="How to combine AF2 recycle iterations: last, sample, average, or first.",
+    )
+    model_num: int = ConfigField(
+        default=1, title="Model Number", description="AF2 model parameter set number.", ge=1, le=5
+    )
+    sample_models: bool = ConfigField(
+        default=False, title="Sample Models", description="Whether to sample AF2 model parameters."
+    )
+    dropout: bool = ConfigField(
+        default=True,
+        title="Dropout",
+        description="Keep ColabDesign dropout on; False makes terms deterministic per seed.",
+    )
+    intra_contact_num: int | None = ConfigField(
+        default=None,
+        title="Intra Contacts",
+        description="Contacts per residue in con; None keeps ColabDesign's default.",
+        ge=1,
+    )
+    intra_contact_cutoff: float | None = ConfigField(
+        default=None,
+        title="Intra Cutoff (Å)",
+        description="Contact cutoff of con in Ångströms; None keeps ColabDesign's default.",
+        gt=0.0,
+    )
+    include_pae_matrix: bool = ConfigField(
+        default=False, title="Include PAE", description="Whether to return the full PAE matrix."
+    )
+    device: str = ConfigField(default="cuda", title="Device", description="Device for AF2 execution.")
+    seed: int | None = ConfigField(
+        default=None, title="Seed", description="Base seed for deterministic AF2 evaluations.", ge=0
+    )
+    _evaluation_seed_offset: int = PrivateAttr(default=0)
+
+
+class AlphaFold2FixBBStructureConfig(AlphaFold2DesignStructureConfig):
+    """Configuration for the AF2 fixed-backbone design backend: a sequence for a reference chain.
+
+    The designed chain is the whole of ``reference_chain``, so the designed segment must have one
+    residue per residue of that chain. As a gradient objective fixbb is experimental: from a random
+    start it settles far from the native, so prefer ProteinMPNN/LigandMPNN for design and use its
+    distogram CCE as a forward score.
+
+    Attributes:
+        reference_pdb (str): Reference PDB content or path holding the backbone to reproduce.
+        reference_chain (str): Chain of ``reference_pdb`` whose backbone the sequence should fold into.
+        omit_aas (list[AminoAcid] | None): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+        num_recycles (int): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+        recycle_mode (Literal["last", "sample", "average", "first"]): Inherited.
+        model_num (int): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+        sample_models (bool): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+        dropout (bool): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+        intra_contact_num (int | None): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+        intra_contact_cutoff (float | None): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+        include_pae_matrix (bool): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+        device (str): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+        seed (int | None): Inherited; see :class:`AlphaFold2DesignStructureConfig`.
+    """
+
+    reference_pdb: str = ConfigField(
+        default="",
+        title="Reference PDB",
+        description="Reference PDB content or path holding the backbone to reproduce.",
+    )
+    reference_chain: str = ConfigField(
+        default="A",
+        title="Reference Chain",
+        description="Chain of reference_pdb whose backbone the sequence should fold into.",
+    )
+
+    def reference_structure(self) -> Structure:
+        """Parse ``reference_pdb`` and check that it holds ``reference_chain``.
+
+        Returns:
+            Structure: The reference structure.
+
+        Raises:
+            ValueError: If ``reference_pdb`` is empty or lacks ``reference_chain``.
+        """
+        if not self.reference_pdb:
+            raise ValueError("alphafold2_fixbb_config.reference_pdb must be a non-empty PDB string or file path.")
+        structure = Structure(structure=self.reference_pdb)  # path or content
+        chains = structure.get_chain_ids()
+        if self.reference_chain not in chains:
+            raise ValueError(
+                f"alphafold2_fixbb_config.reference_chain={self.reference_chain!r} is not a chain of "
+                f"reference_pdb (available: {sorted(chains)})."
+            )
+        return structure
+
+
+# Configs ``predict_structures`` dispatches; the AF2 design backends run through their own path.
 PredictorConfig = (
     ESMFoldConfig
     | ESMFold2Config
@@ -390,7 +533,7 @@ PredictorConfig = (
     | RF3Config
     | AlphaFold2Config
 )
-StructureToolConfig = PredictorConfig | AlphaFold2BinderStructureConfig
+StructureToolConfig = PredictorConfig | AlphaFold2BinderStructureConfig | AlphaFold2DesignStructureConfig
 
 
 def predictor_config(tool_config: StructureToolConfig) -> PredictorConfig:
@@ -403,10 +546,12 @@ def predictor_config(tool_config: StructureToolConfig) -> PredictorConfig:
         PredictorConfig: ``tool_config`` itself.
 
     Raises:
-        ValueError: If ``tool_config`` is the AF2 binder backend's, which ``predict_structures`` cannot run.
+        ValueError: If ``tool_config`` is an AF2 design backend's, which ``predict_structures`` cannot run.
     """
     if isinstance(tool_config, AlphaFold2BinderStructureConfig):
         raise ValueError("alphafold2_binder is not a predict_structures backend; it runs through the AF2 binder path.")
+    if isinstance(tool_config, AlphaFold2DesignStructureConfig):
+        raise ValueError("AF2 hallucination and fixbb are not predict_structures backends; they run their own path.")
     return tool_config
 
 
@@ -421,7 +566,7 @@ class StructureBasedConstraintConfig(BaseConfig):
     the structure_tool field with a narrower Literal type.
 
     Attributes:
-        structure_tool (Literal['auto', 'esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3', 'alphafold2', 'alphafold2_binder']): Tool to use for structure prediction. Supported options:
+        structure_tool (Literal['auto', 'esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3', 'alphafold2', 'alphafold2_binder', 'alphafold2_hallucination', 'alphafold2_fixbb']): Tool to use for structure prediction. Supported options:
             - "esmfold": ESMFold (Meta AI)
             - "esmfold2": ESMFold2 (Biohub) — all-atom, complex-capable
             - "alphafold3": AlphaFold 3 (Google DeepMind)
@@ -432,6 +577,8 @@ class StructureBasedConstraintConfig(BaseConfig):
             - "rf3": RoseTTAFold3 (IPD)
             - "alphafold2": AlphaFold2 general multimer structure predictor (forward-only)
             - "alphafold2_binder": AlphaFold2 binder-design backend (target + binder)
+            - "alphafold2_hallucination": AlphaFold2 single-chain hallucination backend (no reference)
+            - "alphafold2_fixbb": AlphaFold2 fixed-backbone design backend (sequence for a reference chain)
             - "auto": chosen from the chains being predicted: Boltz2 when any chain is a
               small-molecule ligand, otherwise ESMFold2 (proteins, DNA, RNA). In a
               gradient-compiled check, ESMFold, whose pLDDT/pTM/PAE gradients match the score.
@@ -468,6 +615,12 @@ class StructureBasedConstraintConfig(BaseConfig):
             for the AF2 binder-design backend. Used when
             ``structure_tool == "alphafold2_binder"``.
 
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Configuration for the AF2
+            hallucination backend. Used when ``structure_tool == "alphafold2_hallucination"``.
+
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Configuration for the AF2
+            fixed-backbone backend, including its reference. Used when ``structure_tool == "alphafold2_fixbb"``.
+
     Example:
         >>> config = MyConstraintConfig(structure_tool="esmfold", esmfold_config=ESMFoldConfig(device="cuda"))
         >>>
@@ -486,6 +639,8 @@ class StructureBasedConstraintConfig(BaseConfig):
         "rf3",
         "alphafold2",
         "alphafold2_binder",
+        "alphafold2_hallucination",
+        "alphafold2_fixbb",
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="auto",
@@ -542,6 +697,16 @@ class StructureBasedConstraintConfig(BaseConfig):
         title="AF2 Binder Config",
         description="Configuration for the AF2 binder-design backend.",
     )
+    alphafold2_hallucination_config: AlphaFold2DesignStructureConfig = ConfigField(
+        default_factory=AlphaFold2DesignStructureConfig,
+        title="AF2 Hallucination Config",
+        description="Configuration for the AF2 single-chain hallucination backend.",
+    )
+    alphafold2_fixbb_config: AlphaFold2FixBBStructureConfig = ConfigField(
+        default_factory=AlphaFold2FixBBStructureConfig,
+        title="AF2 FixBB Config",
+        description="Configuration for the AF2 fixed-backbone design backend.",
+    )
 
     #: Why a subclass that narrows ``structure_tool`` refuses each predictor it leaves out. The default
     #: suits the nucleic-acid constraints; a subclass narrowing for another reason sets its own.
@@ -585,6 +750,8 @@ class StructureBasedConstraintConfig(BaseConfig):
             "rf3": self.rf3_config,
             "alphafold2": self.alphafold2_config,
             "alphafold2_binder": self.alphafold2_binder_config,
+            "alphafold2_hallucination": self.alphafold2_hallucination_config,
+            "alphafold2_fixbb": self.alphafold2_fixbb_config,
         }
         return configs[tool]
 
@@ -593,6 +760,8 @@ class StructureBasedConstraintConfig(BaseConfig):
         """Validate selected tool config only when the tool is active."""
         if self.structure_tool == "alphafold2_binder" and not self.alphafold2_binder_config.target_pdb:
             raise ValueError("alphafold2_binder_config.target_pdb must be a non-empty PDB string or file path.")
+        if self.structure_tool == "alphafold2_fixbb":
+            self.alphafold2_fixbb_config.reference_structure()
         return self
 
 
@@ -618,6 +787,8 @@ class AF2BinderStructureConstraintConfig(StructureBasedConstraintConfig):
         alphafold2_config (AlphaFold2Config): Inherited; unused.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder backend configuration
             (target PDB, binder/target inputs, model settings).
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Inherited; unused (refused).
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Inherited; unused (refused).
     """
 
     _refused_tool_reasons: ClassVar[dict[str, str]] = _AF2_BINDER_ONLY_REFUSALS
@@ -626,4 +797,106 @@ class AF2BinderStructureConstraintConfig(StructureBasedConstraintConfig):
         title="Structure Prediction Tool",
         default="alphafold2_binder",
         description="The AF2 binder backend, the only source of these losses and interface metrics.",
+    )
+
+
+class AF2StructureConstraintConfig(StructureBasedConstraintConfig):
+    """Configuration for AF2 losses every AF2 design backend computes (intra-chain contact, helix).
+
+    The binder, hallucination and fixed-backbone backends all offer these quantities for the designed
+    chain; no ``predict_structures`` predictor does.
+
+    Attributes:
+        structure_tool (Literal['alphafold2_binder', 'alphafold2_hallucination', 'alphafold2_fixbb']): AF2
+            design backend computing the loss. Defaults to the binder backend.
+        esmfold_config (ESMFoldConfig): Inherited; unused.
+        esmfold2_config (ESMFold2Config): Inherited; unused.
+        alphafold3_config (AlphaFold3Config): Inherited; unused.
+        boltz2_config (Boltz2Config): Inherited; unused.
+        chai1_config (Chai1Config): Inherited; unused.
+        protenix_config (ProtenixConfig): Inherited; unused.
+        opendde_config (OpenDDEConfig): Inherited; unused.
+        rf3_config (RF3Config): Inherited; unused.
+        alphafold2_config (AlphaFold2Config): Inherited; unused.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Binder backend configuration.
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Hallucination backend configuration.
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Fixed-backbone backend configuration.
+    """
+
+    _refused_tool_reasons: ClassVar[dict[str, str]] = _AF2_ONLY_REFUSALS
+
+    structure_tool: Literal["alphafold2_binder", "alphafold2_hallucination", "alphafold2_fixbb"] = ConfigField(
+        title="Structure Prediction Tool",
+        default="alphafold2_binder",
+        description="AF2 design backend computing the loss: binder, hallucination, or fixbb.",
+    )
+
+
+class AF2DeNovoStructureConstraintConfig(StructureBasedConstraintConfig):
+    """Configuration for AF2 shape priors with no reference (radius of gyration, termini, beta strand).
+
+    The binder and hallucination backends offer them; the fixed-backbone backend does not, since its
+    reference backbone already fixes the shape (proto-tools AlphaFold2 README, fixbb usage tips).
+
+    Attributes:
+        structure_tool (Literal['alphafold2_binder', 'alphafold2_hallucination']): AF2 backend computing the
+            loss. Defaults to the binder backend.
+        esmfold_config (ESMFoldConfig): Inherited; unused.
+        esmfold2_config (ESMFold2Config): Inherited; unused.
+        alphafold3_config (AlphaFold3Config): Inherited; unused.
+        boltz2_config (Boltz2Config): Inherited; unused.
+        chai1_config (Chai1Config): Inherited; unused.
+        protenix_config (ProtenixConfig): Inherited; unused.
+        opendde_config (OpenDDEConfig): Inherited; unused.
+        rf3_config (RF3Config): Inherited; unused.
+        alphafold2_config (AlphaFold2Config): Inherited; unused.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Binder backend configuration.
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Hallucination backend configuration.
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Inherited; unused (fixbb is refused).
+    """
+
+    _refused_tool_reasons: ClassVar[dict[str, str]] = {
+        **_AF2_ONLY_REFUSALS,
+        "alphafold2_fixbb": _NOT_UNDER_FIXBB_REASON,
+    }
+
+    structure_tool: Literal["alphafold2_binder", "alphafold2_hallucination"] = ConfigField(
+        title="Structure Prediction Tool",
+        default="alphafold2_binder",
+        description="AF2 backend computing the loss: binder or hallucination (fixbb omits it).",
+    )
+
+
+class AF2ReferenceStructureConstraintConfig(StructureBasedConstraintConfig):
+    """Configuration for AF2 losses against a reference structure (distogram cross-entropy).
+
+    The binder backend compares against its template binder chain, the fixed-backbone backend against
+    its reference chain; hallucination has no reference.
+
+    Attributes:
+        structure_tool (Literal['alphafold2_binder', 'alphafold2_fixbb']): AF2 backend computing the loss.
+            Defaults to the binder backend.
+        esmfold_config (ESMFoldConfig): Inherited; unused.
+        esmfold2_config (ESMFold2Config): Inherited; unused.
+        alphafold3_config (AlphaFold3Config): Inherited; unused.
+        boltz2_config (Boltz2Config): Inherited; unused.
+        chai1_config (Chai1Config): Inherited; unused.
+        protenix_config (ProtenixConfig): Inherited; unused.
+        opendde_config (OpenDDEConfig): Inherited; unused.
+        rf3_config (RF3Config): Inherited; unused.
+        alphafold2_config (AlphaFold2Config): Inherited; unused.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Binder backend configuration.
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Inherited; unused (refused).
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Fixed-backbone backend configuration.
+    """
+
+    _refused_tool_reasons: ClassVar[dict[str, str]] = {
+        **_AF2_ONLY_REFUSALS,
+        "alphafold2_hallucination": _NO_REFERENCE_REASON,
+    }
+
+    structure_tool: Literal["alphafold2_binder", "alphafold2_fixbb"] = ConfigField(
+        title="Structure Prediction Tool",
+        default="alphafold2_binder",
+        description="AF2 backend computing the loss: binder (template) or fixbb (reference).",
     )

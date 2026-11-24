@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from pydantic import ValidationError
 
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
     structure_ipae_constraint,
@@ -53,6 +52,7 @@ from proto_language.optimizer.constraint_compiler.base import (
     GradientProvider,
     GradientProviderOutput,
     _sum_weights_by_objective_key,
+    parse_constraint_config,
 )
 from proto_language.utils import one_hot_protein_matrix
 from proto_language.utils.alphafold2_binder import (
@@ -274,42 +274,9 @@ def unsupported_gradient_reason(constraint: Constraint) -> str | None:
     return None
 
 
-def config_for_constraint(
-    constraint: Constraint,
-    *,
-    strict: bool = False,
-) -> StructureBasedConstraintConfig | None:
-    """Parse a constraint's structure config into the canonical config model.
-
-    Constraints may carry either an already-instantiated
-    ``StructureBasedConstraintConfig`` or a dictionary from serialized program
-    construction. This helper normalizes both shapes for the compiler. Exploratory
-    support checks keep ``strict=False`` so a non-structure config simply returns
-    ``None``; execution paths pass ``strict=True`` to preserve field-level
-    validation errors and malformed dictionary errors.
-
-    Args:
-        constraint (Constraint): Constraint whose ``function_config`` should describe a
-            structure-backed objective.
-        strict (bool): If True, re-raise parse errors instead of returning
-            ``None``.
-
-    Returns:
-        StructureBasedConstraintConfig | None: Parsed structure config.
-            Returns ``None`` if the config is absent or cannot be parsed as a
-            structure config.
-    """
-    config = constraint.function_config
-    if isinstance(config, StructureBasedConstraintConfig):
-        return config
-    if isinstance(config, dict):
-        try:
-            return StructureBasedConstraintConfig(**config)
-        except (TypeError, ValidationError):
-            if strict:
-                raise
-            return None
-    return None
+def config_for_constraint(constraint: Constraint, *, strict: bool = False) -> StructureBasedConstraintConfig | None:
+    """Parse a constraint's structure config (``parse_constraint_config``); ``strict`` re-raises parse errors."""
+    return parse_constraint_config(constraint, StructureBasedConstraintConfig, strict=strict)
 
 
 def missing_config_message(constraint: Constraint) -> str:
@@ -344,7 +311,7 @@ def validate_gradient_constraint(
     if config.structure_tool != "alphafold2_binder":
         raise ValueError(
             f"Constraint '{constraint.label}' is discrete-only with structure_tool={config.structure_tool!r}; "
-            "only structure_tool='alphafold2_binder' is currently compiler-backed."
+            "compiler-backed tools are esmfold (pLDDT, pTM, PAE) and the AF2 binder, hallucination and fixbb backends."
         )
     af2_config = config.alphafold2_binder_config
     if constraint.threshold is not None:

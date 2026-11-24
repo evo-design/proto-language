@@ -24,6 +24,8 @@ from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSA
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    AF2_DESIGN_TOOLS,
+    PAE_MAXIMUM,
     AF2BinderStructureConstraintConfig,
     StructureBasedConstraintConfig,
     predictor_config,
@@ -35,6 +37,11 @@ from proto_language.utils import MAX_ENERGY
 from proto_language.utils.alphafold2_binder import (
     af2_binder_confidence_output_metadata,
     evaluate_af2_binder_confidence_predictions,
+)
+from proto_language.utils.alphafold2_design import (
+    AF2_DESIGN_CONFIDENCE_LOSS_BY_METRIC,
+    af2_design_constraint_output_metadata,
+    evaluate_af2_design_predictions,
 )
 from proto_language.utils.base import ConfigField
 
@@ -56,15 +63,18 @@ TOOL_AVAILABLE_METRICS: dict[str, set[str]] = {
     "rf3": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "alphafold2": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "alphafold2_binder": {"avg_plddt", "ptm", "iptm", "avg_pae", "iplddt", "ipae"},
+    # A single designed chain: the tools report iptm as 0.0, which is not an interface score.
+    "alphafold2_hallucination": {"avg_plddt", "ptm", "avg_pae"},
+    "alphafold2_fixbb": {"avg_plddt", "ptm", "avg_pae"},
     "auto": {"avg_plddt", "ptm", "iptm", "avg_pae"},  # what ESMFold2 and Boltz2 both report
 }
-PAE_MAXIMUM: float = 31.75  # Angstroms.
 COMPOSITE_REQUIRED_METRICS: frozenset[str] = frozenset({"avg_plddt", "iptm", "ptm", "avg_pae"})
 COMPOSITE_SUPPORTED_TOOLS: frozenset[str] = frozenset(
     {"auto", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"}
 )
 
 _NO_IPTM_REASON = "reports no ipTM: it folds a complex as one chain joined by a linker, and scores pTM only"
+_SINGLE_CHAIN_REASON = "designs a single chain, so it reports no ipTM"
 
 
 class StructureIPTMConfig(StructureBasedConstraintConfig):
@@ -85,9 +95,14 @@ class StructureIPTMConfig(StructureBasedConstraintConfig):
         alphafold2_config (AlphaFold2Config): AlphaFold2 multimer config (used when structure_tool="alphafold2").
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder backend config (used when
             structure_tool="alphafold2_binder").
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Inherited; unused (the AF2 design backends are refused).
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Inherited; unused (the AF2 design backends are refused).
     """
 
-    _refused_tool_reasons: ClassVar[dict[str, str]] = {"esmfold": _NO_IPTM_REASON}
+    _refused_tool_reasons: ClassVar[dict[str, str]] = {
+        "esmfold": _NO_IPTM_REASON,
+        **dict.fromkeys(AF2_DESIGN_TOOLS, _SINGLE_CHAIN_REASON),
+    }
 
     structure_tool: Literal[
         "auto",
@@ -126,11 +141,14 @@ class StructureCompositeConfig(StructureBasedConstraintConfig):
         alphafold2_config (AlphaFold2Config): AlphaFold2 multimer config (used when structure_tool="alphafold2").
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Inherited; unused (the AF2 binder
             backend is refused).
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Inherited; unused (the AF2 design backends are refused).
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Inherited; unused (the AF2 design backends are refused).
     """
 
     _refused_tool_reasons: ClassVar[dict[str, str]] = {
         "esmfold": _NO_IPTM_REASON,
         "alphafold2_binder": "exposes interface TM as a differentiable objective, not the forward ipTM used here",
+        **dict.fromkeys(AF2_DESIGN_TOOLS, _SINGLE_CHAIN_REASON),
     }
 
     structure_tool: Literal[
@@ -157,6 +175,7 @@ class _StructureConfidenceRecord:
     complex_structure: Structure
     per_input_structures: tuple[Structure | None, ...] | None = None
     structure_tool: str | None = None  # the predictor that ran (``"auto"`` resolved), for metadata
+    metadata: dict[str, Any] | None = None  # complete AF2 design-backend metadata, used as is
 
 
 # ============================================================================
@@ -199,6 +218,28 @@ def _predict_confidence_records(
                 per_input_structures=prediction.structures,
             )
             for prediction in predictions
+        ]
+
+    if config.structure_tool in AF2_DESIGN_TOOLS:
+        if precomputed_msas is not None:
+            raise ValueError(f"precomputed_msas is not supported for the {config.structure_tool!r} tool.")
+        loss_key = AF2_DESIGN_CONFIDENCE_LOSS_BY_METRIC.get(target_metric)
+        evaluations = evaluate_af2_design_predictions(
+            proposals, config, loss_weights={loss_key: 1.0} if loss_key is not None else {}
+        )
+        return [
+            _StructureConfidenceRecord(
+                metrics=evaluation.metrics,
+                complex_structure=evaluation.structure,
+                structure_tool=config.structure_tool,
+                metadata=af2_design_constraint_output_metadata(
+                    evaluation,
+                    structure_tool=config.structure_tool,
+                    loss_key=loss_key or "plddt",
+                    output_loss=evaluation.loss,
+                ),
+            )
+            for evaluation in evaluations
         ]
 
     complexes = []
@@ -282,7 +323,9 @@ def _assemble_result(
     """
     if record is None:
         return ConstraintOutput(score=score)
-    if structure_tool == "alphafold2_binder":
+    if record.metadata is not None:
+        metadata = {**record.metadata, target_metric: metric, "loss": score}
+    elif structure_tool == "alphafold2_binder":
         metadata = af2_binder_confidence_output_metadata(
             record.metrics,
             output_loss=score,
@@ -317,6 +360,8 @@ def _assemble_result(
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
         "alphafold2-binder-redesign-gradient",
+        "alphafold2-hallucination-gradient",
+        "alphafold2-fixbb-gradient",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "rna", "dna", "ligand"],
@@ -338,7 +383,8 @@ def structure_plddt_constraint(
     Note that for Boltz2, this is based on the ``"complex_plddt"`` score
     returned natively by the package.
 
-    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, RF3, AlphaFold2, AlphaFold2 binder
+    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, RF3, AlphaFold2, AlphaFold2
+    binder, AlphaFold2 hallucination and fixbb (single chain)
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples of input sequences.
@@ -396,6 +442,8 @@ def structure_plddt_constraint(
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
         "alphafold2-binder-redesign-gradient",
+        "alphafold2-hallucination-gradient",
+        "alphafold2-fixbb-gradient",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "rna", "dna", "ligand"],
@@ -413,7 +461,8 @@ def structure_ptm_constraint(
     This constraint returns ``1.0 - ptm``, so lower scores indicate
     better predicted structure quality.
 
-    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, RF3, AlphaFold2, AlphaFold2 binder
+    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, RF3, AlphaFold2, AlphaFold2
+    binder, AlphaFold2 hallucination and fixbb (single chain)
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples of input sequences.
@@ -560,6 +609,8 @@ def structure_iptm_constraint(
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
         "alphafold2-binder-redesign-gradient",
+        "alphafold2-hallucination-gradient",
+        "alphafold2-fixbb-gradient",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "rna", "dna", "ligand"],
@@ -581,7 +632,8 @@ def structure_pae_constraint(
            by all major structure predictors).
         3. Returns that value without flipping the sign, as lower is better.
 
-    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, RF3, AlphaFold2, AlphaFold2 binder
+    **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, RF3, AlphaFold2, AlphaFold2
+    binder, AlphaFold2 hallucination and fixbb (single chain)
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples of input sequences.
@@ -693,8 +745,9 @@ def structure_ipae_constraint(
 
     This reads the predictor-style ``ipae`` metric exposed through the AF2
     binder adapter and returns normalized interface PAE, so lower scores
-    indicate better interface-local confidence. The underlying ColabDesign
-    objective is still preserved separately as ``loss_ipae`` metadata.
+    indicate better interface-local confidence. The adapter rescales
+    ColabDesign's ``i_pae`` term from 31 A to ``PAE_MAXIMUM``, so the
+    ``loss_ipae`` metadata equals this score.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal input tuples.
