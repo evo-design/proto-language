@@ -18,7 +18,6 @@ Examples:
     >>> config.structure_inputs is None  # True
 """
 
-from collections.abc import Callable
 from typing import Any, Literal, Self
 
 from proto_tools import InverseFoldingStructureInput, Structure
@@ -61,31 +60,25 @@ class StructureSourceConfig(BaseConfig):
         return self
 
 
-def resolve_structure_inputs(
-    generator: Generator,
-    structure_inputs: Any,
-    configured_inputs: Any,
-    normalize: Callable[[Any], Any],
-    output_chain_id: str | None,
-    tie_protein_chains: bool = False,
-) -> Any:
+def resolve_structure_inputs(generator: Generator, structure_inputs: Any, tie_protein_chains: bool = False) -> Any:
     """Return the structure inputs a structure-input generator samples from.
 
+    Reads ``structure_source``, ``structure_inputs`` and ``output_chain_id`` from
+    ``generator.config``, and normalizes inputs with that config's ``normalize_structure_inputs``.
+    ``output_chain_id`` names the chain redesigned in each proposal's structure; unset, it is
+    inferred when the structure has one protein chain.
+
     Args:
-        generator (Generator): The sampling generator; its config carries ``structure_source``.
+        generator (Generator): The sampling generator.
         structure_inputs (Any): Structures passed to ``_sample()`` (e.g. by ``CyclingOptimizer``),
             or ``None``.
-        configured_inputs (Any): The generator's normalized ``config.structure_inputs``.
-        normalize (Callable[[Any], Any]): The config's ``normalize_structure_inputs`` validator.
-        output_chain_id (str | None): Chain to redesign in each proposal's structure; ``None``
-            infers it when the structure has one protein chain.
         tie_protein_chains (bool): Redesign every protein chain of each proposal's structure as
             tied protomers (``proteinmpnn-homooligomer``) instead of one chain.
 
     Returns:
         Any: With ``structure_source="proposal_structure"``, one normalized input per proposal
             built from its attached structure. Otherwise the normalized ``structure_inputs``
-            when given, else ``configured_inputs`` (``None`` if neither is set; the caller raises).
+            when given, else ``config.structure_inputs`` (``None`` if neither is set; the caller raises).
 
     Raises:
         ValueError: If ``structure_inputs`` is passed in proposal-structure mode, or a proposal
@@ -93,8 +86,14 @@ def resolve_structure_inputs(
     """
     config = getattr(generator, "config", None)
     assert isinstance(config, StructureSourceConfig)  # noqa: S101 -- every STRUCTURE generator config inherits it
+    # Each subclass declares its own typed structure_inputs, output_chain_id and normalize_structure_inputs.
+    fields: Any = config
     if config.structure_source == "configured_structure_inputs":
-        return normalize(structure_inputs) if structure_inputs is not None else configured_inputs
+        return (
+            fields.normalize_structure_inputs(structure_inputs)
+            if structure_inputs is not None
+            else fields.structure_inputs
+        )
     name = generator.__class__.__name__
     if structure_inputs is not None:
         raise ValueError(
@@ -102,7 +101,7 @@ def resolve_structure_inputs(
             f"(e.g. by a CyclingOptimizer); use structure_source='configured_structure_inputs' there."
         )
     segment = generator.segment
-    return normalize(
+    return fields.normalize_structure_inputs(
         [
             _proposal_input(
                 name,
@@ -110,7 +109,7 @@ def resolve_structure_inputs(
                 segment.sequence_length,
                 index,
                 proposal.structure,
-                output_chain_id,
+                fields.output_chain_id,
                 tie_protein_chains,
             )
             for index, proposal in enumerate(segment.proposal_sequences)

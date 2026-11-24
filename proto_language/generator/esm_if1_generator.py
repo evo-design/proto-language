@@ -207,13 +207,7 @@ class ESMIF1Generator(Generator):
         """
         self._validate_generator()
         num_proposals = self.segment.num_proposals
-        sampling_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(
-            self,
-            structure_inputs,
-            self.structure_inputs,
-            ESMIF1GeneratorConfig.normalize_structure_inputs,
-            self.output_chain_id,
-        )
+        sampling_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(self, structure_inputs)
         if sampling_inputs is None:
             raise ValueError(
                 "No structure_inputs provided. Either pass structure_inputs to sample() or configure "

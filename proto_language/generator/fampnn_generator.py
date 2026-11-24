@@ -174,13 +174,7 @@ class FAMPNNGenerator(Generator):
     def _sample(self, structure_inputs: list[FAMPNNStructureInput] | None = None) -> None:
         self._validate_generator()
         num_proposals = self.segment.num_proposals
-        sampling_structure_inputs: list[FAMPNNStructureInput] | None = resolve_structure_inputs(
-            self,
-            structure_inputs,
-            self.structure_inputs,
-            FAMPNNGeneratorConfig.normalize_structure_inputs,
-            self.output_chain_id,
-        )
+        sampling_structure_inputs: list[FAMPNNStructureInput] | None = resolve_structure_inputs(self, structure_inputs)
         if sampling_structure_inputs is None:
             raise ValueError("FAMPNNGenerator requires structure_inputs in config or at sample() time.")
 

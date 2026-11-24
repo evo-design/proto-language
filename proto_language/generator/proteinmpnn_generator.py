@@ -330,12 +330,7 @@ class _ProteinMPNNBase(Generator):
         num_proposals = self.segment.num_proposals
 
         sampling_structure_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(
-            self,
-            structure_inputs,
-            self.structure_inputs,
-            ProteinMPNNGeneratorConfig.normalize_structure_inputs,
-            self.output_chain_id,
-            tie_protein_chains=self._ties_protein_chains,
+            self, structure_inputs, tie_protein_chains=self._ties_protein_chains
         )
 
         if sampling_structure_inputs is None:

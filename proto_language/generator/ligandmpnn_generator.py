@@ -343,11 +343,7 @@ class LigandMPNNGenerator(Generator):
         num_proposals = self.segment.num_proposals
 
         sampling_structure_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(
-            self,
-            structure_inputs,
-            self.structure_inputs,
-            LigandMPNNGeneratorConfig.normalize_structure_inputs,
-            self.output_chain_id,
+            self, structure_inputs
         )
 
         if sampling_structure_inputs is None:
