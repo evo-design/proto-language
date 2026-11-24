@@ -2,6 +2,7 @@
 
 import json
 import math
+import random
 from typing import Any
 
 import numpy as np
@@ -68,3 +69,75 @@ def _make_json_safe_dict_key(key: Any) -> str:
 def is_plain_int(value: object) -> bool:
     """Return True for ints while excluding bool, which subclasses int."""
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def encode_floats(values: list[float]) -> list[float | str]:
+    """Encode floats for strict JSON, keeping non-finite values as ``"inf"``, ``"-inf"``, or ``"nan"``.
+
+    ``make_json_safe`` turns NaN/Inf into ``None``; checkpoints that resume a computation
+    need them back exactly, so they are stored as strings ``float()`` parses.
+
+    Args:
+        values (list[float]): Values to encode.
+
+    Returns:
+        list[float | str]: Finite values unchanged, non-finite ones as strings.
+
+    Examples:
+        >>> encode_floats([1.5, float("inf")])  # [1.5, 'inf']
+    """
+    return [float(v) if math.isfinite(v) else str(float(v)) for v in values]
+
+
+def decode_floats(values: list[float | str]) -> list[float]:
+    """Invert ``encode_floats``.
+
+    Args:
+        values (list[float | str]): Encoded values.
+
+    Returns:
+        list[float]: The decoded floats.
+
+    Examples:
+        >>> decode_floats([1.5, "inf"])  # [1.5, inf]
+    """
+    return [float(v) for v in values]
+
+
+def random_state_to_json(rng: random.Random | None) -> list[Any] | None:
+    """Return a ``random.Random`` generator's state as JSON-safe lists, or None for no generator.
+
+    Args:
+        rng (random.Random | None): Generator to capture.
+
+    Returns:
+        list[Any] | None: ``[version, internal_state, gauss_next]`` from ``getstate()``.
+
+    Examples:
+        >>> random_state_to_json(random.Random(0))[0]  # 3
+    """
+    if rng is None:
+        return None
+    version, internal, gauss_next = rng.getstate()
+    return [version, list(internal), gauss_next]
+
+
+def random_state_from_json(state: list[Any] | None) -> random.Random | None:
+    """Rebuild a ``random.Random`` from ``random_state_to_json`` output.
+
+    Args:
+        state (list[Any] | None): Saved state, or None for no generator.
+
+    Returns:
+        random.Random | None: A generator that continues the saved stream.
+
+    Examples:
+        >>> rng = random.Random(0)
+        >>> random_state_from_json(random_state_to_json(rng)).random() == rng.random()  # True
+    """
+    if state is None:
+        return None
+    version, internal, gauss_next = state
+    rng = random.Random()  # noqa: S311 -- non-cryptographic
+    rng.setstate((version, tuple(internal), gauss_next))
+    return rng

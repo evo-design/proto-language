@@ -255,23 +255,3 @@ class ProGen2Generator(Generator):
 
         for proposal, sequence in zip(self.segment.proposal_sequences, generated_sequences, strict=True):
             proposal.sequence = sequence
-
-    def _replicate_prompts(self, prompts: list[str]) -> list[str]:
-        """Match prompt count to proposal count, replicating single prompts."""
-        num_proposals = len(self.segment.proposal_sequences)
-        if len(prompts) == num_proposals:
-            return prompts
-        if len(prompts) == 1:
-            return prompts * num_proposals
-        raise ValueError(f"Expected 1 or {num_proposals} prompts, got {len(prompts)}")
-
-    def _compute_max_new_tokens(self, prompt_length: int, prepend_prompt: bool) -> int:
-        """Max new-tokens to fill the segment: ``segment_length - prompt_length`` when prepending, else ``segment_length``."""
-        segment_length = self.segment.sequence_length
-        if prepend_prompt:
-            if prompt_length >= segment_length:
-                raise ValueError(
-                    f"Prompt length ({prompt_length}) must be less than segment length ({segment_length}) when prepend_prompt=True"
-                )
-            return segment_length - prompt_length
-        return segment_length
