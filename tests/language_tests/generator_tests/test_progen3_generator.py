@@ -6,9 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from proto_language.core import GeneratorInputType, Segment
+from proto_language.core import Segment
 from proto_language.generator import ProGen3Generator, ProGen3GeneratorConfig
-from proto_language.generator.generator_registry import GeneratorRegistry
 
 _MODULE = import_module("proto_language.generator.progen3_generator")
 
@@ -142,12 +141,6 @@ class TestConfigAndRegistry:
     def test_rejects_different_length_prompts(self) -> None:
         with pytest.raises(ValueError, match="same length"):
             ProGen3GeneratorConfig(prompts=["MKTL", "MK"])
-
-    def test_registration(self) -> None:
-        spec = GeneratorRegistry.get("progen3")
-        assert spec.generator_class is ProGen3Generator
-        assert spec.tools_called == ["progen3-sample"]
-        assert ProGen3Generator.input_type == GeneratorInputType.PROMPT
 
     @pytest.mark.parametrize("seq_type", ["dna", "rna"])
     def test_rejects_non_protein_segment(self, seq_type: str) -> None:

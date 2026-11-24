@@ -19,13 +19,8 @@ Examples:
 import logging
 from typing import Any, final
 
-from proto_tools.tools.causal_models.progen3.progen3_sample import (
-    PROGEN3_DIRECTION,
-    PROGEN3_MODEL_CHECKPOINTS,
-    ProGen3SampleConfig,
-    ProGen3SampleInput,
-    run_progen3_sample,
-)
+from proto_tools import ProGen3SampleConfig, ProGen3SampleInput, run_progen3_sample
+from proto_tools.tools.causal_models.progen3.progen3_sample import PROGEN3_DIRECTION, PROGEN3_MODEL_CHECKPOINTS
 from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
@@ -286,24 +281,3 @@ class ProGen3Generator(Generator):
             proposal.sequence = generated[:limit] if self.direction == "forward" else generated[-limit:]
         if trimmed:
             logger.debug("ProGen3Generator: trimmed %d sequence(s) that ran past %d residues", trimmed, limit)
-
-    def _replicate_prompts(self, prompts: list[str]) -> list[str]:
-        """Match prompt count to proposal count, replicating single prompts."""
-        num_proposals = len(self.segment.proposal_sequences)
-        if len(prompts) == num_proposals:
-            return prompts
-        if len(prompts) == 1:
-            return prompts * num_proposals
-        raise ValueError(f"Expected 1 or {num_proposals} prompts, got {len(prompts)}")
-
-    def _compute_max_new_tokens(self, prompt_length: int, prepend_prompt: bool) -> int:
-        """New residues that fill the segment: ``segment_length - prompt_length`` when prepending, else the length."""
-        segment_length = self.segment.sequence_length
-        if prepend_prompt:
-            if prompt_length >= segment_length:
-                raise ValueError(
-                    f"Prompt length ({prompt_length}) must be less than segment length ({segment_length}) "
-                    "when prepend_prompt=True"
-                )
-            return segment_length - prompt_length
-        return segment_length

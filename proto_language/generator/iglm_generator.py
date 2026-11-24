@@ -26,18 +26,16 @@ Examples:
 from collections.abc import Iterable
 from typing import Any, final
 
-from proto_tools.tools.causal_models.iglm import (
-    IGLM_MODEL_CHECKPOINTS,
-    IgLMChain,
+from proto_tools import (
     IgLMInfillConfig,
     IgLMInfillInput,
     IgLMSampleConfig,
     IgLMSampleInput,
     IgLMSpan,
-    IgLMSpecies,
     run_iglm_infill,
     run_iglm_sample,
 )
+from proto_tools.tools.causal_models.iglm import IGLM_MODEL_CHECKPOINTS, IgLMChain, IgLMSpecies
 from proto_tools.tools.causal_models.iglm.shared_data_models import IGLM_DEFAULT_MAX_LENGTH, IGLM_MAX_CONTEXT
 from pydantic import field_validator
 
@@ -178,15 +176,6 @@ class IgLMInfillGeneratorConfig(_IgLMGenerationFields):
     )
 
 
-def _replicate(values: list[str], count: int) -> list[str]:
-    """Match a value list to ``count`` proposals, replicating a single value."""
-    if len(values) == count:
-        return values
-    if len(values) == 1:
-        return values * count
-    raise ValueError(f"Expected 1 or {count} prompts, got {len(values)}")
-
-
 @generator(
     key="iglm",
     label="IgLM Antibody Language Model",
@@ -254,9 +243,7 @@ class IgLMGenerator(Generator):
                 proposal (supplied by ``CyclingOptimizer``).
         """
         self._validate_generator()
-        sampling_prompts = (
-            prompts if prompts is not None else _replicate(self.prompts, len(self.segment.proposal_sequences))
-        )
+        sampling_prompts = prompts if prompts is not None else self._replicate_prompts(self.prompts)
 
         output = run_iglm_sample(
             IgLMSampleInput(prompts=sampling_prompts, chains=[self.chain], species=[self.species]),
@@ -297,7 +284,10 @@ class IgLMInfillGenerator(Generator):
     segment's starting sequence and is tracked across calls: everything after the span is
     preserved, so its current end is ``len(proposal) - (segment_length - span.end)``. That
     holds as long as the starting sequences have the segment's length and no other
-    generator on the segment changes their length.
+    generator on the segment changes their length. Nothing bounds the span's length across
+    calls, so a long run can grow a proposal past what ``max_length`` holds, and the call
+    then fails with IgLM's "yielded only N of M" error; raise ``max_length`` (at most 512)
+    or add a length constraint.
 
     Per-proposal diagnostics go to ``proposal._generator_metadata["iglm-infill"]``:
     ``infilled_residues`` (what IgLM wrote) and ``span`` (``(start, end)``, 1-indexed and

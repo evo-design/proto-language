@@ -20,12 +20,7 @@ Examples:
 from collections.abc import Iterable
 from typing import final
 
-from proto_tools.entities.antibody import Antibody
-from proto_tools.tools.masked_models.ablang import (
-    AbLangSampleConfig,
-    AbLangSampleInput,
-    run_ablang_sample,
-)
+from proto_tools import AbLangSampleConfig, AbLangSampleInput, Antibody, run_ablang_sample
 from proto_tools.transforms.masking import RandomMaskingStrategy
 from proto_tools.utils import AminoAcid
 from pydantic import model_validator

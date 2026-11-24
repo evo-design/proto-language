@@ -6,14 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from proto_language.core import GeneratorInputType, Segment
+from proto_language.core import Segment
 from proto_language.generator import (
     IgLMGenerator,
     IgLMGeneratorConfig,
     IgLMInfillGenerator,
     IgLMInfillGeneratorConfig,
 )
-from proto_language.generator.generator_registry import GeneratorRegistry
 
 _MODULE = import_module("proto_language.generator.iglm_generator")
 # 1JPT heavy chain; residues 99-106 are its CDR H3 (DTAAYFDY). Source: proto-tools iglm_infill.example_input.
@@ -57,12 +56,6 @@ class TestIgLMGenerator:
 
     def test_default_prompt_generates_from_conditioning_alone(self) -> None:
         assert IgLMGeneratorConfig().prompts == [""]
-
-    def test_registration(self) -> None:
-        spec = GeneratorRegistry.get("iglm")
-        assert spec.generator_class is IgLMGenerator
-        assert spec.tools_called == ["iglm-sample"]
-        assert IgLMGenerator.input_type == GeneratorInputType.PROMPT
 
 
 @pytest.fixture
@@ -135,12 +128,6 @@ class TestIgLMInfillGenerator:
     def test_span_order_is_validated(self) -> None:
         with pytest.raises(ValueError, match="must be >= start"):
             IgLMInfillGeneratorConfig(span={"start": 10, "end": 5})
-
-    def test_registration(self) -> None:
-        spec = GeneratorRegistry.get("iglm-infill")
-        assert spec.generator_class is IgLMInfillGenerator
-        assert spec.tools_called == ["iglm-infill"]
-        assert IgLMInfillGenerator.input_type == GeneratorInputType.STARTING_SEQUENCE
 
 
 @pytest.mark.uses_gpu

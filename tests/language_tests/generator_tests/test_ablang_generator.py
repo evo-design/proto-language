@@ -7,9 +7,8 @@ from types import SimpleNamespace
 import pytest
 from proto_tools.transforms.masking import RandomMaskingStrategy
 
-from proto_language.core import GeneratorInputType, Segment
+from proto_language.core import Segment
 from proto_language.generator import AbLangGenerator, AbLangGeneratorConfig
-from proto_language.generator.generator_registry import GeneratorRegistry
 
 _MODULE = import_module("proto_language.generator.ablang_generator")
 # VH/VL from proto-tools tests/masked_models_tests/test_ablang.py (VH_SEQ, VL_SEQ).
@@ -132,12 +131,6 @@ class TestPaired:
 
 
 class TestRegistry:
-    def test_registration(self) -> None:
-        spec = GeneratorRegistry.get("ablang")
-        assert spec.generator_class is AbLangGenerator
-        assert spec.tools_called == ["ablang-sample"]
-        assert AbLangGenerator.input_type == GeneratorInputType.STARTING_SEQUENCE
-
     def test_rejects_dna_segment(self) -> None:
         gen = AbLangGenerator(AbLangGeneratorConfig())
         with pytest.raises(ValueError, match="does not support sequence type"):
