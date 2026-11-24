@@ -693,8 +693,9 @@ def structure_ipae_constraint(
 
     This reads the predictor-style ``ipae`` metric exposed through the AF2
     binder adapter and returns normalized interface PAE, so lower scores
-    indicate better interface-local confidence. The underlying ColabDesign
-    objective is still preserved separately as ``loss_ipae`` metadata.
+    indicate better interface-local confidence. The adapter rescales
+    ColabDesign's ``i_pae`` term from 31 A to ``PAE_MAXIMUM``, so the
+    ``loss_ipae`` metadata equals this score.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal input tuples.
