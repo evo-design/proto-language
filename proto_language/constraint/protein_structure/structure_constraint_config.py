@@ -465,7 +465,9 @@ class AlphaFold2FixBBStructureConfig(AlphaFold2DesignStructureConfig):
     """Configuration for the AF2 fixed-backbone design backend: a sequence for a reference chain.
 
     The designed chain is the whole of ``reference_chain``, so the designed segment must have one
-    residue per residue of that chain.
+    residue per residue of that chain. As a gradient objective fixbb is experimental: from a random
+    start it settles far from the native, so prefer ProteinMPNN/LigandMPNN for design and use its
+    distogram CCE as a forward score.
 
     Attributes:
         reference_pdb (str): Reference PDB content or path holding the backbone to reproduce.

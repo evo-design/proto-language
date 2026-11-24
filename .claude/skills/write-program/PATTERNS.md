@@ -292,3 +292,5 @@ constraints = [
 ```
 
 Which constraint accepts which backend is its config's `structure_tool` Literal: contact and helix take all three AF2 backends; radius of gyration, termini distance and beta strand take binder and hallucination; distogram CCE takes binder and fixbb; pTM is forward-only on the design backends.
+
+Fixbb as a gradient objective is experimental: from a random start it settles in local minima far from the native (random-level sequence recovery in testing). For a sequence on a known backbone, use the ProteinMPNN or LigandMPNN generators, and use fixbb's distogram CCE as a forward score of how well a sequence folds into the reference.
