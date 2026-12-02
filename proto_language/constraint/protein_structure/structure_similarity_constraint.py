@@ -98,7 +98,8 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
     Inherits tool selection and per-tool configuration from
     ``StructureBasedConstraintConfig`` (``structure_tool``, ``esmfold_config``,
     ``esmfold2_config``, ``alphafold3_config``, ``boltz2_config``, ``chai1_config``,
-    ``protenix_config``, ``rf3_config``, ``alphafold2_config``). ``structure_tool="alphafold2_binder"``
+    ``protenix_config``, ``mol1_config``, ``opendde_config``, ``opendde_v2_config``, ``rf3_config``,
+    ``alphafold2_config``). ``structure_tool="alphafold2_binder"``
     is rejected: the AF2 binder backend designs against a fixed target and cannot
     fold proposals or targets here. The AF2 design backends (``alphafold2_hallucination_config``,
     ``alphafold2_fixbb_config``) are rejected for the same reason.
@@ -137,7 +138,18 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
     }
 
     structure_tool: Literal[
-        "auto", "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"
+        "auto",
+        "esmfold",
+        "esmfold2",
+        "alphafold3",
+        "boltz2",
+        "chai1",
+        "protenix",
+        "mol1",
+        "opendde",
+        "opendde_v2",
+        "rf3",
+        "alphafold2",
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="auto",
@@ -200,7 +212,7 @@ class StructureRMSDConfig(StructureSimilarityConfig):
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
     ``alphafold2_binder_config``, ``alphafold2_hallucination_config``, ``alphafold2_fixbb_config``,
-    ``opendde_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
+    ``mol1_config``, ``opendde_config``, ``opendde_v2_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         inflection_point_angstroms (float):
@@ -253,7 +265,7 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
     ``alphafold2_binder_config``, ``alphafold2_hallucination_config``, ``alphafold2_fixbb_config``,
-    ``opendde_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
+    ``mol1_config``, ``opendde_config``, ``opendde_v2_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         plddt_threshold (float | None):
@@ -360,7 +372,9 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str:
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "pymol-rmsd-alignment",
@@ -451,7 +465,9 @@ def _count_pdb_chains(pdb_text: str) -> int:
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "tmalign-alignment",

@@ -466,9 +466,9 @@ def _tool_cfg(tool: str, args: argparse.Namespace) -> dict[str, object]:
 def _af3_cfg(args: argparse.Namespace) -> dict[str, object]:
     """Structure-tool config block for Stage-2/3 DNA-binding constraints (single tool).
 
-    Defaults to AlphaFold3 (which surfaces the per-chain-pair ipTM matrix the chain-pair
-    constraints read); ``--structure-tool boltz2`` folds with Boltz-2 instead (e.g. where AF3
-    weights are gated), in which case the chain-pair ipTM term falls back to overall ipTM.
+    Defaults to AlphaFold3; ``--structure-tool`` picks Boltz-2, Protenix or Mol-1 instead (e.g.
+    where AF3 weights are gated). All four report the per-chain-pair ipTM matrix the chain-pair
+    constraints read.
     (Stage 1 co-folds with the tools in ``--stage1-structure-tools``; see ``_stage1_cofold_gates``.)
     """
     return _tool_cfg(args.structure_tool, args)
@@ -503,7 +503,7 @@ def _stage1_cofold_gates(
             threshold=0.01,
             label=f"cofold_protdna_iptm_gate{suffix}",
         ),
-        # Protein-protein (homodimer) chain-pair ipTM >= 0.5 (falls back to overall ipTM on Boltz-2).
+        # Protein-protein (homodimer) chain-pair ipTM >= 0.5.
         Constraint(
             inputs=[protein, dna, dna_rc],
             function=af3_chain_pair_prot_dna_iptm_constraint,
@@ -745,7 +745,7 @@ def _stage2_constraints(
             threshold=0.01,
             label="protdna_iptm_gate",
         ),
-        # Protein-protein (homodimer) chain-pair ipTM >= 0.7 (falls back to overall ipTM on Boltz-2).
+        # Protein-protein (homodimer) chain-pair ipTM >= 0.7.
         Constraint(
             inputs=[protein, dna, dna_rc],
             function=af3_chain_pair_prot_dna_iptm_constraint,
@@ -1224,14 +1224,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--structure-tool",
         default="alphafold3",
-        choices=["alphafold3", "boltz2", "protenix", "chai1"],
+        choices=["alphafold3", "boltz2", "protenix", "mol1"],
         help="Structure predictor for Stage 2/3 cofolding (AF3 default; boltz2 where AF3 weights are gated).",
     )
     p.add_argument(
         "--stage1-structure-tools",
         nargs="+",
         default=["alphafold3", "boltz2"],
-        choices=["alphafold3", "boltz2", "protenix", "chai1"],
+        choices=["alphafold3", "boltz2", "protenix", "mol1"],
         help="Structure predictors for the Stage-1 cofold gates; a candidate must clear the "
         "ipTM/pLDDT gates under every listed model.",
     )
