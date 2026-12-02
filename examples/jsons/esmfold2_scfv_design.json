@@ -379,7 +379,7 @@
         },
         {
           "key": "esmfold2-distogram-iptm",
-          "label": "cdr_distogram_iptm_proxy",
+          "label": "distogram_iptm_proxy",
           "targets": [
             "binder"
           ],
