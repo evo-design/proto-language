@@ -350,7 +350,10 @@ def _missing_backward_reason(constraint: Constraint) -> str | None:
     """Explain a dual-mode constraint built from its forward function alone.
 
     ``Constraint(function=...)`` does not pick up the backward registered alongside that
-    function, so such a constraint is forward-only even though its key is dual-mode.
+    function, so such a constraint is forward-only even though its key is dual-mode. Passing
+    ``backward=`` alone is not enough: ``backward_config`` does not default to ``function_config``,
+    so the backward would be called with ``config=None``; and a dict ``backward_config`` is not
+    validated into the config class, so the hint names the class to pass an instance of.
 
     Args:
         constraint (Constraint): Constraint without a backward or compiled gradient path.
@@ -360,12 +363,14 @@ def _missing_backward_reason(constraint: Constraint) -> str | None:
             the function registers none.
     """
     key = ConstraintRegistry.find_key(constraint)
-    backward = ConstraintRegistry.get(key).backward if key is not None else None
-    if backward is None:
+    spec = ConstraintRegistry.get(key) if key is not None else None
+    if spec is None or spec.backward is None:
         return None
+    config_name = (spec.backward_config_model or spec.config_model).__name__
     return (
         f"Constraint '{constraint.label}' was built without the backward that '{key}' registers; "
-        f"create it with ConstraintRegistry.create('{key}', ...) or pass backward={backward.__name__}."
+        f"create it with ConstraintRegistry.create('{key}', ...) or pass "
+        f"backward={spec.backward.__name__}, backward_config=<a {config_name}, e.g. the function_config>."
     )
 
 
