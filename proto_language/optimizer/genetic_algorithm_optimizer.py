@@ -877,7 +877,9 @@ class GeneticAlgorithmOptimizer(Optimizer):
         if self.config.unique_results:
             ranked = self._first_distinct(population, ranked)
         if self.config.diversity_clustering is not None:
-            selected = self._best_per_cluster(population, ranked, self.num_results, self.config.diversity_clustering)
+            selected = self._best_per_cluster(
+                population, ranked, self._population_energies, self.num_results, self.config.diversity_clustering
+            )
         else:
             selected = ranked[: self.num_results]
         for segment in self.segments:

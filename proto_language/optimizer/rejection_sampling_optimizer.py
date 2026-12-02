@@ -498,7 +498,7 @@ class RejectionSamplingOptimizer(Optimizer):
         else:
             order = sorted(range(len(energies)), key=energies.__getitem__)
         if self.config.diversity_clustering is not None:
-            ranked = self._best_per_cluster(pools, order, self.num_results, self.config.diversity_clustering)
+            ranked = self._best_per_cluster(pools, order, energies, self.num_results, self.config.diversity_clustering)
         else:
             survivors = set(nsga2_select_survivors(objectives, self.num_results))
             ranked = [idx for idx in order if idx in survivors]

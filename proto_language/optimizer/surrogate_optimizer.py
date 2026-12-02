@@ -297,7 +297,9 @@ class SurrogateOptimizer(Optimizer):
             if self.config.unique_results:
                 order = self._first_distinct(merged, order)
             if self.config.diversity_clustering is not None:
-                order = self._best_per_cluster(merged, order, self.num_results, self.config.diversity_clustering)
+                order = self._best_per_cluster(
+                    merged, order, pool_energies, self.num_results, self.config.diversity_clustering
+                )
             else:
                 order = order[: self.num_results]
             for segment, pool in zip(self.segments, merged, strict=True):

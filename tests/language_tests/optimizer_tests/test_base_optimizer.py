@@ -652,11 +652,24 @@ class TestBestPerCluster:
         fixed = [Sequence("TTTT", "dna") for _ in range(4)]
 
         kept = Optimizer._best_per_cluster(
-            [varying, fixed], [0, 1, 2, 3], limit, Mmseqs2ClusteringConfig(min_seq_id=0.7)
+            [varying, fixed], [0, 1, 2, 3], [0.0] * 4, limit, Mmseqs2ClusteringConfig(min_seq_id=0.7)
         )
 
         assert kept == expected
         assert calls == [["AAAA", "AAAT", "CCCC", "CCCG"]]  # the fixed segment is left out
+
+    @pytest.mark.parametrize(("limit", "expected"), [(2, [0, 1]), (3, [0, 1, 2])])
+    def test_filter_failures_only_fill_slots_valid_candidates_leave(self, monkeypatch, limit, expected):
+        """CCCC failed a filter (inf): its own cluster must not outrank AAAT, a near-duplicate of AAAA."""
+        calls = patch_clustering(monkeypatch)
+        pool = [Sequence(s, "dna") for s in ["AAAA", "AAAT", "CCCC"]]
+
+        kept = Optimizer._best_per_cluster(
+            [pool], [0, 1, 2], [0.0, 0.25, float("inf")], limit, Mmseqs2ClusteringConfig(min_seq_id=0.7)
+        )
+
+        assert kept == expected
+        assert calls == [["AAAA", "AAAT"]]  # the failure is not clustered
 
     def test_rejects_mixed_sequence_types(self, monkeypatch):
         patch_clustering(monkeypatch)
@@ -665,7 +678,7 @@ class TestBestPerCluster:
             [Sequence("MK", "protein"), Sequence("WW", "protein")],
         ]
         with pytest.raises(ValueError, match="one dna, rna or protein sequence type"):
-            Optimizer._best_per_cluster(pools, [0, 1], 1, Mmseqs2ClusteringConfig())
+            Optimizer._best_per_cluster(pools, [0, 1], [0.0, 0.0], 1, Mmseqs2ClusteringConfig())
 
 
 class TestFilterConstraints:

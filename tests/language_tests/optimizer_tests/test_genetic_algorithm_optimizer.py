@@ -612,6 +612,48 @@ def test_genetic_algorithm_diversity_clustering_keeps_best_per_cluster(
     assert bool(calls) is (clustering is not None)
 
 
+def c_fraction_constraint(input_sequences: list[tuple[Sequence, ...]], config: TargetAConfig) -> list[ConstraintOutput]:
+    """Score DNA proposals by their fraction of C, as a filter."""
+    del config
+    return [ConstraintOutput(score=seq.sequence.count("C") / len(seq.sequence)) for (seq,) in input_sequences]
+
+
+c_fraction_constraint._constraint_supported_sequence_types = ["dna"]  # type: ignore[attr-defined]
+
+
+def test_genetic_algorithm_diversity_clustering_keeps_filter_failures_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CCCC fails the C filter: diversity must keep the valid AATT over it, not promote its lone cluster."""
+    patch_clustering(monkeypatch)
+    segment = Segment(sequence="AAAA", sequence_type="dna", label="dna")
+    constraints = [
+        Constraint(inputs=[segment], function=target_a_constraint, function_config=TargetAConfig(), label="a"),
+        Constraint(
+            inputs=[segment],
+            function=c_fraction_constraint,
+            function_config=TargetAConfig(),
+            threshold=0.5,
+            label="c_filter",
+        ),
+    ]
+    config = GeneticAlgorithmOptimizerConfig(
+        num_generations=1,
+        population_size=4,
+        num_results=3,
+        crossover_rate=0.0,
+        diversity_clustering=Mmseqs2ClusteringConfig(min_seq_id=0.5),
+    )
+    optimizer = GeneticAlgorithmOptimizer(
+        constructs=[Construct([segment])], generators=[], constraints=constraints, config=config
+    )
+    program = Program(optimizers=[optimizer], num_results=3, compute=nullcontext())
+    segment.result_sequences = [Sequence(s, "dna") for s in ["AAAA", "AAAT", "AATT", "CCCC"]]
+
+    program.run()
+
+    initial = [result["constructs"][0]["segments"][0]["sequence"] for result in optimizer.history[0]["results"]]
+    assert initial == ["AAAA", "AAAT", "AATT"]
+
+
 def non_c_constraint(input_sequences: list[tuple[Sequence, ...]], config: TargetAConfig) -> list[ConstraintOutput]:
     """Score DNA proposals by the fraction of positions that are not C."""
     del config

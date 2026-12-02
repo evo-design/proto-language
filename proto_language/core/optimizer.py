@@ -496,7 +496,11 @@ class Optimizer(ABC):
 
     @staticmethod
     def _best_per_cluster(
-        pools: list[list[Sequence]], order: list[int], limit: int, clustering: Mmseqs2ClusteringConfig
+        pools: list[list[Sequence]],
+        order: list[int],
+        energies: list[float],
+        limit: int,
+        clustering: Mmseqs2ClusteringConfig,
     ) -> list[int]:
         """Pick up to ``limit`` candidates from ``order``: the best of each MMseqs2 cluster, then the next best.
 
@@ -505,10 +509,13 @@ class Optimizer(ABC):
         stage promotion's ``min_hamming``). The first candidate of each cluster in ``order`` is
         kept; when there are fewer clusters than ``limit``, the remaining candidates fill the free
         slots in ``order``'s order, so near-duplicates return only when too few clusters exist.
+        Candidates with a non-finite energy (filter failures) are not clustered: they fill only the
+        slots the finite ones leave, so a lone failure never takes a valid candidate's place.
 
         Args:
             pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
             order (list[int]): Candidate indices, best first.
+            energies (list[float]): Energy of every candidate, indexed like ``pools``.
             limit (int): Maximum number of candidates kept.
             clustering (Mmseqs2ClusteringConfig): Settings for ``mmseqs2-clustering`` (``min_seq_id``,
                 ``coverage``, ...).
@@ -521,7 +528,10 @@ class Optimizer(ABC):
 
         Examples:
             >>> pools = [[Sequence(s, "protein") for s in ["MKTAYIAK", "MKTAYIAR", "WWPPGGHH"]]]
-            >>> Optimizer._best_per_cluster(pools, [0, 1, 2], 2, Mmseqs2ClusteringConfig(min_seq_id=0.8))  # [0, 2]
+            >>> energies = [0.1, 0.2, 0.3]
+            >>> Optimizer._best_per_cluster(
+            ...     pools, [0, 1, 2], energies, 2, Mmseqs2ClusteringConfig(min_seq_id=0.8)
+            ... )  # [0, 2]
         """
         varying = [pool for pool in pools if len({seq.sequence for seq in pool}) > 1]
         types = {pool[0].sequence_type for pool in varying}
@@ -530,7 +540,9 @@ class Optimizer(ABC):
                 f"diversity_clustering needs one dna, rna or protein sequence type over varying segments: {sorted(types)}"
             )
         keys = ["".join(pool[idx].sequence for pool in varying) for idx in range(len(pools[0]))]
-        distinct = [key for key in dict.fromkeys(keys[idx] for idx in order) if key]
+        feasible = [idx for idx in order if math.isfinite(energies[idx])]
+        infeasible = [idx for idx in order if not math.isfinite(energies[idx])]
+        distinct = [key for key in dict.fromkeys(keys[idx] for idx in feasible) if key]
         cluster_of = {key: key for key in ["", *distinct]}  # Empty (unset) sequences form one group
         if len(distinct) > 1:
             output = run_mmseqs2_clustering(Mmseqs2ClusteringInput(input_sequences=distinct), clustering)
@@ -538,12 +550,12 @@ class Optimizer(ABC):
         seen: set[str] = set()
         best: list[int] = []
         rest: list[int] = []
-        for idx in order:
+        for idx in feasible:
             cluster = cluster_of[keys[idx]]
             (rest if cluster in seen else best).append(idx)
             seen.add(cluster)
-        logger.debug(f"diversity_clustering: {len(order)} candidates in {len(seen)} clusters")
-        kept = set((best + rest)[:limit])
+        logger.debug(f"diversity_clustering: {len(feasible)} finite candidates in {len(seen)} clusters")
+        kept = set((best + rest + infeasible)[:limit])
         return [idx for idx in order if idx in kept]
 
     def _format_filter_summary(self) -> str | None:
