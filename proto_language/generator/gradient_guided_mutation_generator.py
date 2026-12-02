@@ -36,8 +36,8 @@ class GradientGuidedMutationGeneratorConfig(BaseConfig):
         masking_strategy (MaskingStrategy): Sets how many substitutions each proposal gets
             (``num_mutations`` / ``mask_fraction``) and which positions stay fixed
             (``fixed_positions``, 1-indexed). Positions are then chosen by the gradient.
-        temperature (float): Softmax temperature over negated estimated energy changes, in units of
-            their standard deviation across the allowed substitutions.
+        relative_temperature (float): Softmax temperature over negated estimated energy changes,
+            in units of their standard deviation across the allowed substitutions.
     """
 
     masking_strategy: MaskingStrategy = ConfigField(
@@ -45,11 +45,11 @@ class GradientGuidedMutationGeneratorConfig(BaseConfig):
         default_factory=MaskingStrategy,
         description="Mutation count and fixed positions; the gradient picks which free positions change.",
     )
-    temperature: float = ConfigField(
+    relative_temperature: float = ConfigField(
         default=1.0,
         gt=0.0,
-        title="Temperature",
-        description="Softmax temperature over -estimated energy change in its std units; lower is greedier.",
+        title="Relative Temperature",
+        description="Softmax temperature over -estimated energy change, in units of its std; lower is greedier.",
     )
 
 
@@ -72,11 +72,18 @@ class GradientGuidedMutationGenerator(Generator):
     ``d(energy)/d(logits)``. Substituting ``new`` at position ``i`` is estimated
     to change the energy by ``grad[i, new] - grad[i, current]``. ``masking_strategy``
     sets the substitution count and fixed positions; that many substitutions at
-    distinct free positions are drawn from a softmax over ``-estimate / (temperature * std)``,
-    where ``std`` is the spread of the estimates over the allowed substitutions, so the
-    temperature does not depend on the energy's scale (a uniform draw when every estimate is
-    equal). The owning optimizer supplies its constraints via
-    ``_bind_constraints``; non-differentiable ones are ignored.
+    distinct free positions are drawn from a softmax over
+    ``-estimate / (relative_temperature * std)``, where ``std`` is the spread of the estimates
+    over the allowed substitutions, so the draw does not depend on the energy's scale (a
+    uniform draw when every estimate is equal). The owning optimizer supplies its
+    constraints via ``_bind_constraints``; non-differentiable ones are ignored.
+
+    Unlike the ``temperature`` of the other generators, which divides a model's log-probabilities,
+    and of ``MCMCOptimizer``, which divides raw energy differences, ``relative_temperature`` is in
+    units of the estimates' spread. Constraint energies are weighted ``[0, 1]`` scores, not
+    log-probabilities, and their per-substitution estimates span orders of magnitude across
+    constraints, so no single raw-unit default suits them. Gibbs-with-gradients samplers divide
+    raw estimates instead (Grathwohl et al., 2021).
 
     Attributes:
         config (GradientGuidedMutationGeneratorConfig): Generator configuration.
@@ -174,7 +181,7 @@ class GradientGuidedMutationGenerator(Generator):
             mask[fixed, :] = True
             # Energies are bounded scores whose per-substitution changes are tiny in absolute terms.
             spread = float(np.std(estimate[~mask])) if (~mask).any() else 0.0
-            scores = -estimate / (self.config.temperature * spread) if spread > 0 else np.zeros_like(estimate)
+            scores = -estimate / (self.config.relative_temperature * spread) if spread > 0 else np.zeros_like(estimate)
             seq_list = list(proposal.sequence)
             for _ in range(masked_seq.count(MASK_TOKEN)):
                 probs = softmax(np.where(mask, -np.inf, scores).reshape(1, -1))[0]

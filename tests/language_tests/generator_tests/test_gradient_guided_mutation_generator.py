@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from proto_tools.transforms.masking import MaskingStrategy
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from proto_language.core import Constraint, GradientConstraintOutput, Segment
 from proto_language.generator import GradientGuidedMutationGenerator, GradientGuidedMutationGeneratorConfig
@@ -25,13 +25,20 @@ def _linear_constraint(segment: Segment, weights: np.ndarray) -> Constraint:
     return Constraint(inputs=[segment], backward=backward, backward_config=_Cfg(), label="linear")
 
 
-def _make(num_mutations: int = 1, fixed_positions: list[int] | None = None, scale: float = 1.0, temperature=0.01):
+def _make(
+    num_mutations: int = 1,
+    fixed_positions: list[int] | None = None,
+    scale: float = 1.0,
+    relative_temperature: float = 0.01,
+    weights: np.ndarray | None = None,
+):
     seg = Segment(sequence="AAAAA", sequence_type="protein")
-    weights = np.zeros((5, len(seg.ordered_vocab())))
-    weights[2, seg.ordered_vocab().index("W")] = -10.0 * scale  # best substitution: A3W
-    weights[0, seg.ordered_vocab().index("C")] = -5.0 * scale
+    if weights is None:
+        weights = np.zeros((5, len(seg.ordered_vocab())))
+        weights[2, seg.ordered_vocab().index("W")] = -10.0 * scale  # best substitution: A3W
+        weights[0, seg.ordered_vocab().index("C")] = -5.0 * scale
     strategy = MaskingStrategy(num_mutations=num_mutations, fixed_positions=fixed_positions)
-    cfg = GradientGuidedMutationGeneratorConfig(masking_strategy=strategy, temperature=temperature)
+    cfg = GradientGuidedMutationGeneratorConfig(masking_strategy=strategy, relative_temperature=relative_temperature)
     gen = GradientGuidedMutationGenerator(cfg)
     gen.assign(seg)
     gen._bind_constraints([_linear_constraint(seg, weights)])
@@ -48,11 +55,17 @@ def test_prefers_largest_estimated_energy_drop() -> None:
 def test_temperature_is_relative_to_the_estimate_spread() -> None:
     # Bounded [0, 1] energies give per-substitution estimates near 1e-3, which an absolute temperature
     # of 0.1 would flatten to a near-uniform draw; relative to their spread, 0.1 still picks the best.
-    seg, gen = _make(scale=1e-4, temperature=0.1)
+    seg, gen = _make(scale=1e-4, relative_temperature=0.1)
     for _ in range(20):
         seg.proposal_sequences[0].sequence = "AAAAA"
         gen.sample()
         assert seg.proposal_sequences[0].sequence == "AAWAA"
+
+
+def test_old_temperature_field_is_rejected() -> None:
+    # The field was renamed when its units changed, so a config written for raw units fails loudly.
+    with pytest.raises(ValidationError, match="temperature"):
+        GradientGuidedMutationGeneratorConfig(temperature=0.01)
 
 
 def test_fixed_positions_never_mutated() -> None:
