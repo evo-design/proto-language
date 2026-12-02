@@ -1224,14 +1224,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--structure-tool",
         default="alphafold3",
-        choices=["alphafold3", "boltz2", "protenix", "chai1"],
+        choices=["alphafold3", "boltz2", "protenix", "mol1"],
         help="Structure predictor for Stage 2/3 cofolding (AF3 default; boltz2 where AF3 weights are gated).",
     )
     p.add_argument(
         "--stage1-structure-tools",
         nargs="+",
         default=["alphafold3", "boltz2"],
-        choices=["alphafold3", "boltz2", "protenix", "chai1"],
+        choices=["alphafold3", "boltz2", "protenix", "mol1"],
         help="Structure predictors for the Stage-1 cofold gates; a candidate must clear the "
         "ipTM/pLDDT gates under every listed model.",
     )
