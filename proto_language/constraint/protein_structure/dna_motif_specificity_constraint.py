@@ -372,30 +372,62 @@ def _selected_strand_rows(
     return _strand_rows(rows, true_sequence, strands[dna_chain_label])
 
 
-def _motif_rows(
-    chain_labels: np.ndarray, true_sequence: list[int], strands: list[str], config: "_BaseDNAMotifSpecificityConfig"
-) -> list[int] | str:
-    """PPM rows the motif is scored on: those at ``dna_indices`` for cross_entropy, else the whole strand.
+def _dna_strands(candidate: tuple[Sequence, ...], dna_chain_label: int, motif_len: int) -> list[str]:
+    """The candidate's DNA strands in order, checked against ``dna_chain_label`` and the motif length.
 
     Args:
-        chain_labels (np.ndarray): Chain label per PPM row.
-        true_sequence (list[int]): The structure's base per PPM row, as A/C/G/T indices.
-        strands (list[str]): The candidate's DNA strands, in complex order.
-        config (_BaseDNAMotifSpecificityConfig): Supplies ``scoring_mode``, ``dna_indices``,
-            ``dna_chain_label`` and ``target_motif``.
+        candidate (tuple[Sequence, ...]): One candidate's chains, in complex order.
+        dna_chain_label (int): Index of the selected DNA chain among the DNA chains.
+        motif_len (int): Length of the target motif.
 
     Returns:
-        list[int] | str: The PPM rows in strand order, or why they cannot be read.
+        list[str]: The upper-cased DNA strands.
+
+    Raises:
+        ValueError: If the candidate has no DNA chain ``dna_chain_label``, or it is shorter
+            than the motif; either is wrong for the whole config.
     """
-    rows = _selected_strand_rows(chain_labels, true_sequence, strands, config.dna_chain_label)
+    strands = [seq.sequence.upper() for seq in candidate if seq.sequence_type == "dna"]
+    if dna_chain_label >= len(strands):
+        raise ValueError(f"dna_chain_label={dna_chain_label} but the candidate has {len(strands)} DNA chains")
+    if len(strands[dna_chain_label]) < motif_len:
+        raise ValueError(
+            f"target_motif is longer than the {len(strands[dna_chain_label])} bases of DNA chain {dna_chain_label}"
+        )
+    return strands
+
+
+def _motif_rows(
+    result: Any, strands: list[str], dna_chain_label: int, motif_len: int, dna_indices: list[int] | None = None
+) -> list[int] | str:
+    """PPM rows the motif is scored on: those at ``dna_indices`` when given, else the whole strand.
+
+    Args:
+        result (Any): One specificity tool result (NA-MPNN or DeepPBS).
+        strands (list[str]): The candidate's DNA strands, in complex order.
+        dna_chain_label (int): Index of the selected strand in ``strands``.
+        motif_len (int): Length of the target motif.
+        dna_indices (list[int] | None): Strand positions to read, for fixed-index scoring.
+
+    Returns:
+        list[int] | str: The PPM rows in strand order, or why this prediction's rows cannot be read.
+
+    Raises:
+        RuntimeError: If the result lacks a chain label or true base per PPM row.
+    """
+    chain_labels = np.asarray(result.chain_labels, dtype=np.int64)
+    n_rows = len(result.predicted_ppm)
+    if chain_labels.shape[0] != n_rows or len(result.true_sequence) != n_rows:
+        raise RuntimeError(f"{result.source_method} returned no chain label or true base per PPM row")
+    rows = _selected_strand_rows(chain_labels, list(result.true_sequence), strands, dna_chain_label)
     if isinstance(rows, str):
         return rows
-    if config.scoring_mode == "cross_entropy":
-        if any(i not in rows for i in config.dna_indices):
+    if dna_indices is not None:
+        if any(i not in rows for i in dna_indices):
             return "the tool dropped a row at dna_indices"
-        return [rows[i] for i in config.dna_indices]
-    if len(rows) < len(config.target_motif):
-        return f"the tool kept {len(rows)} rows of DNA chain {config.dna_chain_label}, fewer than the motif"
+        return [rows[i] for i in dna_indices]
+    if len(rows) < motif_len:
+        return f"the tool kept {len(rows)} rows of DNA chain {dna_chain_label}, fewer than the motif"
     return list(rows.values())
 
 
@@ -429,21 +461,11 @@ def _evaluate_motif_specificity(
     outputs: list[ConstraintOutput] = []
     for candidate, result, pdb_path in zip(input_sequences, results, pdb_paths, strict=True):
         ppm = _to_ppm_matrix(result.predicted_ppm)
-        chain_labels = np.asarray(getattr(result, "chain_labels", []), dtype=np.int64)
-        if chain_labels.shape[0] != ppm.shape[0] or len(result.true_sequence) != ppm.shape[0]:
-            raise RuntimeError(f"{source_method} returned no chain label or true base per PPM row for {pdb_path}")
-        strands = [seq.sequence.upper() for seq in candidate if seq.sequence_type == "dna"]
-        if config.dna_chain_label >= len(strands):
-            raise ValueError(
-                f"dna_chain_label={config.dna_chain_label} but the candidate has {len(strands)} DNA chains"
-            )
+        strands = _dna_strands(candidate, config.dna_chain_label, len(config.target_motif))
+        dna_indices = config.dna_indices if config.scoring_mode == "cross_entropy" else None
         strand = strands[config.dna_chain_label]
-        if config.scoring_mode == "cross_entropy" and max(config.dna_indices) >= len(strand):
+        if dna_indices and max(dna_indices) >= len(strand):
             raise ValueError(f"dna_indices reach past the {len(strand)} bases of DNA chain {config.dna_chain_label}")
-        if len(strand) < len(config.target_motif):
-            raise ValueError(
-                f"target_motif is longer than the {len(strand)} bases of DNA chain {config.dna_chain_label}"
-            )
 
         metadata: dict[str, object] = {
             "pdb_path": pdb_path,
@@ -456,7 +478,7 @@ def _evaluate_motif_specificity(
             "dna_chain_label": int(config.dna_chain_label),
         }
 
-        rows = _motif_rows(chain_labels, list(result.true_sequence), strands, config)
+        rows = _motif_rows(result, strands, config.dna_chain_label, len(config.target_motif), dna_indices)
         if isinstance(rows, str):
             # Rows this one prediction dropped or misplaced cannot be read at the configured
             # positions, so the candidate soft-fails rather than reading the wrong rows.
