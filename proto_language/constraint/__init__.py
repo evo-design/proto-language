@@ -10,7 +10,9 @@ from proto_language.constraint.constraint_registry import (
 
 # Protein quality constraints
 from proto_language.constraint.protein_quality import (
+    NetMHCpanPresentationConfig,
     balanced_aa_constraint,
+    netmhcpan_presentation_constraint,
     overall_protein_quality_constraint,
     protein_complexity_constraint,
     protein_diversity_constraint,
@@ -52,6 +54,7 @@ from proto_language.constraint.protein_structure import (
     PyRosettaInterfaceConfig,
     PyRosettaSAPConstraintConfig,
     StructureBasedConstraintConfig,
+    VinaAffinityConfig,
     af3_chain_pair_prot_dna_iptm_constraint,
     af3_offtarget_iptm_specificity_constraint,
     boltz2_affinity_constraint,
@@ -96,6 +99,7 @@ from proto_language.constraint.protein_structure import (
     structure_rmsd_constraint,
     structure_termini_distance_constraint,
     structure_tmscore_constraint,
+    vina_affinity_constraint,
 )
 
 # RNA expression constraints
@@ -290,6 +294,8 @@ __all__ = [
     "pdockq2_constraint",
     "Metal3DProbabilityConfig",
     "metal3d_probability_constraint",
+    "VinaAffinityConfig",
+    "vina_affinity_constraint",
     "gyration_radius_constraint",
     "FoldseekNoveltyConfig",
     "foldseek_novelty_constraint",
@@ -338,6 +344,8 @@ __all__ = [
     "protein_max_identity_constraint",
     "protein_nearest_neighbor_gap_gini_constraint",
     "protein_profile_hmm_constraint",
+    "NetMHCpanPresentationConfig",
+    "netmhcpan_presentation_constraint",
     # Sequence alignment
     "gap_gini_constraint",
     "BlastNoveltyConfig",

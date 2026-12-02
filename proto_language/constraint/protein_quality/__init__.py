@@ -1,6 +1,10 @@
-"""Protein quality constraints (balanced AA, complexity, diversity, domain, length, repetitiveness)."""
+"""Protein quality constraints (balanced AA, complexity, diversity, domain, length, repetitiveness, MHC-I presentation)."""
 
 from proto_language.constraint.protein_quality.balanced_aa_constraint import balanced_aa_constraint
+from proto_language.constraint.protein_quality.netmhcpan_presentation_constraint import (
+    NetMHCpanPresentationConfig,
+    netmhcpan_presentation_constraint,
+)
 from proto_language.constraint.protein_quality.overall_protein_quality_constraint import (
     overall_protein_quality_constraint,
 )
@@ -44,4 +48,6 @@ __all__ = [
     "protein_max_identity_constraint",
     "protein_nearest_neighbor_gap_gini_constraint",
     "protein_profile_hmm_constraint",
+    "NetMHCpanPresentationConfig",
+    "netmhcpan_presentation_constraint",
 ]

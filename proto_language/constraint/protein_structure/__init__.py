@@ -120,6 +120,10 @@ from proto_language.constraint.protein_structure.structure_similarity_constraint
     structure_rmsd_constraint,
     structure_tmscore_constraint,
 )
+from proto_language.constraint.protein_structure.vina_affinity_constraint import (
+    VinaAffinityConfig,
+    vina_affinity_constraint,
+)
 
 __all__ = [
     "StructureBasedConstraintConfig",
@@ -194,4 +198,6 @@ __all__ = [
     "StructurePreparationConfig",
     "prepare_structures_for_proposals",
     "thread_sequences_onto_structure",
+    "VinaAffinityConfig",
+    "vina_affinity_constraint",
 ]
