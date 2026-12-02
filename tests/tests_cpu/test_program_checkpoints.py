@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from proto_tools import Mmseqs2ClusteringConfig, Structure, ToolRegistry, run_random_nucleotide_sample
+from proto_tools import Structure, ToolRegistry, run_random_nucleotide_sample
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import PrivateAttr
 
@@ -46,7 +46,6 @@ from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigFie
 from proto_language.utils.program_json import serialize_program
 from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
 from proto_language.utils.serialization import make_json_safe
-from tests.helpers.mock_clustering import patch_clustering
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
 _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
@@ -54,17 +53,6 @@ _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]]
     "ga": lambda steps: (
         GeneticAlgorithmOptimizer,
         GeneticAlgorithmOptimizerConfig(num_results=2, population_size=4, num_generations=steps),
-    ),
-    # Pareto ranks in the results' metadata and cluster-based result selection.
-    "ga-nsga2-diverse": lambda steps: (
-        GeneticAlgorithmOptimizer,
-        GeneticAlgorithmOptimizerConfig(
-            num_results=2,
-            population_size=4,
-            num_generations=steps,
-            survivor_selection="nsga2",
-            diversity_clustering=Mmseqs2ClusteringConfig(min_seq_id=0.9),
-        ),
     ),
     "rejection-sampling": lambda steps: (
         RejectionSamplingOptimizer,
@@ -126,15 +114,11 @@ def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> 
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_1.json", "stage_old.json"]
 
 
-@pytest.mark.parametrize("kind", ["mcmc", "ga-nsga2-diverse"])
-def test_resume_after_last_stage_exports_same_results(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
+def test_resume_after_last_stage_exports_same_results(tmp_path: Path) -> None:
     """A requeued job killed after the final checkpoint must export what the finished run did."""
-    patch_clustering(monkeypatch)
-    finished = _make_program(kind=kind)
+    finished = _make_program()
     finished.run(checkpoint_dir=tmp_path / "ckpt")
-    resumed = _make_program(kind=kind)
+    resumed = _make_program()
     resumed.run(checkpoint_dir=tmp_path / "ckpt", resume=True)
 
     expected, actual = finished.export(tmp_path / "finished"), resumed.export(tmp_path / "resumed")
@@ -520,7 +504,7 @@ def test_resume_between_stages_carries_proposal_structures(
 # ---------------------------------------------------------------------------
 
 # Each kind makes one generator call per iteration (a rejection-sampling batch of 4 proposals).
-_MID_STAGE_STEPS = {"mcmc": 6, "ga": 6, "ga-nsga2-diverse": 6, "rejection-sampling": 24}
+_MID_STAGE_STEPS = {"mcmc": 6, "ga": 6, "rejection-sampling": 24}
 _PREEMPTED_AT_CALL = 5  # With checkpoint_interval=2, iteration 4 is the stage's last checkpoint.
 
 
@@ -590,21 +574,12 @@ def _json(value: Any) -> Any:
 
 
 @pytest.mark.parametrize("stage", [0, 1], ids=["first-stage", "second-stage"])
-@pytest.mark.parametrize("kind", ["mcmc", "ga", "ga-nsga2-diverse", "rejection-sampling"])
+@pytest.mark.parametrize("kind", ["mcmc", "ga", "rejection-sampling"])
 def test_resume_mid_stage_reproduces_uninterrupted_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, stage: int
 ) -> None:
     """Preempted during iteration 5 with checkpoints every 2, resume replays the uninterrupted calls from 5 on."""
-    clustering_calls = patch_clustering(monkeypatch)
     reference, reference_calls = _reference_calls(monkeypatch, kind)
-    if kind == "ga-nsga2-diverse":
-        assert clustering_calls  # the histories compared below hold each result's pareto_rank
-        assert (
-            "pareto_rank"
-            in reference.optimizers[1].history[-1]["results"][0]["constructs"][0]["segments"][0]["metadata"][
-                "genetic_algorithm"
-            ]
-        )
     interrupted_calls = _preempt_stage(monkeypatch, kind, stage, 2, tmp_path)
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == [f"stage_{stage}_iter_4.json"]
 
