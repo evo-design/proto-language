@@ -218,9 +218,9 @@ class GeneticAlgorithmOptimizer(Optimizer):
     """Population-based genetic algorithm optimizer.
 
     With ``constraint_weight_schedules``, generation ``g`` scores its offspring at the weights
-    scheduled for ``g`` after shifting the parents' energies (and NSGA-II objectives) to those
-    weights from their recorded per-constraint scores, so parent selection and survivor selection
-    compare parents and children under one set of weights.
+    scheduled for ``g`` after shifting the parents' energies to those weights from their recorded
+    per-constraint scores, so parent selection and survivor selection compare parents and children
+    under one set of weights.
 
     Examples:
         >>> config = GeneticAlgorithmOptimizerConfig(num_generations=5, population_size=16)
@@ -347,17 +347,17 @@ class GeneticAlgorithmOptimizer(Optimizer):
             self._save_ga_snapshot(0)
 
         for generation in range(start, self.num_steps + 1):
-            self._reweight_population(generation)
-            parent_sequences = self._copy_current_population()
-            parent_energies = list(self._population_energies)
-            offspring = self._make_offspring(parent_sequences, parent_energies, generation)
-            self._set_proposal_population(offspring)
+            # The step runs at its scheduled weights; the checkpoint fingerprint records the static ones
             with self._scheduled_weights(generation):
+                parent_sequences = self._copy_current_population()
+                parent_energies = self._reweight_energies(parent_sequences, self._population_energies, generation)
+                offspring = self._make_offspring(parent_sequences, parent_energies, generation)
+                self._set_proposal_population(offspring)
                 self._score_current_proposals()
-            child_sequences = self._copy_current_population()
-            child_energies = list(self.energy_scores)
-            self._select_next_population(parent_sequences, parent_energies, child_sequences, child_energies)
-            self._write_results_from_population()
+                child_sequences = self._copy_current_population()
+                child_energies = list(self.energy_scores)
+                self._select_next_population(parent_sequences, parent_energies, child_sequences, child_energies)
+                self._write_results_from_population()
             stop = generation < self.num_steps and self._should_stop()  # The last generation is a full finish
             if generation % self.tracking_interval == 0 or generation == self.num_steps or stop:
                 self._save_ga_snapshot(generation)
@@ -385,16 +385,6 @@ class GeneticAlgorithmOptimizer(Optimizer):
         self._population_violations = None if violations is None else decode_floats(violations)
         self._population_nsga2_ranks = decode_floats(state["population_nsga2_ranks"])
         self._population_nsga2_crowding = decode_floats(state["population_nsga2_crowding"])
-
-    def _reweight_population(self, generation: int) -> None:
-        """Shift the population's energies and NSGA-II objectives to ``generation``'s scheduled weights."""
-        if not self._weight_schedules:
-            return
-        population = [segment.proposal_sequences for segment in self.segments]
-        self._population_energies = self._reweight_energies(population, self._population_energies, generation)
-        if self.config.survivor_selection != "energy":
-            self._population_objectives = self._objective_vectors(population)
-            self._update_nsga2_population_state()
 
     def _initialize_population(self) -> None:
         for segment in self.segments:

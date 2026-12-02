@@ -254,8 +254,8 @@ class CMAESOptimizer(Optimizer):
         # Step 0: decode and score each trajectory's starting mean.
         for i, seq in enumerate(target.proposal_sequences):
             seq.logits = mean[i // lam].reshape(shape).copy()
-        self.generator.sample()
         with self._scheduled_weights(0):
+            self.generator.sample()
             self._score_distinct_proposals(group_size=lam)
         # Logits are shared within a trajectory, but sampling may decode them differently; keep the best.
         energies0 = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
@@ -266,17 +266,17 @@ class CMAESOptimizer(Optimizer):
         self._snapshot(0, best, best_energies, mean.reshape(K, *shape), sigma)
 
         for step in range(1, self.config.num_steps + 1):
-            best_energies = self._reweight_energies(
-                [[row[s] for row in best] for s in range(len(self.segments))], best_energies, step
-            )
-            z = rng.standard_normal((K, lam, n))
-            y = np.sqrt(cov)[:, None, :] * z
-            x = mean[:, None, :] + sigma[:, None, None] * y
-            for i, seq in enumerate(target.proposal_sequences):
-                seq.logits = x[i // lam, i % lam].reshape(shape)
-            self.generator.sample()
-            # Argmax decoding often maps nearby samples to the same sequence; score each once.
             with self._scheduled_weights(step):
+                best_energies = self._reweight_energies(
+                    [[row[s] for row in best] for s in range(len(self.segments))], best_energies, step
+                )
+                z = rng.standard_normal((K, lam, n))
+                y = np.sqrt(cov)[:, None, :] * z
+                x = mean[:, None, :] + sigma[:, None, None] * y
+                for i, seq in enumerate(target.proposal_sequences):
+                    seq.logits = x[i // lam, i % lam].reshape(shape)
+                self.generator.sample()
+                # Argmax decoding often maps nearby samples to the same sequence; score each once.
                 self._score_distinct_proposals(group_size=lam)
             energies = np.asarray(self.energy_scores, dtype=np.float64).reshape(K, lam)
 

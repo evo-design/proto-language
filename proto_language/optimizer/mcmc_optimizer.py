@@ -352,32 +352,33 @@ class MCMCOptimizer(Optimizer):
 
         # MCMC loop
         for step in range(start, self.num_steps + 1):
-            # 0. Shift the current energies to this step's scheduled constraint weights
-            self.energy_scores = self._reweight_energies(
-                [segment.result_sequences for segment in self.segments], self.energy_scores, step
-            )
-
-            # 1. Save state of result_sequences to revert if rejected by Metropolis-Hastings acceptance criterion
-            old_result_sequences = self._save_sequence_state()
-
-            # 2. Populate proposal_sequences by replicating each result_sequence proposals_per_result times
-            self._populate_proposal_sequences()
-
-            # 3. Generate proposals for proposal_sequences in-place by randomly sampling a generator
-            generator = self._rng.choice(self.generators)
-            generator.sample()
-
-            # 4. Score proposal_sequences
+            # The step runs at its scheduled weights; the checkpoint fingerprint records the static ones
             with self._scheduled_weights(step):
+                # 0. Shift the current energies to this step's scheduled constraint weights
+                self.energy_scores = self._reweight_energies(
+                    [segment.result_sequences for segment in self.segments], self.energy_scores, step
+                )
+
+                # 1. Save state of result_sequences to revert if rejected by Metropolis-Hastings acceptance criterion
+                old_result_sequences = self._save_sequence_state()
+
+                # 2. Populate proposal_sequences by replicating each result_sequence proposals_per_result times
+                self._populate_proposal_sequences()
+
+                # 3. Generate proposals for proposal_sequences in-place by randomly sampling a generator
+                generator = self._rng.choice(self.generators)
+                generator.sample()
+
+                # 4. Score proposal_sequences
                 self.score_energy()
 
-            # 5. Metropolis-Hastings acceptance and update energy score, proposal_sequences, and result_sequences state
-            self._select_topk_with_mcmc_acceptance(step, old_result_sequences)
+                # 5. Metropolis-Hastings acceptance and update energy score, proposal_sequences, and result_sequences state
+                self._select_topk_with_mcmc_acceptance(step, old_result_sequences)
 
-            # 6. Parallel tempering: swap states between adjacent temperatures. Swaps run before the
-            # early-stop check, so a step that stops early still completes its scheduled swap.
-            if self._replica_temperatures is not None and step % self._swap_interval == 0:
-                self._attempt_replica_swaps(step)
+                # 6. Parallel tempering: swap states between adjacent temperatures. Swaps run before the
+                # early-stop check, so a step that stops early still completes its scheduled swap.
+                if self._replica_temperatures is not None and step % self._swap_interval == 0:
+                    self._attempt_replica_swaps(step)
 
             # Save snapshot and log at tracking interval, final step, or early stop
             stop = step < self.num_steps and self._should_stop()  # The last step is a full finish

@@ -202,16 +202,16 @@ class MAPElitesOptimizer(Optimizer):
         self._write_results()
         self._save_snapshot(0)
         for step in range(1, self.num_steps + 1):
-            self._reweight_archive(step)
-            if self.archive:
-                elites = list(self.archive.values())
-                parents = [self._rng.choice(elites) for _ in range(self.config.offspring_per_iteration)]
-                for seg_idx, segment in enumerate(self.segments):
-                    segment.proposal_sequences = [copy.deepcopy(seqs[seg_idx]) for seqs, _, _ in parents]
-            self._rng.choice(self.generators).sample()
             with self._scheduled_weights(step):
+                self._reweight_archive(step)
+                if self.archive:
+                    elites = list(self.archive.values())
+                    parents = [self._rng.choice(elites) for _ in range(self.config.offspring_per_iteration)]
+                    for seg_idx, segment in enumerate(self.segments):
+                        segment.proposal_sequences = [copy.deepcopy(seqs[seg_idx]) for seqs, _, _ in parents]
+                self._rng.choice(self.generators).sample()
                 self._score_and_insert()
-            self._write_results()
+                self._write_results()
             stop = step < self.num_steps and self._should_stop()  # The last iteration is a full finish
             if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_snapshot(step)

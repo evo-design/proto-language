@@ -437,10 +437,12 @@ class Optimizer(ABC):
 
     @contextmanager
     def _scheduled_weights(self, step: int) -> Iterator[None]:
-        """Score with each scheduled constraint's weight at ``step``; restore the static weights after.
+        """Run with each scheduled constraint's weight at ``step``; restore the static weights after.
 
-        Wrap every scoring call of a scheduled step in it, so ``Constraint.evaluate``, the compiled
-        scoring groups and the per-constraint metadata all use that step's weight.
+        Wrap a step's proposal generation and scoring in one block, so generators that read
+        constraint weights, ``Constraint.evaluate``, the compiled scoring groups and the
+        per-constraint metadata all use that step's weight. Keep snapshots and checkpoints outside
+        it: the checkpoint fingerprint records the static weights.
 
         Args:
             step (int): Step whose scheduled weights apply.
