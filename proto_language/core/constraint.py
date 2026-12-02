@@ -44,52 +44,15 @@ import logging
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
-import annotated_types
 import numpy as np
 from proto_tools.entities.structures import Structure
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic.fields import FieldInfo
 
 from proto_language.core.segment import Segment
 from proto_language.core.sequence import Sequence
 from proto_language.utils.serialization import is_plain_int, make_json_safe
 
 logger = logging.getLogger(__name__)
-
-
-def _seed_within_bounds(field: FieldInfo, seed: int) -> int:
-    """Return ``seed`` folded into a seed field's declared bounds, unchanged when it already fits.
-
-    Program-derived seeds span ``[0, 2**32)``; a tool config may accept less (Vina's is a
-    positive signed 32-bit seed, ``1 <= seed < 2**31``), so an out-of-range seed is mapped
-    into the range deterministically instead of failing validation.
-
-    Args:
-        field (FieldInfo): The config's ``seed`` field.
-        seed (int): The derived seed.
-
-    Returns:
-        int: A seed the field accepts.
-    """
-    low, high = 0, None  # inclusive lower bound, exclusive upper bound
-    for bound in field.metadata:
-        if isinstance(bound, annotated_types.Ge):
-            low = _int_bound(bound.ge)
-        elif isinstance(bound, annotated_types.Gt):
-            low = _int_bound(bound.gt) + 1
-        elif isinstance(bound, annotated_types.Lt):
-            high = _int_bound(bound.lt)
-        elif isinstance(bound, annotated_types.Le):
-            high = _int_bound(bound.le) + 1
-    if seed >= low and (high is None or seed < high):
-        return seed
-    return low if high is None else low + (seed - low) % (high - low)
-
-
-def _int_bound(value: object) -> int:
-    """Narrow an ``annotated_types`` bound on a seed field to ``int``."""
-    assert isinstance(value, int)  # noqa: S101 -- seed fields are bounded by integers
-    return value
 
 
 class ConstraintFunction(Protocol):
@@ -488,7 +451,7 @@ class Constraint:
                 config: Any = value
                 if seed is not None:
                     if "seed" in fields:
-                        config.seed = _seed_within_bounds(fields["seed"], seed)
+                        config.seed = seed
                     if "seeds" in fields:
                         config.seeds = [seed]
                 for field_name in fields:

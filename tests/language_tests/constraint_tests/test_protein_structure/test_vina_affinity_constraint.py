@@ -1,5 +1,6 @@
 """Tests for the AutoDock Vina docking-affinity constraint with the tool mocked."""
 
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -11,12 +12,14 @@ from proto_tools import (
     VinaLigandResult,
     VinaSearchBox,
 )
+from proto_tools.utils import ToolInstance
 
+from proto_language.constraint import ConstraintRegistry
 from proto_language.constraint.protein_structure.vina_affinity_constraint import (
     VinaAffinityConfig,
     vina_affinity_constraint,
 )
-from proto_language.core import Constraint, Segment, Sequence
+from proto_language.core import Segment, Sequence
 
 _PATCH = "proto_language.constraint.protein_structure.vina_affinity_constraint.run_vina_docking"
 # Encloses the conftest sample PDB, whose atoms sit within x, y in [0, 15].
@@ -82,23 +85,37 @@ class TestVinaAffinityConstraint:
         assert [ligand.smiles for ligand in inputs.ligands] == ["Oc1ccccc1"]
         assert inputs.receptor.get_chain_ids() == ["A"]
 
-    @pytest.mark.parametrize("program_seed", [2**31 + 5, 2**32 - 1, 0])
-    def test_program_seed_is_fitted_into_vinas_seed_range(self, temp_pdb_file, program_seed: int) -> None:
-        """Program-derived seeds span [0, 2**32), Vina's config takes 1 <= seed < 2**31; seeding must not raise."""
-        config = VinaAffinityConfig(ligand="Oc1ccccc1", search_box=_BOX)
-        constraint = Constraint(
-            inputs=[Segment(sequence="AGSVL", sequence_type="protein")],
-            function=vina_affinity_constraint,
-            function_config=config,
+    @pytest.mark.parametrize(
+        ("program_seed", "vina_seed"),
+        [(12345, 12345), (2**31 + 5, 6), (2**32 - 1, 1), (0, 2**31 - 1)],
+    )
+    def test_program_seed_reaches_vina_in_its_seed_range(
+        self, temp_pdb_file, monkeypatch: pytest.MonkeyPatch, program_seed: int, vina_seed: int
+    ) -> None:
+        """Any program-derived seed in [0, 2**32) seeds the real wrapper, which folds it into Vina's [1, 2**31)."""
+        dispatched: dict[str, Any] = {}
+
+        def fake_dispatch(cls: type[ToolInstance], toolkit: str, input_dict: dict[str, Any], **kwargs: Any) -> Any:
+            dispatched.update(input_dict["config"])
+            pose = {"rank": 1, "affinity": -8.0, "rmsd_lower_bound": 0.0, "rmsd_upper_bound": 0.0}
+            pose |= {"sdf": "pose1\n$$$$\n", "pdbqt": "MODEL 1\nENDMDL\n"}
+            result = {"smiles": "Oc1ccccc1", "seed": input_dict["config"]["seed"], "poses": [pose]}
+            result |= {"poses_sdf": "x", "poses_pdbqt": "x", "ligand_preparation": {}}
+            return {"results": [result], "seed": input_dict["config"]["seed"]}
+
+        monkeypatch.setattr(ToolInstance, "dispatch", classmethod(fake_dispatch))
+        constraint = ConstraintRegistry.create(
+            "vina-affinity",
+            segments=[Segment(sequence="AGSVL", sequence_type="protein")],
+            config_dict={"ligand": "Oc1ccccc1", "search_box": _BOX.model_dump()},
         )
         constraint._set_program_seed(program_seed)
-        with patch(_PATCH, return_value=_output(-8.0)) as mock_run:
-            vina_affinity_constraint(_proposal(temp_pdb_file), constraint.function_config)
+        assert constraint.function_config.vina_config.seed == program_seed
 
-        sent = mock_run.call_args.args[1].seed
-        assert 1 <= sent < 2**31
-        constraint._set_program_seed(program_seed)
-        assert constraint.function_config.vina_config.seed == sent  # deterministic per program seed
+        out = vina_affinity_constraint(_proposal(temp_pdb_file), constraint.function_config)
+
+        assert dispatched["seed"] == vina_seed
+        assert out[0].metadata["vina_seed"] == vina_seed
 
     def test_box_outside_the_structure_raises_before_docking(self, temp_pdb_file) -> None:
         """A box in another coordinate frame fails loudly instead of docking into empty space."""

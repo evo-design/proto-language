@@ -34,7 +34,7 @@ Program(seed=S)                                   Program.__init__, once
 
 Constraints have no stream. `Constraint._set_program_seed` (`proto_language/core/constraint.py`) walks `function_config` and `backward_config` recursively (Pydantic models, dicts, lists, tuples) and, when the optimizer is seeded:
 
-- sets every `seed` field or key to the constraint's child seed, including nested proto-tools configs (every proto-tools `BaseConfig` has a `seed` field). Child seeds span `[0, 2**32)`; a model field declaring narrower bounds (`VinaDockingConfig.seed` is `1 <= seed < 2**31`) gets the seed folded into them (`_seed_within_bounds`), and an unbounded or in-range field gets it unchanged;
+- sets every `seed` field or key to the constraint's child seed, including nested proto-tools configs (every proto-tools `BaseConfig` has a `seed` field);
 - sets every `seeds` field or key to `[seed]`, so a multi-seed setting such as `alphafold3_config={"seeds": [0, 1]}` runs a single seed. proto-tools does the same whenever `seed` is set (`run_alphafold3` in `alphafold3.py`, `run_protenix` in `protenix.py`), so seed ensembles only run unseeded.
 
 The written seed stays fixed for the run: every evaluation of that constraint sends the same seed. For a deterministic tool the seed is ignored. For a stochastic tool (Boltz-2, Protenix, AlphaFold3, Chai-1, OpenDDE), a repeat of an identical batch can be served from proto-tools' whole-call cache, while different batches draw from the same seed.

@@ -29,26 +29,6 @@ class RuntimeNestedSeedConfig(BaseConfig):
     seed: int | None = ConfigField(default=None, ge=0, title="Seed", description="Random seed for the nested config.")
 
 
-class SignedSeedConfig(BaseConfig):
-    """Config with a positive signed 32-bit seed, like Vina's.
-
-    Attributes:
-        seed (int | None): Seed in ``[1, 2**31)``.
-    """
-
-    seed: int | None = ConfigField(default=None, ge=1, lt=2**31, title="Seed", description="Seed in [1, 2**31).")
-
-
-class PercentSeedConfig(BaseConfig):
-    """Config whose seed uses exclusive-lower and inclusive-upper bounds.
-
-    Attributes:
-        seed (int | None): Seed in ``(0, 100]``.
-    """
-
-    seed: int | None = ConfigField(default=None, gt=0, le=100, title="Seed", description="Seed in (0, 100].")
-
-
 class RuntimeSeedConfig(BaseConfig):
     """Seed-bearing test config.
 
@@ -254,26 +234,6 @@ class TestSeedPropagation:
         assert af2_config.seed == 123
         assert next_af2_binder_seed(af2_config) == first
         assert second != first
-
-    @pytest.mark.parametrize(
-        ("config_class", "seed", "expected"),
-        [
-            (RuntimeSeedConfig, 2**32 - 1, 2**32 - 1),  # only ge=0: unchanged
-            (SignedSeedConfig, 12345, 12345),  # in range: unchanged
-            (SignedSeedConfig, 2**31 + 5, 1 + (2**31 + 4) % (2**31 - 1)),
-            (SignedSeedConfig, 0, 1 + (0 - 1) % (2**31 - 1)),
-            (PercentSeedConfig, 250, 1 + 249 % 100),
-        ],
-    )
-    def test_program_seed_is_fitted_into_a_bounded_seed_field(self, config_class, seed, expected):
-        """A config whose seed field is narrower than a derived seed gets the seed folded into its range."""
-        config = config_class()
-        segment = Segment(sequence="ACDE", sequence_type="protein")
-        constraint = Constraint(inputs=[segment], function=lambda seqs, config: [], function_config=config)
-
-        constraint._set_program_seed(seed)
-
-        assert config.seed == expected
 
     def test_negative_program_seed_rejected(self):
         opt, _ = _make_mcmc()
