@@ -140,6 +140,7 @@ from proto_language.generator import (
     SemigreedyMutationGeneratorConfig,
 )
 from proto_language.optimizer import (
+    ConstraintWeightSchedule,
     GradientOptimizer,
     GradientOptimizerConfig,
     MCMCOptimizer,
@@ -147,7 +148,6 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizer,
     RejectionSamplingOptimizerConfig,
 )
-from proto_language.optimizer.gradient_optimizer import ConstraintWeightSchedule
 from proto_language.utils import one_hot_protein_matrix
 from proto_language.utils.sequence_matrices import SequenceLogitBiasConfig
 
