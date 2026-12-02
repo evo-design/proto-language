@@ -142,8 +142,9 @@ class WeightScheduleConfig(PlateauStopConfig):
     the optimizer scores step ``step``. Optimizers that keep candidates across steps (an MCMC chain's
     current state, genetic-algorithm parents, the CMA-ES best so far, MAP-Elites elites) shift those
     candidates' energies to the current step's weights before comparing them with new proposals, so
-    every comparison uses one set of weights. The plateau stop compares best energies across steps,
-    which a schedule also moves.
+    every comparison uses one set of weights. ``plateau_patience`` is refused with a schedule whose
+    weight changes across steps: the plateau stop compares best energies recorded at different
+    steps, which such a schedule moves even when no candidate improves.
 
     Attributes:
         seed (int | None): Random seed for reproducible optimization, generator,
@@ -164,3 +165,17 @@ class WeightScheduleConfig(PlateauStopConfig):
         title="Constraint Weight Schedules",
         description="Per-constraint weight schedules that override the constraint's static weight at each step.",
     )
+
+    @model_validator(mode="after")
+    def _check_plateau_with_schedules(self) -> "WeightScheduleConfig":
+        ramped = [
+            s.constraint_label
+            for s in self.constraint_weight_schedules or []
+            if s.schedule != "constant" and s.start_weight != s.end_weight
+        ]
+        if self.plateau_patience is not None and ramped:
+            raise ValueError(
+                f"plateau_patience cannot be combined with the weight schedules for {ramped}: their weight "
+                "changes across steps, so best energies from different steps are not comparable."
+            )
+        return self
