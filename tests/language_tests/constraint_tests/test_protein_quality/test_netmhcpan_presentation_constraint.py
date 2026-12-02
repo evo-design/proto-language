@@ -6,7 +6,12 @@ import pytest
 from proto_tools import NetMHCpanBinding, NetMHCpanProteinOutput, ProteinScan
 
 from proto_language.constraint import ConstraintRegistry
-from proto_language.core import Segment
+from proto_language.constraint.protein_quality.netmhcpan_presentation_constraint import (
+    NetMHCpanPresentationConfig,
+    netmhcpan_presentation_constraint,
+)
+from proto_language.core import Segment, Sequence
+from proto_language.utils import MAX_ENERGY
 
 _PATCH = "proto_language.constraint.protein_quality.netmhcpan_presentation_constraint.run_netmhcpan_protein"
 
@@ -77,6 +82,26 @@ class TestNetMHCpanPresentationConstraint:
             pytest.raises(RuntimeError, match="netMHCpan was not found"),
         ):
             constraint.evaluate()
+
+    def test_non_standard_residue_scores_worst_and_the_rest_are_scanned(self) -> None:
+        """A proposal netMHCpan cannot score soft-fails; the clean proposals still go to the tool in one call."""
+        batch = [(Sequence("MNLVPMVATVK", "protein"),), (Sequence("MNLVXMVATVK", "protein"),)]
+        with patch(_PATCH, return_value=_output()) as mock_run:
+            out = netmhcpan_presentation_constraint(batch, NetMHCpanPresentationConfig())
+
+        mock_run.assert_called_once()
+        assert mock_run.call_args.kwargs["inputs"].sequences == ["MNLVPMVATVK"]
+        assert out[0].score == pytest.approx(0.4)
+        assert out[1].score == MAX_ENERGY
+        assert "['X']" in out[1].metadata["netmhcpan_presentation_error"]
+
+    def test_all_non_standard_proposals_skip_the_tool(self) -> None:
+        """With nothing scoreable, netMHCpan is not called."""
+        with patch(_PATCH) as mock_run:
+            out = netmhcpan_presentation_constraint([(Sequence("MBLV", "protein"),)], NetMHCpanPresentationConfig())
+
+        mock_run.assert_not_called()
+        assert out[0].score == MAX_ENERGY
 
     def test_scan_count_mismatch_raises(self) -> None:
         """A scan count that disagrees with the proposal count is a tool error."""

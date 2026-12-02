@@ -28,13 +28,17 @@ Examples:
     >>> c.function_config.metric  # "binding_propensity"
 """
 
+import logging
 from typing import Literal
 
 from proto_tools import NetMHCpanProteinConfig, NetMHCpanProteinInput, run_netmhcpan_protein
 
 from proto_language.constraint.constraint_registry import constraint
-from proto_language.core import ConstraintOutput, Sequence
+from proto_language.core import PROTEIN_AMINO_ACIDS, ConstraintOutput, Sequence
+from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import BaseConfig, ConfigField
+
+logger = logging.getLogger(__name__)
 
 
 class NetMHCpanPresentationConfig(BaseConfig):
@@ -85,10 +89,12 @@ def netmhcpan_presentation_constraint(
             ``strong_binder_count``, ``weak_binder_count``, ``strong_binder_fraction``,
             ``best_rank``, ``strong_binders_per_100_residues``, ``num_windows``) and
             ``strong_binders``, the strong-binder pairs (1-indexed ``position``) or ``None``.
+            A proposal with a non-standard residue gets ``MAX_ENERGY`` and
+            ``netmhcpan_presentation_error`` instead.
 
     Raises:
-        ValueError: If netMHCpan returns a different number of scans than proposals, or the
-            tool rejects a sequence (non-standard residue, shorter than the shortest peptide).
+        ValueError: If netMHCpan returns a different number of scans than it was sent, or
+            rejects a sequence shorter than the shortest peptide length.
 
     Examples:
         >>> from proto_language.core import Sequence
@@ -96,36 +102,43 @@ def netmhcpan_presentation_constraint(
         >>> out = netmhcpan_presentation_constraint([(Sequence("MKTIIALSYIFCLVFA", "protein"),)], config)
         >>> out[0].metadata["strong_binder_count"]  # strong binders across the panel
     """
-    if not input_sequences:
-        return []
-    output = run_netmhcpan_protein(
-        inputs=NetMHCpanProteinInput(sequences=[seq.sequence for (seq,) in input_sequences]),
-        config=config.netmhcpan_config,
-    )
-    if len(output.results) != len(input_sequences):
-        raise ValueError(
-            f"netmhcpan-presentation: netMHCpan returned {len(output.results)} scans for {len(input_sequences)} proteins."
-        )
+    sequences = [seq.sequence for (seq,) in input_sequences]
+    # A non-standard residue is local to its proposal: score it worst and scan the rest in one batch
+    errors: dict[int, ConstraintOutput] = {}
+    for index, sequence in enumerate(sequences):
+        invalid = sorted(set(sequence) - set(PROTEIN_AMINO_ACIDS))
+        if invalid:
+            message = f"non-standard residue(s) {invalid}; netMHCpan scores only the 20 standard amino acids"
+            logger.warning("netmhcpan-presentation: proposal %d has %s", index, message)
+            errors[index] = ConstraintOutput(score=MAX_ENERGY, metadata={"netmhcpan_presentation_error": message})
+    clean = [sequence for index, sequence in enumerate(sequences) if index not in errors]
 
-    results = []
-    for scan in output.results:
-        strong = [
-            {"peptide": b.peptide, "position": b.position, "allele": b.allele, "rank_el": b.rank_el}
-            for b in scan.bindings
-            if b.binder_class == "strong"
-        ]
-        metadata = {
-            key: scan[key]
-            for key in (
-                "binding_propensity",
-                "strong_binder_count",
-                "weak_binder_count",
-                "strong_binder_fraction",
-                "best_rank",
-                "strong_binders_per_100_residues",
+    scored = []
+    if clean:
+        output = run_netmhcpan_protein(inputs=NetMHCpanProteinInput(sequences=clean), config=config.netmhcpan_config)
+        if len(output.results) != len(clean):
+            raise ValueError(
+                f"netmhcpan-presentation: netMHCpan returned {len(output.results)} scans for {len(clean)} proteins."
             )
-        }
-        metadata["num_windows"] = scan.num_windows
-        metadata["strong_binders"] = strong or None
-        results.append(ConstraintOutput(score=float(scan[config.metric]), metadata=metadata))
-    return results
+        for scan in output.results:
+            strong = [
+                {"peptide": b.peptide, "position": b.position, "allele": b.allele, "rank_el": b.rank_el}
+                for b in scan.bindings
+                if b.binder_class == "strong"
+            ]
+            metadata = {
+                key: scan[key]
+                for key in (
+                    "binding_propensity",
+                    "strong_binder_count",
+                    "weak_binder_count",
+                    "strong_binder_fraction",
+                    "best_rank",
+                    "strong_binders_per_100_residues",
+                )
+            }
+            metadata["num_windows"] = scan.num_windows
+            metadata["strong_binders"] = strong or None
+            scored.append(ConstraintOutput(score=float(scan[config.metric]), metadata=metadata))
+    scored_iter = iter(scored)
+    return [errors[index] if index in errors else next(scored_iter) for index in range(len(sequences))]
