@@ -66,6 +66,13 @@ _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]]
             diversity_clustering=Mmseqs2ClusteringConfig(min_seq_id=0.9),
         ),
     ),
+    # Pareto ranks in the results' metadata.
+    "ga-nsga2": lambda steps: (
+        GeneticAlgorithmOptimizer,
+        GeneticAlgorithmOptimizerConfig(
+            num_results=2, population_size=4, num_generations=steps, survivor_selection="nsga2"
+        ),
+    ),
     "rejection-sampling": lambda steps: (
         RejectionSamplingOptimizer,
         RejectionSamplingOptimizerConfig(num_results=2, proposal_batch_size=4, num_samples=steps),
