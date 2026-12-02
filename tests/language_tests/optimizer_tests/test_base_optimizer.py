@@ -671,6 +671,23 @@ class TestBestPerCluster:
         assert kept == expected
         assert calls == [["AAAA", "AAAT"]]  # the failure is not clustered
 
+    def test_clusters_each_combination_of_several_varying_segments(self, monkeypatch):
+        """("AC", "G") and ("A", "CG") join to the same string but stay two candidates; the fixed segment is left out."""
+        calls = patch_clustering(monkeypatch)
+        pools = [
+            [Sequence(s, "dna") for s in ["AC", "A", "TT"]],
+            [Sequence(s, "dna") for s in ["G", "CG", "TT"]],
+            [Sequence("GGGG", "dna") for _ in range(3)],
+        ]
+        assert Optimizer._varying_keys(pools) == [("AC", "G"), ("A", "CG"), ("TT", "TT")]
+
+        kept = Optimizer._best_per_cluster(
+            pools, [0, 1, 2], [0.0, 0.1, 0.2], 2, Mmseqs2ClusteringConfig(min_seq_id=0.9)
+        )
+
+        assert calls == [["ACG", "ACG", "TTTT"]]
+        assert kept == [0, 2]  # the identical joined sequences form one cluster, TTTT another
+
     def test_rejects_mixed_sequence_types(self, monkeypatch):
         patch_clustering(monkeypatch)
         pools = [

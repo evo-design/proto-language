@@ -190,17 +190,20 @@ def _fingerprint_differences(saved: Any, current: Any, path: str = "fingerprint"
     return [f"{path}: checkpoint={repr(saved)[:80]}, program={repr(current)[:80]}"]
 
 
-def _normalized_hamming(a: str, b: str) -> float:
-    """Mismatch fraction over the longer string; length differences count as mismatches."""
-    n = max(len(a), len(b))
-    return (sum(x != y for x, y in zip(a, b, strict=False)) + abs(len(a) - len(b))) / n if n else 0.0
+def _normalized_hamming(a: tuple[str, ...], b: tuple[str, ...]) -> float:
+    """Mismatch fraction over the segments' longer lengths; length differences count as mismatches."""
+    n = sum(max(len(x), len(y)) for x, y in zip(a, b, strict=True))
+    mismatches = sum(
+        sum(p != q for p, q in zip(x, y, strict=False)) + abs(len(x) - len(y)) for x, y in zip(a, b, strict=True)
+    )
+    return mismatches / n if n else 0.0
 
 
-def _select_promoted(keys: list[str], energies: list[float], config: StagePromotionConfig) -> list[int]:
+def _select_promoted(keys: list[tuple[str, ...]], energies: list[float], config: StagePromotionConfig) -> list[int]:
     """Return pool indices to promote, in energy order.
 
     Args:
-        keys (list[str]): Per-candidate sequence key used for Hamming comparisons.
+        keys (list[tuple[str, ...]]): Per-candidate ``Optimizer._varying_keys`` key used for Hamming comparisons.
         energies (list[float]): Per-candidate stage energies (lower is better).
         config (StagePromotionConfig): Promotion settings.
 
@@ -1280,9 +1283,7 @@ class Program:
             raise ValueError(
                 f"Stage {prev_stage} pool sizes {[len(p) for p in pools]} != {len(energies)} energy scores"
             )
-        varying = [pool for pool in pools if len({str(seq) for seq in pool}) > 1]
-        keys = ["".join(str(pool[i]) for pool in varying) for i in range(len(energies))]
-        kept = _select_promoted(keys, energies, self.promotion)
+        kept = _select_promoted(Optimizer._varying_keys(pools), energies, self.promotion)
         logger.info(f"Promoting {len(kept)}/{len(energies)} candidates from stage {prev_stage + 1}")
         for seg in segments:
             seg.result_sequences = [seg.result_sequences[i] for i in kept]

@@ -468,6 +468,27 @@ class Optimizer(ABC):
         """
         return list(zip(*([seq.sequence for seq in pool] for pool in pools), strict=True))
 
+    @staticmethod
+    def _varying_keys(pools: list[list[Sequence]]) -> list[tuple[str, ...]]:
+        """Key each candidate by its sequence in every segment that varies across ``pools``.
+
+        Fixed segments never tell candidates apart, so they are left out (stage promotion's
+        ``min_hamming`` and ``diversity_clustering`` compare these keys). A key keeps one entry per
+        segment, so ``("AB", "C")`` and ``("A", "BC")`` stay distinct.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+
+        Returns:
+            list[tuple[str, ...]]: One key per candidate; all ``()`` when no segment varies.
+
+        Examples:
+            >>> Optimizer._varying_keys([[Sequence("AC"), Sequence("AC")], [Sequence("G"), Sequence("T")]])
+            >>> # [('G',), ('T',)]
+        """
+        varying = [pool for pool in pools if len({seq.sequence for seq in pool}) > 1]
+        return [tuple(pool[idx].sequence for pool in varying) for idx in range(len(pools[0]))]
+
     @classmethod
     def _first_distinct(cls, pools: list[list[Sequence]], order: list[int], limit: int | None = None) -> list[int]:
         """Walk ``order`` and keep each candidate whose key no earlier kept candidate shares.
@@ -539,13 +560,14 @@ class Optimizer(ABC):
             raise ValueError(
                 f"diversity_clustering needs one dna, rna or protein sequence type over varying segments: {sorted(types)}"
             )
-        keys = ["".join(pool[idx].sequence for pool in varying) for idx in range(len(pools[0]))]
+        keys = Optimizer._varying_keys(pools)
         feasible = [idx for idx in order if math.isfinite(energies[idx])]
         infeasible = [idx for idx in order if not math.isfinite(energies[idx])]
-        distinct = [key for key in dict.fromkeys(keys[idx] for idx in feasible) if key]
-        cluster_of = {key: key for key in ["", *distinct]}  # Empty (unset) sequences form one group
+        distinct = list(dict.fromkeys(keys[idx] for idx in feasible))
+        cluster_of = dict.fromkeys(distinct, "")
         if len(distinct) > 1:
-            output = run_mmseqs2_clustering(Mmseqs2ClusteringInput(input_sequences=distinct), clustering)
+            inputs = Mmseqs2ClusteringInput(input_sequences=["".join(key) for key in distinct])
+            output = run_mmseqs2_clustering(inputs, clustering)
             cluster_of.update(zip(distinct, (result.cluster_id for result in output.results), strict=True))
         seen: set[str] = set()
         best: list[int] = []
