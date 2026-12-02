@@ -81,6 +81,7 @@ class GeneticAlgorithmOptimizerConfig(WeightScheduleConfig):
         plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
         constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label weight schedules
             that override ``Constraint.weight`` each generation; the initial population is generation 0.
+            Requires ``survivor_selection="energy"``.
     """
 
     num_generations: int = ConfigField(
@@ -203,6 +204,9 @@ class GeneticAlgorithmOptimizerConfig(WeightScheduleConfig):
             raise ValueError("num_results cannot exceed population_size.")
         if self.parent_pair_selection == "shared_tournament" and self.parent_selection != "tournament":
             raise ValueError("parent_pair_selection='shared_tournament' requires parent_selection='tournament'.")
+        if self.constraint_weight_schedules and self.survivor_selection != "energy":
+            # Dominance and crowding are unchanged by a positive per-objective weight.
+            raise ValueError("constraint_weight_schedules requires survivor_selection='energy'.")
         return self
 
 
