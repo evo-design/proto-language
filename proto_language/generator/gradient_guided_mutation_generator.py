@@ -28,6 +28,10 @@ from proto_language.generator.generator_registry import generator
 from proto_language.utils import softmax
 from proto_language.utils.base import BaseConfig, ConfigField
 
+# A spread of estimates at or below this fraction of the largest |gradient| is float32 rounding,
+# e.g. a gradient that is constant along each position, so the draw is uniform.
+_ROUNDING_SPREAD = 8 * float(np.finfo(np.float32).eps)
+
 
 class GradientGuidedMutationGeneratorConfig(BaseConfig):
     """Configuration for gradient-guided substitution sampling.
@@ -74,8 +78,9 @@ class GradientGuidedMutationGenerator(Generator):
     sets the substitution count and fixed positions; that many substitutions at
     distinct free positions are drawn from a softmax over
     ``-estimate / (relative_temperature * std)``, where ``std`` is the spread of the estimates
-    over the allowed substitutions, so the draw does not depend on the energy's scale (a
-    uniform draw when every estimate is equal). The owning optimizer supplies its
+    over the allowed substitutions, so the draw does not depend on the energy's scale. The draw
+    is uniform when the spread is at float32 rounding level relative to the largest gradient
+    entry, which includes every estimate being equal. The owning optimizer supplies its
     constraints via ``_bind_constraints``; non-differentiable ones are ignored.
 
     Unlike the ``temperature`` of the other generators, which divides a model's log-probabilities,
@@ -181,7 +186,10 @@ class GradientGuidedMutationGenerator(Generator):
             mask[fixed, :] = True
             # Energies are bounded scores whose per-substitution changes are tiny in absolute terms.
             spread = float(np.std(estimate[~mask])) if (~mask).any() else 0.0
-            scores = -estimate / (self.config.relative_temperature * spread) if spread > 0 else np.zeros_like(estimate)
+            if spread > _ROUNDING_SPREAD * float(np.abs(grad).max()):
+                scores = -estimate / (self.config.relative_temperature * spread)
+            else:
+                scores = np.zeros_like(estimate)
             seq_list = list(proposal.sequence)
             for _ in range(masked_seq.count(MASK_TOKEN)):
                 probs = softmax(np.where(mask, -np.inf, scores).reshape(1, -1))[0]

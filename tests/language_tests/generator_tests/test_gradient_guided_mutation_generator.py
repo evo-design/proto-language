@@ -62,6 +62,22 @@ def test_temperature_is_relative_to_the_estimate_spread() -> None:
         assert seg.proposal_sequences[0].sequence == "AAWAA"
 
 
+def test_rounding_level_spread_draws_uniformly() -> None:
+    # A gradient constant along each position estimates every substitution as no change; a 1e-12
+    # perturbation at A3W is float32 rounding next to 5.0, so it must not decide the draw.
+    seg = Segment(sequence="AAAAA", sequence_type="protein")
+    weights = np.full((5, len(seg.ordered_vocab())), 5.0)
+    weights[2, seg.ordered_vocab().index("W")] -= 1e-12
+    seg, gen = _make(weights=weights)
+    draws = []
+    for _ in range(200):
+        seg.proposal_sequences[0].sequence = "AAAAA"
+        gen.sample()
+        draws.append(seg.proposal_sequences[0].sequence)
+    assert draws.count("AAWAA") < 20  # uniform gives ~2 of 200; greedy on the noise gives 200
+    assert len(set(draws)) > 50
+
+
 def test_old_temperature_field_is_rejected() -> None:
     # The field was renamed when its units changed, so a config written for raw units fails loudly.
     with pytest.raises(ValidationError, match="temperature"):
