@@ -68,6 +68,7 @@ class TestNetMHCpanPresentationConstraint:
         assert call["config"].alleles == ["HLA-A02:01", "HLA-B07:02"]
         data = segment.proposal_sequences[0]._constraints_metadata["netmhcpan_presentation_constraint"]["data"]
         assert data["strong_binder_count"] == 1
+        assert data["best_rank"] == pytest.approx(0.1)
         assert data["num_windows"] == 3
         assert data["strong_binders"] == [
             {"peptide": "NLVPMVATV", "position": 1, "allele": "HLA-A02:01", "rank_el": 0.1}

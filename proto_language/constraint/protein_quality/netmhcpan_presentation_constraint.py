@@ -83,14 +83,11 @@ def netmhcpan_presentation_constraint(
         config (NetMHCpanPresentationConfig): Scored metric and netMHCpan scan settings.
 
     Returns:
-        list[ConstraintOutput]: One per proposal. ``score`` is the configured metric in
-            ``[0, 1]``, 0.0 when no window-allele pair is predicted to bind. ``metadata``
-            carries netMHCpan's per-protein summaries (``binding_propensity``,
-            ``strong_binder_count``, ``weak_binder_count``, ``strong_binder_fraction``,
-            ``best_rank``, ``strong_binders_per_100_residues``, ``num_windows``) and
-            ``strong_binders``, the strong-binder pairs (1-indexed ``position``) or ``None``.
-            A proposal with a non-standard residue gets ``MAX_ENERGY`` and
-            ``netmhcpan_presentation_error`` instead.
+        list[ConstraintOutput]: One per proposal. ``score`` is the configured metric, 0.0 when
+            no window-allele pair is predicted to bind. ``metadata`` carries netMHCpan's
+            per-protein summary metrics plus ``num_windows`` and ``strong_binders`` (strong-binder
+            pairs with 1-indexed ``position``, or ``None``). A proposal with a non-standard
+            residue gets ``MAX_ENERGY`` and ``netmhcpan_presentation_error`` instead.
 
     Raises:
         ValueError: If netMHCpan returns a different number of scans than it was sent, or
@@ -126,19 +123,7 @@ def netmhcpan_presentation_constraint(
                 for b in scan.bindings
                 if b.binder_class == "strong"
             ]
-            metadata = {
-                key: scan[key]
-                for key in (
-                    "binding_propensity",
-                    "strong_binder_count",
-                    "weak_binder_count",
-                    "strong_binder_fraction",
-                    "best_rank",
-                    "strong_binders_per_100_residues",
-                )
-            }
-            metadata["num_windows"] = scan.num_windows
-            metadata["strong_binders"] = strong or None
+            metadata = {**dict(scan.items()), "num_windows": scan.num_windows, "strong_binders": strong or None}
             scored.append(ConstraintOutput(score=float(scan[config.metric]), metadata=metadata))
     scored_iter = iter(scored)
     return [errors[index] if index in errors else next(scored_iter) for index in range(len(sequences))]
