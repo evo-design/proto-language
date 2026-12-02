@@ -37,7 +37,7 @@ The `Optimizer` ABC requires two abstract methods: `__init__` and `run`.
 - **`__init__`**: Takes `constructs`, `generators`, `constraints`, plus config. Stores `self.config = config` before calling `super().__init__()`, which runs `_validate_optimizer()`.
 - **`run`**: Executes the optimization loop. Modifies segments' `result_sequences` and `proposal_sequences`.
 
-**Note**: Subclass `__init__` signatures take `config` as a single parameter and unpack it into the ABC's individual parameters via `super().__init__()`. Pass `seed=config.seed`. `Optimizer.seed` is a property backed by `config.seed`; `Program(seed=…)` derives child seeds that overwrite each optimizer's `config.seed` at init. Never pass `seed_per_item` to proto-tools; it derives per-item seeds itself for `seed_sensitive=True` iterable tools.
+**Note**: Subclass `__init__` signatures take `config` as a single parameter and unpack it into the ABC's individual parameters via `super().__init__()`. Pass `seed=config.seed`. `Optimizer.seed` is a property backed by `config.seed`; `Program(seed=…)` derives child seeds that overwrite each optimizer's `config.seed` at init. Pass one seed per proto-tools call and never derive per-item seeds; proto-tools seeds a `stochastic=True` tool once per execution (see `notes/seeding.md` and `proto-tools/notes/seeding.md`).
 
 ## Dual-Pool Architecture
 
@@ -79,6 +79,9 @@ Aggregate score = weighted sum/product of scoring constraint results
 | `_save_progress_snapshot(step)` | Save current state to `self.history` |
 | `_validate_optimizer()` | Comprehensive validation (called in `__init__`) |
 | `_prepare_run()` | Reset history, prepare for fresh run |
+| `_should_stop()` | Call after each completed iteration except the last; when True (deadline or plateau), save a final snapshot with `_save_progress_snapshot` (it records `stop_reason`) and `break`. Set `_supports_early_stop = True` on the class to opt in, otherwise the deadline is only checked between stages |
+| `_maybe_checkpoint(iteration, last=...)` | Call at the end of each iteration that did not stop (after the `_should_stop()` break). To support `config.checkpoint_interval`, set `_mid_stage_checkpoint_refusal = None`, save any run state beyond the shared pools/energies/history/seed streams in `_extra_mid_stage_state()` / `_restore_extra_mid_stage_state()`, and when `self._resume_state` is set, call `_restore_mid_stage_state()` after `_prepare_run()` instead of the initial scoring and continue at the returned iteration + 1 (MCMC, GA, rejection sampling). Otherwise give the class a `_mid_stage_checkpoint_refusal` reason |
+| `_scheduled_weights(step)` / `_reweight_energies(population, energies, step)` | For a config that inherits `WeightScheduleConfig` (per-constraint `constraint_weight_schedules`): wrap the proposal generation and scoring of step `step` (step 0 for the starting state) in one `with self._scheduled_weights(step):` block, with snapshots and checkpoints outside it, and inside it, before comparing candidates kept from earlier steps with new proposals, shift their energies to the step's weights with `_reweight_energies` (exact, from their constraint metadata; MCMC, GA, CMA-ES, MAP-Elites). An unknown or filter label raises at construction, and `plateau_patience` is refused with a schedule whose weight changes |
 | `_capture_initial_state()` | Snapshot state before run (for multi-run) |
 | `_restore_initial_state()` | Restore to captured state |
 
@@ -101,8 +104,9 @@ Summary of the workflow:
 | `config` | `Type[BaseModel]` | Yes | Pydantic config class |
 | `description` | `str` | Yes | What this optimizer does |
 | `uses_gpu` | `bool` | No | Default `False`. Set `True` if the optimizer requires GPU resources |
+| `tools_called` | `list[str] \| None` | No | Default `None` (none). proto-tools keys the optimizer calls itself, beyond its constraints' and generators' (e.g. cycling's structure predictors) |
 | `targets_single_segment` | `bool` | No | Default `False`. Set `True` for optimizers that operate on one segment (BeamSearch, Cycling, Gradient) |
-| `compatible_generators` | `list[str] \| None` | No | Default `None` (all unclaimed generators). Restrict to specific generator keys |
+| `compatible_generators` | `list[str] \| None` | No | Default `None` (any generator). Restrict to specific generator keys |
 | `required_constraint_mode` | `"discrete" \| "gradient" \| None` | No | Default `None`. `"gradient"` accepts `gradient`/`dual` constraints; `"discrete"` accepts `discrete`/`dual` |
 
 ## Single-Segment Optimizers
@@ -161,7 +165,8 @@ Copy this and check off as you go:
 - [ ] `_update_results()` implements correct selection logic
 - [ ] Export chain updated: `optimizer/__init__.py`
 - [ ] Tests cover: init, config validation, run, score improvement, history, filter constraints
-- [ ] Tests pass: `pytest tests/language_tests/optimizer_tests/ --cpu-only -x`
+- [ ] Tests pass without tool envs: `pytest tests/language_tests/optimizer_tests/ --cpu-only --no-envs -x`
+- [ ] Repo-wide checks pass (CI runs them; the component's test folder does not): `pytest tests/test_codebase_consistency.py tests/test_schema_metadata.py tests/test_docstring_consistency.py --cpu-only` and `python .github/scripts/validate_exports.py`
 - [ ] Lint passes: `ruff check proto_language/optimizer/`
 - [ ] Type check passes: `mypy proto_language/optimizer/`
 

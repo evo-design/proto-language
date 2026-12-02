@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from proto_language.constraint.constraint_registry import ConstraintSpec
 from proto_language.core import Optimizer
 from proto_language.utils.base import BaseRegistry, BaseSpec
 
@@ -23,12 +24,17 @@ class OptimizerSpec(BaseSpec):
         description (str): Short description of the optimizer.
         uses_gpu (bool): Whether this component requires GPU resources.
         config_model (type[BaseModel]): Pydantic model class for the component configuration.
+        tools_called (list[str]): Tool keys the optimizer itself calls, besides its constraints' and generators'.
         targets_single_segment (bool): Whether this optimizer operates on a single segment at a time.
-        compatible_generators (list[str] | None): Generator keys this optimizer accepts. None means all unclaimed generators.
+        compatible_generators (list[str] | None): Generator keys this optimizer accepts. None means any generator.
         required_constraint_mode (Literal["discrete", "gradient"] | None): If set, all constraints must support this mode.
         optimizer_class (type[Optimizer]): Optimizer subclass implementing the optimization logic.
     """
 
+    tools_called: list[str] = Field(
+        title="Tools Called",
+        description="Tool keys the optimizer itself calls (e.g. 'boltz2-prediction'), beyond its components'",
+    )
     targets_single_segment: bool = Field(
         default=False,
         title="Targets Single Segment",
@@ -37,7 +43,7 @@ class OptimizerSpec(BaseSpec):
     compatible_generators: list[str] | None = Field(
         default=None,
         title="Compatible Generators",
-        description="Generator registry keys this optimizer accepts; None accepts any unclaimed generator.",
+        description="Generator registry keys this optimizer accepts; None accepts any generator.",
     )
     required_constraint_mode: Literal["discrete", "gradient"] | None = Field(
         default=None,
@@ -51,6 +57,32 @@ class OptimizerSpec(BaseSpec):
         title="Optimizer Class",
         description="Concrete Optimizer subclass implementing this optimizer's algorithm.",
     )
+
+
+def constraint_incompatibility(optimizer: OptimizerSpec, constraint: ConstraintSpec) -> str | None:
+    """Return why a registered constraint cannot pair with a registered optimizer, or None if it can.
+
+    Args:
+        optimizer (OptimizerSpec): Optimizer spec.
+        constraint (ConstraintSpec): Constraint spec.
+
+    Returns:
+        str | None: Human-readable reason, or None when compatible.
+    """
+    from proto_language.optimizer.constraint_compiler.compiler import gradient_support_for_constraint_spec
+
+    mode = optimizer.required_constraint_mode
+    if (
+        mode is not None
+        and constraint.mode not in (mode, "dual")
+        and not (mode == "gradient" and gradient_support_for_constraint_spec(constraint) is not None)
+    ):
+        return f"does not support {mode} evaluation, required by {optimizer.label}"
+    if optimizer.compatible_generators is not None:
+        excluded = [g for g in constraint.requires_generators or [] if g not in optimizer.compatible_generators]
+        if excluded:
+            return f"requires the {', '.join(excluded)} generator, which {optimizer.label} does not accept"
+    return None
 
 
 class OptimizerRegistry(BaseRegistry[OptimizerSpec]):
@@ -112,6 +144,7 @@ class OptimizerRegistry(BaseRegistry[OptimizerSpec]):
         config: type[BaseModel],
         description: str,
         uses_gpu: bool = False,
+        tools_called: list[str] | None = None,
         targets_single_segment: bool = False,
         compatible_generators: list[str] | None = None,
         required_constraint_mode: Literal["discrete", "gradient"] | None = None,
@@ -127,9 +160,11 @@ class OptimizerRegistry(BaseRegistry[OptimizerSpec]):
             config (type[BaseModel]): Pydantic model class for configuration validation
             description (str): Readable description
             uses_gpu (bool): If True, optimizer requires GPU for computation
+            tools_called (list[str] | None): Tool keys the optimizer itself calls, besides those of
+                its constraints and generators (e.g. a structure predictor in its own loop).
             targets_single_segment (bool): If True, optimizer operates on a single target segment
             compatible_generators (list[str] | None): Generator keys this optimizer accepts.
-                None means all unclaimed generators.
+                None means any generator.
             required_constraint_mode (Literal["discrete", "gradient"] | None): If set, all
                 constraints must support this mode. Enforced at optimizer construction.
 
@@ -160,6 +195,7 @@ class OptimizerRegistry(BaseRegistry[OptimizerSpec]):
                 config_model=config,
                 optimizer_class=optimizer_class,
                 uses_gpu=uses_gpu,
+                tools_called=tools_called or [],
                 targets_single_segment=targets_single_segment,
                 compatible_generators=compatible_generators,
                 required_constraint_mode=required_constraint_mode,

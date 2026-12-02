@@ -21,22 +21,26 @@ import logging
 import math
 from typing import Any
 
-import numpy as np
 from proto_tools import (
     PARADE_CELL_TYPES,
     ParadeActivityConfig,
     ParadeActivityInput,
+    ParadeActivityTerm,
     ParadeCellType,
     ParadeConstructType,
     ParadeGradientConfig,
     ParadeGradientInput,
-    ParadeGradientLossTerm,
     run_parade_activity,
     run_parade_gradient,
 )
+from proto_tools.utils import NucleotideSequenceLogits
 from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.rna_expression.parade_utils import (
+    batch_parade_logits,
+    compose_parade_objective,
+)
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils import MAX_ENERGY, MIN_ENERGY, sigmoid_score
@@ -167,103 +171,67 @@ def parade_utr_specificity_gradient_backward(
             "PARADE gradient temperature must be finite and at least the smallest positive normal float32 value "
             f"({_MIN_FLOAT32_NORMAL}); got {effective_temperature!r}."
         )
-    grouped_logits: dict[int, list[tuple[int, list[list[float]]]]] = {}
-    for proposal_idx, (seq,) in enumerate(input_sequences):
-        logits = seq.logits
-        assert logits is not None  # noqa: S101 -- the requires_logits input slot guarantees it
-        logits_array = np.asarray(logits, dtype=float)
-        expected_vocab = ["A", "C", "G", "T" if seq.sequence_type == "dna" else "U"]
-        actual_vocab = seq.ordered_vocab()
-        if actual_vocab != expected_vocab or logits_array.ndim != 2 or logits_array.shape != (len(seq.sequence), 4):
-            raise ValueError(
-                "PARADE requires canonical DNA/RNA logits with shape (L, 4), "
-                "where L matches the sequence length, in A,C,G,T/U order; "
-                f"got shape {logits_array.shape} with vocabulary {actual_vocab}."
-            )
-        grouped_logits.setdefault(logits_array.shape[0], []).append((proposal_idx, logits_array.tolist()))
-
     results: list[GradientConstraintOutput | None] = [None] * len(input_sequences)
-    for same_length_logits in grouped_logits.values():
-        for start in range(0, len(same_length_logits), config.batch_size):
-            batch = same_length_logits[start : start + config.batch_size]
-            output = run_parade_gradient(
-                ParadeGradientInput(
-                    logits=[proposal_logits for _, proposal_logits in batch], temperature=effective_temperature
-                ),
-                ParadeGradientConfig(
-                    construct_type=config.construct_type,
-                    loss_terms=[
-                        ParadeGradientLossTerm(
-                            cell_type=config.on_target,
-                            direction="max",
-                            weight=0.5,
-                            sigmoid_center=config.sigmoid_center,
-                            sigmoid_scale=config.sigmoid_scale,
-                        ),
-                        ParadeGradientLossTerm(
-                            cell_type=config.off_target,
-                            direction="min",
-                            weight=0.5,
-                            sigmoid_center=config.sigmoid_center,
-                            sigmoid_scale=config.sigmoid_scale,
-                        ),
-                    ],
-                    compute_gradient=True,
-                    device=config.device,
-                    soft=soft,
-                    hard=hard,
-                ),
+    for batch in batch_parade_logits(input_sequences, config.batch_size):
+        output = run_parade_gradient(
+            ParadeGradientInput(
+                inputs=[NucleotideSequenceLogits(proposal_logits) for _, proposal_logits in batch],
+                temperature=effective_temperature,
+            ),
+            ParadeGradientConfig(
+                construct_type=config.construct_type,
+                gradient_terms=[
+                    ParadeActivityTerm(cell_type=config.on_target),
+                    ParadeActivityTerm(cell_type=config.off_target),
+                ],
+                compute_gradient=True,
+                device=config.device,
+                soft=soft,
+                hard=hard,
+            ),
+        )
+        if len(output.results) != len(batch):
+            raise ValueError(
+                "PARADE gradient output cardinality mismatch: "
+                f"expected {len(batch)}, got {len(output.results)} results."
             )
-            assert output.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
-            if len(output.gradient) != len(batch) or len(output.sample_metrics) != len(batch):
+        for (proposal_idx, proposal_logits), result in zip(batch, output.results, strict=True):
+            sample_loss, gradient_array, sample_metrics = compose_parade_objective(
+                result,
+                [(config.on_target, "max", 0.5), (config.off_target, "min", 0.5)],
+                sigmoid_center=config.sigmoid_center,
+                sigmoid_scale=config.sigmoid_scale,
+                label="specificity",
+                proposal_idx=proposal_idx,
+            )
+            expected_gradient_shape = (len(proposal_logits), 4)
+            if gradient_array.shape != expected_gradient_shape:
                 raise ValueError(
-                    "PARADE gradient output cardinality mismatch: "
-                    f"expected {len(batch)}, got {len(output.gradient)} gradients and "
-                    f"{len(output.sample_metrics)} sample metrics."
+                    "PARADE returned a specificity gradient with shape "
+                    f"{gradient_array.shape} for proposal {proposal_idx}; expected {expected_gradient_shape}."
                 )
-            for (proposal_idx, proposal_logits), gradient, sample_metrics in zip(
-                batch, output.gradient, output.sample_metrics, strict=True
-            ):
-                sample_loss = float(sample_metrics["loss"])
-                gradient_array = np.asarray(gradient, dtype=np.float64)
-                expected_gradient_shape = (len(proposal_logits), 4)
-                if gradient_array.shape != expected_gradient_shape:
-                    raise ValueError(
-                        "PARADE returned a specificity gradient with shape "
-                        f"{gradient_array.shape} for proposal {proposal_idx}; expected {expected_gradient_shape}."
-                    )
-                if not math.isfinite(sample_loss):
-                    raise ValueError(
-                        f"PARADE returned non-finite specificity loss {sample_loss!r} for proposal {proposal_idx}."
-                    )
-                if not np.isfinite(gradient_array).all():
-                    raise ValueError(f"PARADE returned a non-finite specificity gradient for proposal {proposal_idx}.")
-                on_activity = float(sample_metrics[config.on_target])
-                off_activity = float(sample_metrics[config.off_target])
-                specificity = on_activity - off_activity
-                if not all(math.isfinite(value) for value in (on_activity, off_activity, specificity)):
-                    raise ValueError(
-                        "PARADE returned non-finite gradient specificity activities for proposal "
-                        f"{proposal_idx}: {config.on_target}={on_activity!r}, "
-                        f"{config.off_target}={off_activity!r}."
-                    )
-                sample_data = dict(sample_metrics.items())
-                loss_terms = getattr(sample_metrics, "loss_terms", None)
-                if loss_terms:
-                    sample_data["loss_terms"] = loss_terms
-                results[proposal_idx] = GradientConstraintOutput(
-                    gradient=(gradient_array,),
-                    loss=sample_loss,
-                    metrics={
-                        **sample_data,
-                        "on_target": config.on_target,
-                        "off_target": config.off_target,
-                        "on_activity": on_activity,
-                        "off_activity": off_activity,
-                        "specificity": specificity,
-                        "parade_loss": sample_loss,
-                    },
+            on_activity = float(sample_metrics[config.on_target])
+            off_activity = float(sample_metrics[config.off_target])
+            specificity = on_activity - off_activity
+            if not math.isfinite(specificity):
+                raise ValueError(
+                    "PARADE returned non-finite gradient specificity activities for proposal "
+                    f"{proposal_idx}: {config.on_target}={on_activity!r}, "
+                    f"{config.off_target}={off_activity!r}."
                 )
+            results[proposal_idx] = GradientConstraintOutput(
+                gradient=(gradient_array,),
+                loss=sample_loss,
+                metrics={
+                    **sample_metrics,
+                    "on_target": config.on_target,
+                    "off_target": config.off_target,
+                    "on_activity": on_activity,
+                    "off_activity": off_activity,
+                    "specificity": specificity,
+                    "parade_loss": sample_loss,
+                },
+            )
 
     assert all(result is not None for result in results)  # noqa: S101 -- every prepared proposal is assigned above
     return [result for result in results if result is not None]

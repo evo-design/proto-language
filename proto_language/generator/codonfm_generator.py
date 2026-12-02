@@ -1,4 +1,15 @@
-"""CodonFM (Encodon) generator for coding-sequence mutation via masked-codon resampling."""
+"""CodonFM (Encodon) generator for coding-sequence mutation via masked-codon resampling.
+
+Provides ``CodonFMGenerator``, a starting-sequence generator that masks a subset of
+codons in an existing coding sequence and resamples them from Encodon, preserving length.
+
+Examples:
+    >>> from proto_language.core import Segment
+    >>> from proto_language.generator import CodonFMGenerator, CodonFMGeneratorConfig
+    >>> gen = CodonFMGenerator(CodonFMGeneratorConfig(model_checkpoint="encodon_80m", temperature=1.0))
+    >>> gen.assign(Segment(sequence="ATG" * 10, sequence_type="dna"))
+    >>> gen.input_type.value  # 'starting_sequence'
+"""
 
 from typing import final
 

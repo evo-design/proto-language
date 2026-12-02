@@ -9,26 +9,31 @@ one ESMFold backward call per proposal.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
 from proto_tools import Complex, predict_structures
 from proto_tools.tools.structure_prediction.esmfold import (
     ESMFoldConfig,
+    ESMFoldGradientCandidate,
     ESMFoldGradientConfig,
     ESMFoldGradientInput,
     run_esmfold_gradient,
 )
-from pydantic import ValidationError
 
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
-    PAE_MAXIMUM,
     structure_pae_constraint,
     structure_plddt_constraint,
     structure_ptm_constraint,
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import (
+    AUTO_STRUCTURE_TOOL,
+    PAE_MAXIMUM,
     StructureBasedConstraintConfig,
+    gradient_structure_tool,
+    predictor_config,
 )
 from proto_language.core import Constraint, Segment
 from proto_language.core.sequence import PROTEIN_AMINO_ACIDS
@@ -38,6 +43,7 @@ from proto_language.optimizer.constraint_compiler.base import (
     GradientProvider,
     GradientProviderOutput,
     _sum_weights_by_objective_key,
+    parse_constraint_config,
     raise_for_failed_tool_output,
 )
 from proto_language.utils import MAX_ENERGY
@@ -84,7 +90,7 @@ class ESMFoldGradientProvider(GradientProvider):
         step: int,
         effective_weight: EffectiveWeight,
     ) -> GradientProviderOutput:
-        """Run one weighted ESMFold backward pass per proposal."""
+        """Run one ESMFold pass per proposal and compose its terms into the weighted loss."""
         loss_weights = _sum_weights_by_objective_key(
             (compiled.objective_key, effective_weight(compiled.constraint, step)) for compiled in self.constraints
         )
@@ -103,40 +109,60 @@ class ESMFoldGradientProvider(GradientProvider):
                 continue
 
             chains = _proposal_chains(self.inputs, self.target_segment, proposal_idx)
+            active = [key for key, weight in loss_weights.items() if weight != 0.0]
             output = run_esmfold_gradient(
                 ESMFoldGradientInput(
-                    logits=target_seq.logits.tolist(),
+                    inputs=[
+                        ESMFoldGradientCandidate(
+                            logits=target_seq.logits.tolist(),
+                            chains=chains,
+                            target_chain_indices=target_chain_indices,
+                        )
+                    ],
                     temperature=temperature,
-                    chains=chains,
-                    target_chain_indices=target_chain_indices,
                 ),
-                ESMFoldGradientConfig(
-                    **self.config.model_dump(),
-                    loss_weights=loss_weights,
-                    soft=soft,
-                    hard=hard,
-                    compute_gradient=True,
+                # Objective keys are term catalog names, which the config resolves to term instances.
+                ESMFoldGradientConfig.model_validate(
+                    {
+                        **self.config.model_dump(),
+                        "gradient_terms": active,
+                        "soft": soft,
+                        "hard": hard,
+                        "compute_gradient": True,
+                    }
                 ),
             )
             raise_for_failed_tool_output(output, "ESMFold gradient")
-            if output.gradient is None:
-                raise RuntimeError("ESMFold compute_gradient=True must populate output.gradient.")
-
-            gradients.append(np.array(output.gradient, dtype=np.float64))
-            losses.append(output.loss)
+            (result,) = output.results
+            metrics = _metrics_with_losses(result.metrics)
+            # Score, loss and gradient all come from the term, so they agree and cannot go missing.
+            metrics.update(
+                {
+                    f"loss_{key}": _loss_value(key, term.term_value)
+                    for key, term in zip(active, result.terms, strict=True)
+                }
+            )
+            group_loss = sum(loss_weights[key] * metrics[f"loss_{key}"] for key in active)
+            gradient = np.zeros_like(target_seq.logits, dtype=np.float64)
+            for key, term in zip(active, result.terms, strict=True):
+                if term.gradient is None:
+                    raise RuntimeError("ESMFold compute_gradient=True must return a gradient for every term.")
+                gradient += loss_weights[key] * _loss_slope(key, term.term_value) * np.asarray(term.gradient)
+            gradients.append(gradient)
+            losses.append(group_loss)
 
             for compiled in self.constraints:
-                score = _term_score(output.metrics, compiled.objective_key, output.loss)
+                score = _term_score(metrics, compiled.objective_key, group_loss)
                 metadata = _constraint_metadata(
-                    output.metrics,
-                    output_structure=output.structure,
+                    metrics,
+                    output_structure=result.structure,
                     objective_key=compiled.objective_key,
                     output_loss=score,
-                    group_loss=output.loss,
+                    group_loss=group_loss,
                 )
                 compiled.constraint._write_constraint_metadata(proposal_idx, score, metadata)
 
-            self.target_segment.proposal_sequences[proposal_idx].structure = output.structure
+            self.target_segment.proposal_sequences[proposal_idx].structure = result.structure
 
         return GradientProviderOutput(label=self.label, gradients=gradients, losses=losses)
 
@@ -151,7 +177,7 @@ def objective_key_for_constraint(constraint: Constraint) -> str | None:
 def unsupported_gradient_reason(constraint: Constraint) -> str | None:
     """Return targeted errors for ESMFold structure constraints outside v1 support."""
     config = config_for_constraint(constraint)
-    if config is not None and config.structure_tool == "esmfold":
+    if config is not None and gradient_structure_tool(config.structure_tool) == "esmfold":
         return (
             f"Constraint '{constraint.label}' with structure_tool='esmfold' is not differentiable in this compiler; "
             "supported ESMFold confidence gradients are structure-plddt, structure-ptm, and structure-pae."
@@ -159,23 +185,42 @@ def unsupported_gradient_reason(constraint: Constraint) -> str | None:
     return None
 
 
-def config_for_constraint(
-    constraint: Constraint,
-    *,
-    strict: bool = False,
-) -> StructureBasedConstraintConfig | None:
-    """Parse a constraint's structure config into the canonical config model."""
-    config = constraint.function_config
-    if isinstance(config, StructureBasedConstraintConfig):
-        return config
-    if isinstance(config, dict):
-        try:
-            return StructureBasedConstraintConfig(**config)
-        except (TypeError, ValidationError):
-            if strict:
-                raise
-            return None
-    return None
+def config_for_constraint(constraint: Constraint, *, strict: bool = False) -> StructureBasedConstraintConfig | None:
+    """Parse a constraint's structure config (``parse_constraint_config``); ``strict`` re-raises parse errors."""
+    return parse_constraint_config(constraint, StructureBasedConstraintConfig, strict=strict)
+
+
+@contextmanager
+def pin_auto_structure_tool(constraints: list[Constraint]) -> Iterator[None]:
+    """Temporarily fix ``structure_tool="auto"`` ESMFold confidence constraints to the gradient predictor.
+
+    A compiled constraint is both scored and differentiated by its gradient backend, so the gradient loss
+    equals the forward score; ``"auto"`` would otherwise score some calls with a different predictor.
+    Configs are updated in place (``Constraint.function_config`` is read-only) and restored on exit, so
+    other optimizers and exports reusing the constraint still see ``"auto"``.
+
+    Args:
+        constraints (list[Constraint]): Constraints whose ``"auto"`` configs are pinned.
+    """
+    pinned: list[StructureBasedConstraintConfig | dict[str, Any]] = []
+    for constraint in constraints:
+        config = constraint.function_config
+        if objective_key_for_constraint(constraint) is None:
+            continue
+        if isinstance(config, StructureBasedConstraintConfig) and config.structure_tool == AUTO_STRUCTURE_TOOL:
+            config.structure_tool = "esmfold"  # gradient_structure_tool("auto")
+            pinned.append(config)
+        elif isinstance(config, dict) and config.get("structure_tool", AUTO_STRUCTURE_TOOL) == AUTO_STRUCTURE_TOOL:
+            config["structure_tool"] = gradient_structure_tool(AUTO_STRUCTURE_TOOL)
+            pinned.append(config)
+    try:
+        yield
+    finally:
+        for config in pinned:
+            if isinstance(config, dict):
+                config["structure_tool"] = AUTO_STRUCTURE_TOOL
+            else:
+                config.structure_tool = "auto"
 
 
 def missing_config_message(constraint: Constraint) -> str:
@@ -189,7 +234,7 @@ def validate_gradient_constraint(
     config: StructureBasedConstraintConfig,
 ) -> None:
     """Validate that an ESMFold confidence constraint can be differentiated."""
-    if config.structure_tool != "esmfold":
+    if gradient_structure_tool(config.structure_tool) != "esmfold":
         raise ValueError(
             f"Constraint '{constraint.label}' is not an ESMFold gradient constraint "
             f"(structure_tool={config.structure_tool!r})."
@@ -277,9 +322,9 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
             {"sequence": segment.proposal_sequences[proposal_idx].sequence, "entity_type": segment.sequence_type}
             for segment in inputs
         ]
-        complexes.append(Complex(chains=chains))
+        complexes.append(Complex.model_validate({"chains": chains}))
 
-    output = predict_structures(complexes, config.structure_tool, config.tool_config)
+    output = predict_structures(complexes, config.structure_tool, predictor_config(config.tool_config))
     if len(output.structures) != len(proposal_indices):
         raise ValueError(
             f"ESMFold scoring returned {len(output.structures)} structures, expected {len(proposal_indices)}."
@@ -332,6 +377,30 @@ def _decode_logits(logits: np.ndarray, vocab: list[str]) -> str:
     """Decode logits to a hard sequence using the segment vocab."""
     indices = np.asarray(logits).argmax(axis=-1)
     return "".join(vocab[int(index)] for index in indices)
+
+
+def _metrics_with_losses(metrics: dict[str, Any]) -> dict[str, Any]:
+    """Add ESMFold's confidence losses (``1 - pLDDT``, ``1 - pTM``, clipped ``pAE / 31.75``)."""
+    losses = {
+        "loss_plddt": 1.0 - metrics["avg_plddt"],
+        "loss_ptm": None if metrics.get("ptm") is None else 1.0 - metrics["ptm"],
+        "loss_pae": None if metrics.get("avg_pae") is None else min(metrics["avg_pae"] / PAE_MAXIMUM, 1.0),
+    }
+    return {**metrics, **{key: value for key, value in losses.items() if value is not None}}
+
+
+def _loss_value(objective_key: str, term_value: float) -> float:
+    """An objective's loss from its raw ESMFold term value (``1 - confidence``, or clipped ``pAE / 31.75``)."""
+    if objective_key == "pae":
+        return min(term_value / PAE_MAXIMUM, 1.0)
+    return 1.0 - term_value
+
+
+def _loss_slope(objective_key: str, term_value: float) -> float:
+    """Derivative of an objective's loss with respect to its raw ESMFold term value."""
+    if objective_key == "pae":
+        return 1.0 / PAE_MAXIMUM if term_value < PAE_MAXIMUM else 0.0
+    return -1.0
 
 
 def _constraint_metadata(

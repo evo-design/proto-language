@@ -1,10 +1,10 @@
 """Contains implementation of generic structure similarity constraints (RMSD, TM-score).
 
-supporting multiple structure prediction tools (ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, AlphaFold2).
+supporting multiple structure prediction tools (ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, RF3, AlphaFold2).
 """
 
 from logging import getLogger
-from typing import Literal
+from typing import ClassVar, Literal
 
 from proto_tools import (
     Complex,
@@ -25,7 +25,9 @@ from pydantic import field_validator, model_validator
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    predictor_config,
     resolve_metric,
+    resolve_structure_tool,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY, sigmoid_score
@@ -34,27 +36,44 @@ from proto_language.utils.base import ConfigField
 logger = getLogger(__name__)
 
 
-def _filter_pdb_by_plddt(pdb_text: str, threshold: float) -> str:
-    """Filters PDB text, keeping only residues with B-factor (pLDDT) >= threshold."""
-    if threshold <= 0:
-        return pdb_text
+def _filter_structure_by_plddt(structure: Structure, threshold: float) -> str:
+    """Drop residues whose normalized pLDDT is below ``threshold`` and return PDB text.
 
-    filtered_lines = []
-    for line in pdb_text.splitlines():
-        # PDB ATOM records: B-factor is columns 61-66 (index 60:66)
-        if line.startswith(("ATOM", "HETATM")):
-            try:
-                b_factor = float(line[60:66])
-                if b_factor >= threshold:
-                    filtered_lines.append(line)
-            except ValueError:
-                # Keep line if B-factor parsing fails to be safe
-                filtered_lines.append(line)
-        else:
-            # Keep header/footer lines
-            filtered_lines.append(line)
+    pLDDT is read through ``Structure.per_residue_plddt``, which normalizes the
+    B-factor column to 0-1 from the structure's ``b_factor_type`` (ESMFold writes
+    0-1, AlphaFold3/Boltz-2/Chai-1 write 0-100), so ``threshold`` is on the 0-1
+    scale for every predictor.
 
-    return "\n".join(filtered_lines)
+    Args:
+        structure (Structure): Predicted proposal structure with pLDDT B-factors.
+        threshold (float): Minimum per-residue pLDDT (0-1 scale) to keep a residue.
+
+    Returns:
+        str: PDB text with the low-confidence residues removed.
+
+    Raises:
+        ValueError: If the structure's B-factors do not encode pLDDT.
+    """
+    plddt = structure.per_residue_plddt
+    if plddt is None:
+        raise ValueError(
+            f"structure-tmscore: plddt_threshold={threshold} needs per-residue pLDDT, but the predicted "
+            f"structure's B-factor type is {structure.b_factor_type.value!r} (source={structure.source!r})"
+        )
+    struct = structure.gemmi_struct.clone()
+    # Same traversal and empty-residue skipping as Structure.per_residue_plddt.
+    residue_keys = [
+        (m, c, r)
+        for m, model in enumerate(struct)
+        for c, chain in enumerate(model)
+        for r, residue in enumerate(chain)
+        if len(residue) > 0
+    ]
+    drop = [key for key, value in zip(residue_keys, plddt, strict=True) if value < threshold]
+    for m, c, r in reversed(drop):
+        del struct[m][c][r]
+    struct.remove_empty_chains()
+    return struct.make_pdb_string()
 
 
 # ============================================================================
@@ -79,7 +98,11 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
     Inherits tool selection and per-tool configuration from
     ``StructureBasedConstraintConfig`` (``structure_tool``, ``esmfold_config``,
     ``esmfold2_config``, ``alphafold3_config``, ``boltz2_config``, ``chai1_config``,
-    ``protenix_config``, ``alphafold2_config``, ``alphafold2_binder_config``).
+    ``protenix_config``, ``mol1_config``, ``opendde_config``, ``opendde_v2_config``, ``rf3_config``,
+    ``alphafold2_config``). ``structure_tool="alphafold2_binder"``
+    is rejected: the AF2 binder backend designs against a fixed target and cannot
+    fold proposals or targets here. The AF2 design backends (``alphafold2_hallucination_config``,
+    ``alphafold2_fixbb_config``) are rejected for the same reason.
 
     Attributes:
         target_chains (tuple[str, ...] | Complex | None):
@@ -96,13 +119,42 @@ class StructureSimilarityConfig(StructureBasedConstraintConfig):
 
         min_target_plddt (float):
             Only used if the target structure is provided via ``target_chains``. This is
-            the minimum average pLDDT confidence score required for the folded target
-            structure. If the target is provided as a sequence and its predicted
-            structure has a confidence below this threshold, the constraint may return
-            a default/penalty score or log a warning. Default is 0.6.
+            the minimum mean pLDDT (0-1 scale; 0-100 predictor output is normalized)
+            required for the folded target structure. Evaluation raises ``ValueError``
+            if the target fold is below this threshold, or if it reports no pLDDT while
+            the threshold is above 0. Set to 0 to disable the check. Default is 0.6.
     """
 
     # Target specification (mutually exclusive):
+    _refused_tool_reasons: ClassVar[dict[str, str]] = {
+        "alphafold2_binder": (
+            "cannot fold structures for similarity scoring: the AF2 binder backend designs against a fixed "
+            "target and cannot fold proposals or targets; use 'alphafold2' or another predictor"
+        ),
+        **dict.fromkeys(
+            ("alphafold2_hallucination", "alphafold2_fixbb"),
+            "is a design backend and cannot fold targets for similarity scoring; use 'alphafold2' or another predictor",
+        ),
+    }
+
+    structure_tool: Literal[
+        "auto",
+        "esmfold",
+        "esmfold2",
+        "alphafold3",
+        "boltz2",
+        "chai1",
+        "protenix",
+        "mol1",
+        "opendde",
+        "opendde_v2",
+        "rf3",
+        "alphafold2",
+    ] = ConfigField(
+        title="Structure Prediction Tool",
+        default="auto",
+        description="Predictor that folds proposals and targets; the AF2 binder backend is refused.",
+    )
     target_chains: tuple[str, ...] | Complex | None = ConfigField(
         title="Target Chains",
         default=None,
@@ -159,7 +211,8 @@ class StructureRMSDConfig(StructureSimilarityConfig):
     ``min_target_plddt``) from ``StructureSimilarityConfig`` and tool selection
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
-    ``alphafold2_binder_config``) from ``StructureBasedConstraintConfig``.
+    ``alphafold2_binder_config``, ``alphafold2_hallucination_config``, ``alphafold2_fixbb_config``,
+    ``mol1_config``, ``opendde_config``, ``opendde_v2_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         inflection_point_angstroms (float):
@@ -211,12 +264,16 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
     ``min_target_plddt``) from ``StructureSimilarityConfig`` and tool selection
     (``structure_tool``, ``esmfold_config``, ``esmfold2_config``, ``alphafold3_config``,
     ``boltz2_config``, ``chai1_config``, ``protenix_config``, ``alphafold2_config``,
-    ``alphafold2_binder_config``) from ``StructureBasedConstraintConfig``.
+    ``alphafold2_binder_config``, ``alphafold2_hallucination_config``, ``alphafold2_fixbb_config``,
+    ``mol1_config``, ``opendde_config``, ``opendde_v2_config``, ``rf3_config``) from ``StructureBasedConstraintConfig``.
 
     Attributes:
         plddt_threshold (float | None):
-            If provided, this will first filter out atoms in the predicted structure
-            with pLDDT less than this threshold. Defaults to ``None``.
+            If provided, residues of the predicted proposal structure with pLDDT below
+            this threshold are removed before alignment. The scale is 0-1 for every
+            predictor: pLDDT is read through ``Structure.per_residue_plddt``, which
+            normalizes 0-100 outputs (AlphaFold3, Boltz-2, ...) to 0-1, matching
+            ``min_target_plddt``. Defaults to ``None``.
 
         tm_score_normalization (Literal['structure1', 'structure2', 'max', 'min', 'mean']):
             How to select or combine the two TM-scores (normalized by different structure
@@ -233,7 +290,9 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
     plddt_threshold: float | None = ConfigField(
         title="pLDDT Threshold",
         default=None,
-        description="Drop residues with pLDDT (0-100 scale, in B-factor) below this before alignment; None keeps all.",
+        description="Drop proposal residues with pLDDT (0-1 scale) below this before alignment; None keeps all.",
+        ge=0.0,
+        le=1.0,
     )
     tm_score_normalization: Literal["structure1", "structure2", "max", "min", "mean"] = ConfigField(
         title="TM-score Normalization",
@@ -249,41 +308,55 @@ class StructureTMScoreConfig(StructureSimilarityConfig):
 # ============================================================================
 
 
-def _prepare_target_structure(config: StructureSimilarityConfig) -> str | None:
-    """Resolve the target structure to a PDB string.
+def _prepare_target_structure(config: StructureSimilarityConfig) -> str:
+    """Resolve the target structure to a PDB string, folding ``target_chains`` if set.
 
-    If target is a sequence, it folds it.
+    Args:
+        config (StructureSimilarityConfig): Config holding the target source and
+            ``min_target_plddt``.
+
+    Returns:
+        str: PDB content of the target structure.
+
+    Raises:
+        ValueError: If a target folded from ``target_chains`` has mean pLDDT below
+            ``min_target_plddt``, or reports no pLDDT while ``min_target_plddt > 0``.
     """
     if config.target_structure is not None:
         if isinstance(config.target_structure, Structure):
-            return config.target_structure.structure_pdb  # type: ignore[no-any-return]
-        return Structure(structure=config.target_structure).structure_pdb  # type: ignore[no-any-return]
+            return config.target_structure.structure_pdb
+        return Structure(structure=config.target_structure).structure_pdb
 
-    if config.target_chains is not None:
-        if isinstance(config.target_chains, Complex):
-            complexes = [config.target_chains]
-        else:
-            from proto_language.core import detect_sequence_type
+    assert config.target_chains is not None  # noqa: S101 -- validate_target guarantees exactly one source
+    if isinstance(config.target_chains, Complex):
+        complexes = [config.target_chains]
+    else:
+        from proto_language.core import detect_sequence_type
 
-            chains = [{"sequence": seq, "entity_type": detect_sequence_type(seq)} for seq in config.target_chains]
-            complexes = [Complex(chains=chains)]
+        chains = [{"sequence": seq, "entity_type": detect_sequence_type(seq)} for seq in config.target_chains]
+        complexes = [Complex.model_validate({"chains": chains})]
 
-        output = predict_structures(complexes, config.structure_tool, config.tool_config)
+    tool = resolve_structure_tool(config.structure_tool, complexes)
+    output = predict_structures(complexes, tool, predictor_config(config.config_for_tool(tool)))
 
+    if config.min_target_plddt > 0:
         metrics = dict(output.structures[0].metrics.items())
         target_plddt = resolve_metric(metrics, "avg_plddt")
         if target_plddt is None:
-            logger.warning("Target fold lacks pLDDT metric; cannot apply min_target_plddt threshold.")
-            return None
+            raise ValueError(
+                f"structure similarity: {tool} target fold has no avg_plddt metric, so "
+                f"min_target_plddt={config.min_target_plddt} cannot be checked; set min_target_plddt=0 "
+                "or pass target_structure"
+            )
         # Normalize 0-100 pLDDT (e.g. AlphaFold3) to the 0-1 scale used by min_target_plddt.
         plddt_norm = target_plddt / 100.0 if target_plddt > 1.0 else target_plddt
         if plddt_norm < config.min_target_plddt:
-            logger.warning("Target fold confidence (%.2f) below threshold (%s).", plddt_norm, config.min_target_plddt)
-            return None
+            raise ValueError(
+                f"structure similarity: {tool} target fold mean pLDDT {plddt_norm:.3f} (0-1 scale) is below "
+                f"min_target_plddt={config.min_target_plddt}; lower min_target_plddt or pass target_structure"
+            )
 
-        return output.structures[0].structure_pdb  # type: ignore[no-any-return]
-
-    return None
+    return output.structures[0].structure_pdb
 
 
 @constraint(
@@ -299,6 +372,10 @@ def _prepare_target_structure(config: StructureSimilarityConfig) -> str | None:
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "mol1-prediction",
+        "opendde-prediction",
+        "opendde-v2-prediction",
+        "rf3-prediction",
         "alphafold2-prediction",
         "pymol-rmsd-alignment",
     ],
@@ -313,20 +390,23 @@ def structure_rmsd_constraint(
 
     Returns a score 0-1 (0 is perfect match). Metadata describes the predicted
     full input tuple/complex, not an individual chain.
+
+    Raises:
+        ValueError: If a target folded from ``target_chains`` fails the
+            ``min_target_plddt`` check (see ``StructureSimilarityConfig``).
     """
     # Prepare target.
     target_pdb = _prepare_target_structure(config)
-    if not target_pdb:
-        return [ConstraintOutput(score=MAX_ENERGY, metadata={"reason": "unconfident_target"}) for _ in input_sequences]
 
     # Prepare proposals.
     structure_complexes = []
     for proposal_tuple in input_sequences:
         chains = [{"sequence": s.sequence, "entity_type": s.sequence_type} for s in proposal_tuple]
-        structure_complexes.append(Complex(chains=chains))
+        structure_complexes.append(Complex.model_validate({"chains": chains}))
 
     try:
-        prediction = predict_structures(structure_complexes, config.structure_tool, config.tool_config)
+        tool = resolve_structure_tool(config.structure_tool, structure_complexes)
+        prediction = predict_structures(structure_complexes, tool, predictor_config(config.config_for_tool(tool)))
     except Exception as e:
         raise RuntimeError(
             f"structure-rmsd: {config.structure_tool} prediction failed for {len(structure_complexes)} complexes: {e}"
@@ -385,6 +465,10 @@ def _count_pdb_chains(pdb_text: str) -> int:
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "mol1-prediction",
+        "opendde-prediction",
+        "opendde-v2-prediction",
+        "rf3-prediction",
         "alphafold2-prediction",
         "tmalign-alignment",
         "usalign-alignment",
@@ -408,6 +492,11 @@ def structure_tmscore_constraint(
         input_sequences (list[Tuple[Sequence, ...]]): Mapping of segment IDs to their current sequences.
         config (StructureTMScoreConfig): Constraint configuration controlling evaluation parameters.
 
+    Raises:
+        ValueError: If a target folded from ``target_chains`` fails the
+            ``min_target_plddt`` check, or ``plddt_threshold`` is set and the
+            predicted structure carries no pLDDT B-factors.
+
     Note:
         The two raw TM-scores are combined per ``config.tm_score_normalization``
         (default: arithmetic mean of the proposal- and target-normalized scores);
@@ -416,18 +505,17 @@ def structure_tmscore_constraint(
     """
     # Prepare target.
     target_pdb = _prepare_target_structure(config)
-    if not target_pdb:
-        return [ConstraintOutput(score=MAX_ENERGY, metadata={"reason": "unconfident_target"}) for _ in input_sequences]
 
     n_target_chains = _count_pdb_chains(target_pdb)
 
     structure_complexes = []
     for proposal_tuple in input_sequences:
         chains = [{"sequence": s.sequence, "entity_type": s.sequence_type} for s in proposal_tuple]
-        structure_complexes.append(Complex(chains=chains))
+        structure_complexes.append(Complex.model_validate({"chains": chains}))
 
     try:
-        prediction = predict_structures(structure_complexes, config.structure_tool, config.tool_config)
+        tool = resolve_structure_tool(config.structure_tool, structure_complexes)
+        prediction = predict_structures(structure_complexes, tool, predictor_config(config.config_for_tool(tool)))
     except Exception as e:
         raise RuntimeError(
             f"structure-tmscore: {config.structure_tool} prediction failed for {len(structure_complexes)} complexes: {e}"
@@ -440,7 +528,7 @@ def structure_tmscore_constraint(
         # Apply pLDDT filtering at the constraint level before alignment.
         proposal_pdb = proposal_structure.structure_pdb
         if config.plddt_threshold is not None:
-            proposal_pdb = _filter_pdb_by_plddt(proposal_pdb, config.plddt_threshold)
+            proposal_pdb = _filter_structure_by_plddt(proposal_structure, config.plddt_threshold)
             if not any(line.startswith("ATOM") for line in proposal_pdb.splitlines()):
                 results.append(
                     ConstraintOutput(
@@ -456,8 +544,8 @@ def structure_tmscore_constraint(
             try:
                 _tmalign_out = run_tmalign(
                     TMalignInput(
-                        query_structure=proposal_pdb,
-                        reference_structure=target_pdb,
+                        query_structure=Structure(structure=proposal_pdb),
+                        reference_structure=Structure(structure=target_pdb),
                     ),
                     TMalignConfig(),
                 )
@@ -475,8 +563,8 @@ def structure_tmscore_constraint(
             try:
                 _usalign_out = run_usalign(
                     USalignInput(
-                        query_structure=proposal_pdb,
-                        reference_structure=target_pdb,
+                        query_structure=Structure(structure=proposal_pdb),
+                        reference_structure=Structure(structure=target_pdb),
                     ),
                     USalignConfig(),
                 )

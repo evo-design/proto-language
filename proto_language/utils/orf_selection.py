@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from proto_tools import ORF, OrfipyConfig, OrfipyInput, run_orfipy_prediction
+from proto_tools import ORF, OrfipyConfig, OrfipyInput, StartCodon, StopCodon, run_orfipy_prediction
 
 if TYPE_CHECKING:
     from proto_language.core import Sequence
 
-CANONICAL_START_CODONS = ["ATG"]
-CANONICAL_STOP_CODONS = ["TAA", "TAG", "TGA"]
+CANONICAL_START_CODONS: list[StartCodon] = ["ATG"]
+CANONICAL_STOP_CODONS: list[StopCodon] = ["TAA", "TAG", "TGA"]
 
 logger = logging.getLogger(__name__)
 

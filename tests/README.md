@@ -4,10 +4,11 @@ The test suite has two tiers:
 
 | Tier | Command | What runs | Marker |
 |------|---------|-----------|--------|
-| **Unit** | `pytest` | Fast, fully mocked, no I/O | *(none needed)* |
+| **Unit** | `pytest --cpu-only --no-envs` | Fast, fully mocked, no I/O | *(none needed)* |
 | **Integration** | `pytest --integration` | Requires external tools (MAFFT, etc.) | `@pytest.mark.integration` |
 
 - `--all` includes integration and slow tests
+- `--no-envs` skips tests that build or run a tool env (`@pytest.mark.uses_env`, applied automatically to GPU and integration tests) and fails any other test that reaches one; CI's unit run uses it
 
 ## Test Markers
 

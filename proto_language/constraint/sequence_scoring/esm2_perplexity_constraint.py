@@ -16,8 +16,14 @@ from proto_tools.tools.masked_models.esm2.esm2_gradient import (
     run_esm2_gradient,
 )
 from proto_tools.tools.masked_models.esm2.esm2_sample import ESM2_MODEL_CHECKPOINTS
+from proto_tools.utils import ProteinSequenceLogits
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.sequence_scoring.language_model_score_utils import (
+    lm_metadata,
+    lm_score,
+    scale_lm_gradient,
+)
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils import one_hot_protein_matrix
@@ -95,19 +101,9 @@ class ESM2PerplexityConfig(BaseConfig):
     )
 
 
-def _esm2_metadata(output: Any, config: ESM2PerplexityConfig, perplexity: float) -> dict[str, Any]:
+def _esm2_metadata(nll: float, metrics: dict[str, Any], config: ESM2PerplexityConfig) -> dict[str, Any]:
     """Return normalized ESM2 metadata while preserving backend metrics."""
-    metrics = output.metrics
-    return {
-        **metrics,
-        "esm2_log_likelihood": metrics.get("log_likelihood"),
-        "esm2_avg_log_likelihood": metrics.get("avg_log_likelihood"),
-        "esm2_loss": output.loss,
-        "esm2_nll": output.loss,
-        "esm2_perplexity": perplexity,
-        "esm2_score_mode": config.score_mode,
-        "esm2_model_checkpoint": config.model_checkpoint,
-    }
+    return lm_metadata("esm2", nll, metrics, score_mode=config.score_mode, model_checkpoint=config.model_checkpoint)
 
 
 def esm2_perplexity_gradient_backward(
@@ -128,34 +124,25 @@ def esm2_perplexity_gradient_backward(
         assert raw_logits is not None  # noqa: S101 -- input slot validation guarantees logits
         logits = config.logit_scale * raw_logits + bias
 
-        output = run_esm2_gradient(
-            ESM2GradientInput(logits=logits.tolist(), temperature=config.temperature),
+        (result,) = run_esm2_gradient(
+            ESM2GradientInput(inputs=[logits.tolist()], temperature=config.temperature),
             ESM2GradientConfig(
                 model_checkpoint=config.model_checkpoint,
-                use_ste=config.use_ste,
+                hard=1.0 if config.use_ste else 0.0,
                 compute_gradient=True,
                 batch_size=config.batch_size,
                 device=config.device,
             ),
-        )
-        assert output.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
-        grad = np.array(output.gradient, dtype=np.float64) * config.logit_scale
+        ).results
+        (term,) = result.terms
+        assert term.gradient is not None  # noqa: S101 -- compute_gradient=True guarantees it
+        grad = np.array(term.gradient, dtype=np.float64) * config.logit_scale
 
-        perplexity = float(np.exp(output.loss))
-        score = output.loss if config.score_mode == "nll" else perplexity
-        if config.score_mode == "ppl":
-            if not np.isfinite(perplexity):
-                raise ValueError(
-                    f"ESM2 perplexity {perplexity} is non-finite (mean NLL={output.loss}); "
-                    "cannot scale gradient for score_mode='ppl'."
-                )
-            grad = grad * perplexity
+        nll = term.term_value
+        score = lm_score(nll, config.score_mode)
+        grad = scale_lm_gradient(grad, nll, config.score_mode, "ESM2")
         results.append(
-            GradientConstraintOutput(
-                gradient=(grad,),
-                loss=score,
-                metrics=_esm2_metadata(output, config, perplexity),
-            )
+            GradientConstraintOutput(gradient=(grad,), loss=score, metrics=_esm2_metadata(nll, result.metrics, config))
         )
     return results
 
@@ -181,24 +168,22 @@ def esm2_perplexity_constraint(
     """Forward ESM2 protein scoring via masked pseudo-log-likelihood."""
     results: list[ConstraintOutput] = []
     for (binder_seq,) in input_sequences:
-        output = run_esm2_gradient(
-            ESM2GradientInput(logits=one_hot_protein_matrix(binder_seq.sequence), temperature=config.temperature),
+        (result,) = run_esm2_gradient(
+            ESM2GradientInput(
+                inputs=[ProteinSequenceLogits(one_hot_protein_matrix(binder_seq.sequence))],
+                temperature=config.temperature,
+            ),
             ESM2GradientConfig(
                 model_checkpoint=config.model_checkpoint,
-                use_ste=config.use_ste,
+                hard=1.0 if config.use_ste else 0.0,
                 compute_gradient=False,
                 batch_size=config.batch_size,
                 device=config.device,
             ),
-        )
-        perplexity = float(np.exp(output.loss))
-        score = output.loss if config.score_mode == "nll" else perplexity
-        results.append(
-            ConstraintOutput(
-                score=score,
-                metadata=_esm2_metadata(output, config, perplexity),
-            )
-        )
+        ).results
+        nll = result.terms[0].term_value
+        score = lm_score(nll, config.score_mode)
+        results.append(ConstraintOutput(score=score, metadata=_esm2_metadata(nll, result.metrics, config)))
     return results
 
 

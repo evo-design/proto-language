@@ -42,7 +42,7 @@ def collect_uniprot_data(uniprot_id: str, cluster_name: str = "UniRef50") -> dic
 
 def sample_progen2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[str, Any]]:
     """Run and store the outputs of a basic sweep over ProGen2 configurations."""
-    from proto_tools.tools.causal_models.progen2 import ProGen2Model
+    from proto_tools.tools.causal_models.progen2 import ProGen2SampleConfig, ProGen2SampleInput, run_progen2_sample
 
     model_checkpoints = [
         "progen2-medium",
@@ -58,8 +58,6 @@ def sample_progen2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[di
     for model_checkpoint in model_checkpoints:
         print(f"\tTesting ProGen2 checkpoint {model_checkpoint}...")
 
-        progen2_model = ProGen2Model(model_checkpoint)
-
         for prompt_length in prompt_lengths:
             print(f"\t\tTesting ProGen2 prompt length {prompt_length}...")
 
@@ -67,17 +65,21 @@ def sample_progen2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[di
             prompts = [uniprot_data["wt_seq"][:prompt_length]]
 
             for sample_idx in range(n_samples):
-                outputs = progen2_model(
-                    prompts,
-                    temperature=0.2,
-                    top_p=0.95,
-                    top_k=0,
-                    max_length=len(uniprot_data["wt_seq"]) + 2,
-                    truncate_at_stop=True,
-                    strip_special_tokens=True,
-                    prepend_prompt=True,
-                    device="cuda",
-                    verbose=False,
+                output = run_progen2_sample(
+                    ProGen2SampleInput(prompts=prompts),
+                    ProGen2SampleConfig(
+                        model_checkpoint=model_checkpoint,
+                        temperature=0.2,
+                        top_p=0.95,
+                        top_k=0,
+                        # The old max_length counted the prompt; the tool counts new tokens only.
+                        max_new_tokens=len(uniprot_data["wt_seq"]) + 2 - prompt_length,
+                        truncate_at_stop=True,
+                        strip_special_tokens=True,
+                        prepend_prompt=True,
+                        device="cuda",
+                        verbose=False,
+                    ),
                 )
 
                 data.append(
@@ -85,7 +87,7 @@ def sample_progen2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[di
                         "model_namespace": namespace,
                         "sample_idx": sample_idx,
                         "uniprot_id": uniprot_data["uniprot_id"],
-                        "sample_seq": outputs["sequences"][0],
+                        "sample_seq": output.sequences[0],
                     }
                 )
 
@@ -94,9 +96,7 @@ def sample_progen2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[di
 
 def sample_esm3(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[str, Any]]:
     """Mutate the existing wildtype sequence with ESM3."""
-    from proto_tools.tools.masked_models.esm3.standalone.inference import (
-        ESM3Model,
-    )
+    from proto_tools.tools.masked_models.esm3 import ESM3SampleConfig, ESM3SampleInput, run_esm3_sample
 
     mutation_fractions = [0.25, 0.5, 0.75, 1.0]
     temperatures = [0.3, 0.7]
@@ -104,7 +104,6 @@ def sample_esm3(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[
     print("Benchmarking ESM3...")
 
     model_checkpoint = "esm3_sm_open_v1"
-    esm3_model = ESM3Model(model_checkpoint=model_checkpoint)
 
     data: list[dict[str, Any]] = []  # Metadata for sampled sequences.
 
@@ -116,12 +115,15 @@ def sample_esm3(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[
             num_mutations = int(mutation_fraction * seq_len)
 
             for sample_idx in range(n_samples):
-                results = esm3_model.sample(
-                    sequences=[uniprot_data["wt_seq"]],
-                    temperature=temperature,
-                    masking_strategy=MaskingStrategy(num_mutations=num_mutations),
-                    device="cuda",
-                    verbose=False,
+                output = run_esm3_sample(
+                    ESM3SampleInput(sequences=[uniprot_data["wt_seq"]]),
+                    ESM3SampleConfig(
+                        model_checkpoint=model_checkpoint,
+                        temperature=temperature,
+                        masking_strategy=MaskingStrategy(num_mutations=num_mutations),
+                        device="cuda",
+                        verbose=False,
+                    ),
                 )
 
                 data.append(
@@ -129,7 +131,7 @@ def sample_esm3(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[
                         "model_namespace": namespace,
                         "sample_idx": sample_idx,
                         "uniprot_id": uniprot_data["uniprot_id"],
-                        "sample_seq": results[0],
+                        "sample_seq": output.sequences[0],
                     }
                 )
 
@@ -142,7 +144,10 @@ def human_codon_optimize(aa_seqs: list[str]) -> list[str]:
     from CodonTransformer.CodonPrediction import predict_dna_sequence
     from transformers import AutoTokenizer, BigBirdForMaskedLM
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    # CPU only: this model runs in the script's own process, outside proto-tools' device management.
+    # On an Exclusive_Process GPU (e.g. Sherlock) that CUDA context would block the tool workers
+    # started afterwards, such as Evo 2. The model is small, so CPU is fast enough here.
+    device = torch.device("cpu")
     tokenizer = AutoTokenizer.from_pretrained("adibvafa/CodonTransformer")
     model = BigBirdForMaskedLM.from_pretrained("adibvafa/CodonTransformer").to(device)
 
@@ -207,7 +212,7 @@ def sample_diverse_subset(sequences: list[str], k: int, kmer_size: int = 3, rand
 
 def sample_evo2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[str, Any]]:
     """Sample variation with in-context Evo 2 diversification."""
-    from proto_tools.tools.causal_models.evo2 import Evo2Model
+    from proto_tools.tools.causal_models.evo2 import Evo2SampleConfig, Evo2SampleInput, run_evo2_sample
 
     sep_sequence = "GGGGGGGG"  # Synthetic sequence that delimits generated CDSs.
     model_checkpoint = "evo2_7b"
@@ -215,8 +220,6 @@ def sample_evo2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[
     n_prompt_examples = [8, 16, 32]
 
     print("Benchmarking Evo 2...")
-
-    evo2_model = Evo2Model(model_checkpoint)
 
     # Codon-optimize and only consider sequences within 10% of the wildtype sequence length.
     wt_seq_len = len(uniprot_data["wt_seq"])
@@ -249,16 +252,21 @@ def sample_evo2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[
                 current_batch_size = min(batch_size, n_samples - i)
                 batch_prompts = [base_prompt] * current_batch_size
 
-                output = evo2_model(
-                    batch_prompts,
-                    top_k=4,
-                    temperature=temperature,
-                    device="cuda",
-                    max_new_tokens=n_tokens,
-                    force_prompt_threshold=1,
+                output = run_evo2_sample(
+                    Evo2SampleInput(prompts=batch_prompts),
+                    Evo2SampleConfig(
+                        model_checkpoint=model_checkpoint,
+                        # Return only the generated tokens: the prompt starts with the separator,
+                        # so splitting a prompt-prefixed output on it would leave nothing to translate.
+                        prepend_prompt=False,
+                        top_k=4,
+                        temperature=temperature,
+                        max_new_tokens=n_tokens,
+                        device="cuda",
+                    ),
                 )
 
-                for j, nt_seq in enumerate(output["sequences"]):
+                for j, nt_seq in enumerate(output.sequences):
                     try:
                         aa_seq = Seq(nt_seq.split(sep_sequence)[0]).translate()
                     except Bio.Data.CodonTable.TranslationError:
@@ -275,42 +283,26 @@ def sample_evo2(uniprot_data: dict[str, Any], n_samples: int = 10) -> list[dict[
     return data
 
 
-structure_cache: dict[str, str] = {}
-esmfold_model = None
+structure_cache: dict[str, dict[str, Any]] = {}
 
 
-def cached_esmfold(seq: str) -> dict[str, str]:
-    """Basic caching and lazy loading mechanism for ESMFold."""
-    global structure_cache
-    global esmfold_model
+def cached_esmfold(seq: str) -> dict[str, Any]:
+    """Fold a single-chain protein with ESMFold, caching results by sequence."""
+    from proto_tools import Complex
+    from proto_tools.tools.structure_prediction.esmfold import ESMFoldConfig, ESMFoldInput, run_esmfold
 
-    if esmfold_model is None:
-        from proto_tools.tools.structure_prediction.esmfold.inference import (
-            ESMFoldModel,
+    if seq not in structure_cache:
+        output = run_esmfold(
+            ESMFoldInput(complexes=[Complex(chains=[{"sequence": seq, "entity_type": "protein"}])]),
+            ESMFoldConfig(device="cuda"),
         )
-
-        esmfold_model = ESMFoldModel()
-
-    if seq in structure_cache:
-        results = structure_cache[seq]
-    else:
-        results = esmfold_model(
-            batch_data=[
-                {
-                    # "complex_idx": 0,
-                    "chains": [seq],
-                    "linked_seq": seq,
-                    "seq_lengths": [len(seq)],
-                    "total_residues": len(seq),
-                    "num_chains": 1,
-                }
-            ],
-            residue_idx_offset=0,
-            chain_linker=None,
-        )
-        results = results[0]
-        structure_cache[seq] = results
-    return results
+        structure = output.structures[0]
+        structure_cache[seq] = {
+            "avg_plddt": structure.metrics["avg_plddt"],
+            "ptm": structure.metrics["ptm"],
+            "pdb": structure.structure_pdb,
+        }
+    return structure_cache[seq]
 
 
 def compute_ce_aligned_rmsd(pdb_text1: str, pdb_text2: str) -> dict[str, Any]:

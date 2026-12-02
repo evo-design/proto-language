@@ -5,10 +5,13 @@ from __future__ import annotations
 from typing import Any, final
 
 from proto_tools import (
+    Chain,
     FAMPNNDesign,
     FAMPNNSampleConfig,
     FAMPNNSampleInput,
     FAMPNNStructureInput,
+    Fragment,
+    InverseFoldingStructureInput,
     Structure,
     run_fampnn_sample,
 )
@@ -16,10 +19,15 @@ from pydantic import field_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.utils.base import BaseConfig, ConfigField
+from proto_language.generator.structure_source import (
+    StructureSourceConfig,
+    check_fixed_positions_kept,
+    resolve_structure_inputs,
+)
+from proto_language.utils.base import ConfigField
 
 
-class FAMPNNGeneratorConfig(BaseConfig):
+class FAMPNNGeneratorConfig(StructureSourceConfig):
     """Configuration for FAMPNN inverse-folding generation.
 
     FAMPNN jointly designs amino-acid identities and sidechain conformations
@@ -28,8 +36,15 @@ class FAMPNNGeneratorConfig(BaseConfig):
     structure to ``proposal.structure``.
 
     Attributes:
+        structure_source (StructureSource): ``"configured_structure_inputs"`` (default) designs on
+            ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
+            structure, redesigning only ``output_chain_id`` (inferred for one-protein-chain
+            structures) with the other chains fixed. ``structure_inputs`` must then be unset.
+        proposal_fixed_positions (list[int] | None): With ``"proposal_structure"``, segment
+            positions (1-indexed) kept as they are in each proposal's structure.
         structure_inputs (list[FAMPNNStructureInput] | None): Structures and redesign selections.
-        output_chain_id (str | None): Chain whose sequence is written to the segment.
+        output_chain_id (str | None): Chain whose sequence is written to the segment; with
+            ``"proposal_structure"``, the one chain redesigned.
         model_variant (str): FAMPNN checkpoint variant used for design.
         temperature (float): Sampling temperature for amino-acid design.
         batch_size (int): Number of sequences processed together on GPU.
@@ -118,7 +133,7 @@ class FAMPNNGeneratorConfig(BaseConfig):
     @field_validator("structure_inputs", mode="before")
     @classmethod
     def normalize_structure_inputs(cls, value: Any) -> Any:
-        """Convert shorthand structure inputs to ``FAMPNNStructureInput`` objects."""
+        """Convert shorthand and generic ``InverseFoldingStructureInput`` items to ``FAMPNNStructureInput``."""
         if value is None:
             return None
         if not isinstance(value, list):
@@ -127,8 +142,11 @@ class FAMPNNGeneratorConfig(BaseConfig):
         for item in value:
             if isinstance(item, FAMPNNStructureInput):
                 normalized.append(item)
+            elif isinstance(item, InverseFoldingStructureInput):
+                # e.g. from the cycling optimizer's protein-hunter pipeline; keep its chain selections.
+                normalized.append(FAMPNNStructureInput(**dict(item)))
             elif isinstance(item, (str, Structure)):
-                normalized.append(FAMPNNStructureInput(structure=item))
+                normalized.append(FAMPNNStructureInput(structure=Structure.model_validate(item)))
             elif isinstance(item, dict):
                 normalized.append(FAMPNNStructureInput(**item))
             else:
@@ -162,11 +180,7 @@ class FAMPNNGenerator(Generator):
     def _sample(self, structure_inputs: list[FAMPNNStructureInput] | None = None) -> None:
         self._validate_generator()
         num_proposals = self.segment.num_proposals
-        sampling_structure_inputs = (
-            FAMPNNGeneratorConfig.normalize_structure_inputs(structure_inputs)
-            if structure_inputs is not None
-            else self.structure_inputs
-        )
+        sampling_structure_inputs: list[FAMPNNStructureInput] | None = resolve_structure_inputs(self, structure_inputs)
         if sampling_structure_inputs is None:
             raise ValueError("FAMPNNGenerator requires structure_inputs in config or at sample() time.")
 
@@ -218,6 +232,7 @@ class FAMPNNGenerator(Generator):
                 structures.append(design.structure)
                 avg_psce_values.append(float(design.metrics.avg_psce))
 
+        check_fixed_positions_kept(self, sampling_structure_inputs, generated_sequences)
         key = self._spec.key
         for proposal, sequence, full_sequence, structure, avg_psce in zip(
             self.segment.proposal_sequences,
@@ -235,9 +250,11 @@ class FAMPNNGenerator(Generator):
             }
 
     def _select_output_sequence(self, design: FAMPNNDesign, struct_input: FAMPNNStructureInput) -> str:
-        designed_chains = [
-            chain for chain, was_designed in zip(design.chains, design.designed, strict=True) if was_designed
-        ]
+        designed_chains: list[Chain] = []
+        for chain, was_designed in zip(design.chains, design.designed, strict=True):
+            if was_designed:
+                assert not isinstance(chain, Fragment)  # noqa: S101 -- DesignedComplex never marks a ligand designed
+                designed_chains.append(chain)
         if self.output_chain_id is None:
             return "/".join(str(chain.sequence) for chain in designed_chains)
         if self.output_chain_id not in struct_input.chain_ids_to_redesign:

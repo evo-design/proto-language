@@ -39,14 +39,17 @@ import copy
 import logging
 import math
 import random
+import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 from numpy.random import SeedSequence
+from proto_tools import Mmseqs2ClusteringConfig, Mmseqs2ClusteringInput, run_mmseqs2_clustering
 from proto_tools.utils.tool_cache import ToolCache, _program_tool_cache
 
 from proto_language.core.constraint import Constraint
@@ -54,13 +57,20 @@ from proto_language.core.construct import Construct
 from proto_language.core.generator import Generator
 from proto_language.core.segment import Segment
 from proto_language.core.sequence import Sequence
-from proto_language.utils.base import BaseOptimizerConfig
+from proto_language.utils.base import BaseOptimizerConfig, PlateauStopConfig
 from proto_language.utils.io import (
     build_proposal_results,
     build_results,
     flatten_table,
     to_fasta,
     write_results_folder,
+)
+from proto_language.utils.scheduling import SCHEDULES, Schedule, WeightScheduleConfig
+from proto_language.utils.serialization import (
+    decode_floats,
+    encode_floats,
+    random_state_from_json,
+    random_state_to_json,
 )
 
 logger = logging.getLogger(__name__)
@@ -124,6 +134,10 @@ class Optimizer(ABC):
     _require_non_empty_generators: bool = True
     _require_non_empty_constraints: bool = True
     _allow_unpopulated_constraint_inputs_without_generators: bool = False
+    _supports_early_stop: bool = False  # Opt-in once run() checks _should_stop(); else deadline is between stages
+    # Why config.checkpoint_interval is refused; None once run() calls _maybe_checkpoint and resumes from
+    # _restore_mid_stage_state (see notes/filesystem.md, Checkpoints).
+    _mid_stage_checkpoint_refusal: str | None = "it does not implement mid-stage checkpoint state"
     config: BaseOptimizerConfig
 
     @abstractmethod
@@ -183,6 +197,12 @@ class Optimizer(ABC):
         self.history: list[dict[str, Any]] = []
         self._initial_state: dict[str, Any] | None = None  # Captured on first run() for restart
         self._labels_deduplicated: bool = False
+        self._stop_deadline: float | None = None  # time.time() seconds, armed by Program
+        self._stop_reason: Literal["deadline", "plateau"] | None = None  # Set by _should_stop
+        self._plateau_best = math.inf  # Best (lowest) min energy this stage
+        self._plateau_wait = 0  # Completed iterations since the last improvement
+        self._checkpoint_hook: Callable[[int], None] | None = None  # Armed by Program.run for mid-stage checkpoints
+        self._resume_state: dict[str, Any] | None = None  # Mid-stage state run() continues from, set on resume
 
         # Per-proposal tracking (set by score_energy / optimizer-specific logic)
         self._proposal_outcomes: list[str] = []
@@ -203,9 +223,14 @@ class Optimizer(ABC):
         _program_tool_cache.set(self.tool_cache)
 
         self._validate_optimizer()
+        for generator in self.generators:
+            generator._bind_constraints(self.constraints)
+        # After validation, which deduplicates the constraint labels the schedules are keyed by.
+        self._weight_schedules: dict[str, Schedule] = self._resolve_weight_schedules()
 
         if self.num_results is not None:
             self._resolve_num_results(self.num_results)
+        self._check_checkpoint_interval()
 
         logger.debug(
             f"Optimizer initialized: {self.__class__.__name__}, proposals={num_proposals}, results={num_results}"
@@ -368,6 +393,301 @@ class Optimizer(ABC):
         self._proposal_energy_scores = list(self.energy_scores)
 
         self._clear_tool_cache()
+
+    def _resolve_weight_schedules(self) -> dict[str, Schedule]:
+        """Build the per-label weight schedules from ``config.constraint_weight_schedules``.
+
+        Returns:
+            dict[str, Schedule]: Schedule per scheduled constraint label; empty when the config
+                has no schedules (or no ``constraint_weight_schedules`` field).
+
+        Raises:
+            ValueError: If a label names no constraint of this optimizer, or names a filter
+                constraint, which has no weight.
+        """
+        if not isinstance(self.config, WeightScheduleConfig):
+            return {}
+        by_label = {c.label: c for c in self.constraints}
+        schedules: dict[str, Schedule] = {}
+        for entry in self.config.constraint_weight_schedules or []:
+            constraint = by_label.get(entry.constraint_label)
+            if constraint is None:
+                raise ValueError(
+                    f"{self.__class__.__name__} constraint_weight_schedules label {entry.constraint_label!r} "
+                    f"names no constraint; available: {sorted(by_label)}"
+                )
+            if constraint.threshold is not None:
+                raise ValueError(
+                    f"{self.__class__.__name__} constraint_weight_schedules label {entry.constraint_label!r} "
+                    "names a filter constraint, which has no weight"
+                )
+            schedules[entry.constraint_label] = SCHEDULES[entry.schedule](entry.start_weight, entry.end_weight)
+        return schedules
+
+    def _effective_weight(self, constraint: Constraint, step: int) -> float:
+        """Return the weight for *constraint* at *step*, using any configured schedule."""
+        schedule = self._weight_schedules.get(constraint.label)
+        return schedule(step, self.num_steps) if schedule else constraint.weight
+
+    @contextmanager
+    def _scheduled_weights(self, step: int) -> Iterator[None]:
+        """Run with each scheduled constraint's weight at ``step``; restore the static weights after.
+
+        Wrap a step's proposal generation and scoring in one block, so generators that read
+        constraint weights, ``Constraint.evaluate``, the compiled scoring groups and the
+        per-constraint metadata all use that step's weight. Keep snapshots and checkpoints outside
+        it: the checkpoint fingerprint records the static weights.
+
+        Args:
+            step (int): Step whose scheduled weights apply.
+        """
+        scheduled = [c for c in self.constraints if c.label in self._weight_schedules]
+        static = [c._weight for c in scheduled]
+        for constraint in scheduled:
+            constraint._weight = self._effective_weight(constraint, step)
+        try:
+            yield
+        finally:
+            for constraint, weight in zip(scheduled, static, strict=True):
+                constraint._weight = weight
+
+    def _reweight_energies(self, population: list[list[Sequence]], energies: list[float], step: int) -> list[float]:
+        """Shift energies scored at earlier steps to the weights scheduled for ``step``.
+
+        Candidates an optimizer keeps across steps were scored under an earlier step's weights.
+        Each scheduled term is recomputed from the raw ``score`` and the ``weight`` recorded in the
+        candidate's constraint metadata, without re-evaluating anything. That is exact because every
+        scorer sums ``weight x score`` terms: ``Constraint.evaluate`` and the compiled scoring groups
+        (AF2 binder/design losses are weighted sums of the per-term losses written to metadata).
+        The metadata's ``weight`` and ``weighted_score`` are updated, so the next shift and the
+        exported metadata start from the step's weight. Non-finite (filter-rejected or unscored)
+        energies are left as they are.
+
+        Args:
+            population (list[list[Sequence]]): Candidates per segment, parallel to ``self.segments``.
+            energies (list[float]): One energy per candidate.
+            step (int): Step whose weights the energies should reflect.
+
+        Returns:
+            list[float]: The shifted energies; ``energies`` itself when nothing is scheduled.
+
+        Raises:
+            RuntimeError: If a finite-energy candidate has no metadata for a scheduled constraint.
+        """
+        if not self._weight_schedules:
+            return energies
+        scheduled = [c for c in self.constraints if c.label in self._weight_schedules]
+        shifted = list(energies)
+        for i, energy in enumerate(energies):
+            if not math.isfinite(energy):
+                continue
+            for constraint in scheduled:
+                records = [
+                    record
+                    for segment, pool in zip(self.segments, population, strict=True)
+                    if any(segment is s for s in constraint.inputs)
+                    and (record := pool[i]._constraints_metadata.get(constraint.label)) is not None
+                ]
+                if not records:
+                    raise RuntimeError(
+                        f"{self.__class__.__name__}: candidate {i} has energy {energy} but no metadata for "
+                        f"scheduled constraint {constraint.label!r}, so its energy cannot follow the schedule."
+                    )
+                weight = self._effective_weight(constraint, step)
+                shifted[i] += (weight - float(records[0]["weight"])) * float(records[0]["score"])
+                for record in records:
+                    record["weight"] = weight
+                    record["weighted_score"] = float(record["score"]) * weight
+        return shifted
+
+    def _score_distinct_proposals(self, group_size: int | None = None) -> None:
+        """Score each distinct proposal once, then copy its results to the duplicates.
+
+        Proposals are keyed by their sequences across all segments. With ``group_size``,
+        the pool is split into consecutive groups of that size (e.g. one per trajectory)
+        and duplicates are only shared within a group; ``None`` treats the whole pool as
+        one group. ``score_energy`` runs on the distinct proposals only and the full pool is
+        restored afterwards. ``energy_scores``, ``_proposal_energy_scores`` and
+        ``_proposal_outcomes`` are expanded back to the full pool's order, and each duplicate
+        receives a deep copy of its representative's constraint metadata and shares its
+        structure. Duplicates keep their own logits, which may differ from the
+        representative's (e.g. CMA-ES samples). ``_last_constraint_scores`` and
+        ``_last_filter_pass_counts`` are recounted over the full pool too, so the filter and
+        scoring summaries describe every proposal.
+
+        Args:
+            group_size (int | None): Size of the consecutive groups within which duplicates
+                are shared, or ``None`` for the whole pool.
+
+        Examples:
+            >>> optimizer._score_distinct_proposals(group_size=population_size)
+            >>> len(optimizer.energy_scores) == len(segment.proposal_sequences)  # True
+        """
+        pools = [segment.proposal_sequences for segment in self.segments]
+        keys = [(i // group_size if group_size else 0, *key) for i, key in enumerate(self._candidate_keys(pools))]
+        first: dict[tuple[Any, ...], int] = {}
+        unique: list[int] = []
+        for i, key in enumerate(keys):
+            if key not in first:
+                first[key] = len(unique)
+                unique.append(i)
+        for segment, pool in zip(self.segments, pools, strict=True):
+            segment.proposal_sequences = [pool[i] for i in unique]
+        try:
+            self.score_energy()
+        finally:
+            for segment, pool in zip(self.segments, pools, strict=True):
+                segment.proposal_sequences = pool
+        idx = [first[key] for key in keys]
+        for pool in pools:
+            for i, j in enumerate(idx):
+                representative = pool[unique[j]]
+                if pool[i] is not representative:
+                    pool[i]._constraints_metadata = copy.deepcopy(representative._constraints_metadata)
+                    pool[i].structure = representative.structure
+        self.energy_scores = [self.energy_scores[j] for j in idx]
+        self._proposal_energy_scores = list(self.energy_scores)
+        self._proposal_outcomes = [self._proposal_outcomes[j] for j in idx]
+        self._last_constraint_scores = {
+            label: [scores[j] for j in idx] for label, scores in self._last_constraint_scores.items()
+        }
+        # Filters run in order and an outcome names the first filter that rejected it.
+        remaining = len(idx)
+        for label in self._last_filter_pass_counts:
+            rejected = self._proposal_outcomes.count(label)
+            self._last_filter_pass_counts[label] = (remaining - rejected, remaining)
+            remaining -= rejected
+
+    @staticmethod
+    def _candidate_keys(pools: list[list[Sequence]]) -> list[tuple[str, ...]]:
+        """Key each candidate by its sequence in every segment, the identity ``unique_results`` compares.
+
+        Two candidates are duplicates only when every segment matches, as in
+        ``_score_distinct_proposals`` and stage promotion's ``min_hamming`` (where fixed
+        segments never tell candidates apart).
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+
+        Returns:
+            list[tuple[str, ...]]: One key per candidate.
+
+        Examples:
+            >>> Optimizer._candidate_keys([[Sequence("AC"), Sequence("AC")], [Sequence("G"), Sequence("T")]])
+            >>> # [('AC', 'G'), ('AC', 'T')]
+        """
+        return list(zip(*([seq.sequence for seq in pool] for pool in pools), strict=True))
+
+    @staticmethod
+    def _varying_keys(pools: list[list[Sequence]]) -> list[tuple[str, ...]]:
+        """Key each candidate by its sequence in every segment that varies across ``pools``.
+
+        Fixed segments never tell candidates apart, so they are left out (stage promotion's
+        ``min_hamming`` and ``diversity_clustering`` compare these keys). A key keeps one entry per
+        segment, so ``("AB", "C")`` and ``("A", "BC")`` stay distinct.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+
+        Returns:
+            list[tuple[str, ...]]: One key per candidate; all ``()`` when no segment varies.
+
+        Examples:
+            >>> Optimizer._varying_keys([[Sequence("AC"), Sequence("AC")], [Sequence("G"), Sequence("T")]])
+            >>> # [('G',), ('T',)]
+        """
+        varying = [pool for pool in pools if len({seq.sequence for seq in pool}) > 1]
+        return [tuple(pool[idx].sequence for pool in varying) for idx in range(len(pools[0]))]
+
+    @classmethod
+    def _first_distinct(cls, pools: list[list[Sequence]], order: list[int]) -> list[int]:
+        """Walk ``order`` and keep each candidate whose key no earlier kept candidate shares.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+            order (list[int]): Candidate indices, best first.
+
+        Returns:
+            list[int]: The kept indices, in ``order``'s order.
+
+        Examples:
+            >>> Optimizer._first_distinct([[Sequence("A"), Sequence("A"), Sequence("C")]], [0, 1, 2])  # [0, 2]
+        """
+        keys = cls._candidate_keys(pools)
+        seen: set[tuple[str, ...]] = set()
+        kept: list[int] = []
+        for idx in order:
+            if keys[idx] not in seen:
+                seen.add(keys[idx])
+                kept.append(idx)
+        return kept
+
+    @staticmethod
+    def _best_per_cluster(
+        pools: list[list[Sequence]],
+        order: list[int],
+        energies: list[float],
+        limit: int,
+        clustering: Mmseqs2ClusteringConfig,
+    ) -> list[int]:
+        """Pick up to ``limit`` candidates from ``order``: the best of each MMseqs2 cluster, then the next best.
+
+        This is the ``diversity_clustering`` selection of the rejection-sampling, genetic-algorithm
+        and surrogate optimizers. Candidates are keyed by ``_varying_keys`` and each distinct key is
+        clustered by ``mmseqs2-clustering`` as its segments' sequences joined. The first candidate
+        of each cluster in ``order`` is kept; when there are fewer clusters than ``limit``, the
+        remaining candidates fill the free slots in ``order``'s order, so near-duplicates return
+        only when too few clusters exist. Candidates with a non-finite energy (filter failures) are
+        not clustered: they fill only the slots the finite ones leave, so a lone failure never takes
+        a valid candidate's place. Set ``clustering.min_seq_id`` to the identity at which results
+        count as near-duplicates; the wrapper default 0.6 groups whole families.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+            order (list[int]): Candidate indices, best first.
+            energies (list[float]): Energy of every candidate, indexed like ``pools``.
+            limit (int): Maximum number of candidates kept.
+            clustering (Mmseqs2ClusteringConfig): Settings for ``mmseqs2-clustering`` (``min_seq_id``,
+                ``coverage``, ...).
+
+        Returns:
+            list[int]: The kept indices, in ``order``'s order.
+
+        Raises:
+            ValueError: If the varying segments mix sequence types or hold a ligand.
+
+        Examples:
+            >>> pools = [[Sequence(s, "protein") for s in ["MKTAYIAK", "MKTAYIAR", "WWPPGGHH"]]]
+            >>> energies = [0.1, 0.2, 0.3]
+            >>> Optimizer._best_per_cluster(
+            ...     pools, [0, 1, 2], energies, 2, Mmseqs2ClusteringConfig(min_seq_id=0.8)
+            ... )  # [0, 2]
+        """
+        varying = [pool for pool in pools if len({seq.sequence for seq in pool}) > 1]
+        types = {pool[0].sequence_type for pool in varying}
+        if len(types) > 1 or "ligand" in types:
+            raise ValueError(
+                f"diversity_clustering needs one dna, rna or protein sequence type over varying segments: {sorted(types)}"
+            )
+        keys = Optimizer._varying_keys(pools)
+        feasible = [idx for idx in order if math.isfinite(energies[idx])]
+        infeasible = [idx for idx in order if not math.isfinite(energies[idx])]
+        distinct = list(dict.fromkeys(keys[idx] for idx in feasible))
+        cluster_of = dict.fromkeys(distinct, "")
+        if len(distinct) > 1:
+            inputs = Mmseqs2ClusteringInput(input_sequences=["".join(key) for key in distinct])
+            output = run_mmseqs2_clustering(inputs, clustering)
+            cluster_of.update(zip(distinct, (result.cluster_id for result in output.results), strict=True))
+        seen: set[str] = set()
+        best: list[int] = []
+        rest: list[int] = []
+        for idx in feasible:
+            cluster = cluster_of[keys[idx]]
+            (rest if cluster in seen else best).append(idx)
+            seen.add(cluster)
+        logger.debug(f"diversity_clustering: {len(feasible)} finite candidates in {len(seen)} clusters")
+        kept = set((best + rest + infeasible)[:limit])
+        return [idx for idx in order if idx in kept]
 
     def _format_filter_summary(self) -> str | None:
         """Format filter pass/fail summary from the last score_energy call."""
@@ -558,31 +878,29 @@ class Optimizer(ABC):
         """
         from proto_language.constraint.constraint_registry import ConstraintRegistry
         from proto_language.generator.generator_registry import GeneratorRegistry
-        from proto_language.optimizer.optimizer_registry import OptimizerRegistry
+        from proto_language.optimizer.optimizer_registry import OptimizerRegistry, constraint_incompatibility
 
         opt_key = OptimizerRegistry.find_key(self)
         opt = OptimizerRegistry.get(opt_key) if opt_key else None
         opt_label = opt.label if opt else self.__class__.__name__
         gen_keys = {k for gen in self.generators if (k := GeneratorRegistry.find_key(gen)) is not None}
 
-        # A. Optimizer → Generator key compatibility
+        # A. Optimizer → Constraint compatibility (mode and required generators)
+        if opt:
+            for con in self.constraints:
+                con_key = ConstraintRegistry.find_key(con)
+                if not con_key:
+                    continue
+                if reason := constraint_incompatibility(opt, ConstraintRegistry.get(con_key)):
+                    raise ValueError(f"Constraint '{con.label}' {reason}")
+
+        # B. Optimizer → Generator key compatibility
         if opt and opt.compatible_generators is not None:
             for key in gen_keys:
                 if key not in opt.compatible_generators:
                     raise ValueError(
                         f"Generator '{key}' is not compatible with {opt_label}. "
                         f"Compatible generators: {', '.join(opt.compatible_generators)}"
-                    )
-
-        # B. Optimizer → Constraint mode compatibility
-        if opt and opt.required_constraint_mode is not None:
-            required = opt.required_constraint_mode
-            ok_modes = {"gradient": ("gradient", "dual"), "discrete": ("discrete", "dual")}[required]
-            for con in self.constraints:
-                con_key = ConstraintRegistry.find_key(con)
-                if con_key and ConstraintRegistry.get(con_key).mode not in ok_modes:
-                    raise ValueError(
-                        f"Constraint '{con.label}' does not support {required} evaluation, required by {opt_label}"
                     )
 
         # C. Constraint → Generator key dependency
@@ -667,6 +985,17 @@ class Optimizer(ABC):
                     f"Constraint {i} ('{con.label}') does not include the target segment "
                     f"'{target_segment.label or 'unlabeled'}' in its inputs"
                 )
+
+    def _seeded_logits_segments(self) -> list[Segment]:
+        """Segments whose proposals this optimizer populates with logits during its run.
+
+        Used by ``Program`` to validate the logits handoff: logits-reading generators in this
+        and later stages may target these segments. Override in optimizers that write logits.
+
+        Returns:
+            list[Segment]: Segments seeded with logits (empty by default).
+        """
+        return []
 
     def _sync_proposal_pools(self, target_segment: Segment) -> None:
         """Sync non-target segment proposal pools to match target_segment's pool size.
@@ -782,6 +1111,8 @@ class Optimizer(ABC):
                 "num_results must be set. Set it via the optimizer config or use Program(num_results=...)."
             )
         self._reset_seed_state()
+        self._plateau_best, self._plateau_wait = math.inf, 0  # Plateau tracking is per run
+        self._stop_reason = None
         if self._initial_state is None:
             self._capture_initial_state()
         else:
@@ -822,6 +1153,185 @@ class Optimizer(ABC):
         self._labels_deduplicated = False
         self.history = []
 
+    def _arm_stop(self, deadline: float | None) -> None:
+        """Arm the cooperative stop checked by ``_should_stop``.
+
+        Args:
+            deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds).
+        """
+        self._stop_deadline = deadline
+
+    def _should_stop(self) -> bool:
+        """Return True once the armed deadline passes or the energy plateaus.
+
+        Loops call this after each completed iteration except the last (a stage that ran
+        all its iterations finished, even past the deadline) and, when it returns True,
+        save a final snapshot and break; ``_save_progress_snapshot`` then records the reason
+        as ``stop_reason`` in that snapshot's ``optimizer`` metadata. The first call
+        sets the plateau baseline, so ``plateau_patience=n`` stops after ``n + 1`` calls
+        when the energy never improves.
+
+        Returns:
+            bool: Whether the current stage should stop early.
+        """
+        plateau = self.config if isinstance(self.config, PlateauStopConfig) else None
+        patience = None if plateau is None else plateau.plateau_patience
+        if plateau is not None and patience is not None and self.energy_scores:
+            best = min(self.energy_scores)
+            if best < self._plateau_best - plateau.plateau_min_delta:
+                self._plateau_best, self._plateau_wait = best, 0
+            else:
+                self._plateau_wait += 1
+        if self._stop_deadline is not None and time.time() >= self._stop_deadline:
+            self._stop_reason = "deadline"
+            return True
+        if patience is not None and self._plateau_wait >= patience:
+            self._stop_reason = "plateau"
+            return True
+        return False
+
+    def _check_checkpoint_interval(self) -> None:
+        """Refuse ``config.checkpoint_interval`` when this stage cannot resume mid-stage.
+
+        Called at construction and again by ``Program.run``, since the config field can be
+        assigned later.
+
+        Raises:
+            ValueError: If an interval is set and the optimizer or one of its generators keeps
+                run state a mid-stage checkpoint cannot restore; the message gives the reason.
+        """
+        interval = self.config.checkpoint_interval
+        if interval is None:
+            return
+        reasons = [self._mid_stage_checkpoint_refusal] if self._mid_stage_checkpoint_refusal else []
+        reasons += [r for g in self.generators if (r := g._mid_stage_checkpoint_refusal) is not None]
+        if reasons:
+            raise ValueError(
+                f"{self.__class__.__name__} checkpoint_interval={interval} is not supported: {'; '.join(reasons)}. "
+                "Leave checkpoint_interval unset to checkpoint only completed stages."
+            )
+
+    def _maybe_checkpoint(self, iteration: int, *, last: bool) -> None:
+        """Write a mid-stage checkpoint after a completed iteration when one is due.
+
+        Loops call this at the end of each iteration that did not stop the stage (after its
+        snapshot and the ``_should_stop()`` check). The final iteration is skipped, since the
+        stage-boundary checkpoint follows it.
+
+        Args:
+            iteration (int): Number of completed iterations (1-indexed).
+            last (bool): Whether this was the stage's final iteration.
+        """
+        interval = self.config.checkpoint_interval
+        if self._checkpoint_hook is None or interval is None or last or iteration % interval:
+            return
+        self._checkpoint_hook(iteration)
+
+    def _mid_stage_state(self, iteration: int) -> dict[str, Any]:
+        """Capture everything a resumed run needs to continue this stage after ``iteration``.
+
+        Covers the stage-start state (``_initial_state``), both sequence pools with their
+        metadata, logits and structures, energies, history, the optimizer RNG, every
+        generator's seed stream, every constraint's seed cursors, plateau counters, and the
+        optimizer-specific extras from ``_extra_mid_stage_state``. Non-finite floats are kept.
+
+        Args:
+            iteration (int): Completed iterations the state reflects.
+
+        Returns:
+            dict[str, Any]: JSON-safe state for ``_load_mid_stage_state``.
+        """
+        assert self._initial_state is not None  # noqa: S101 -- captured by _prepare_run
+        initial = {**self._initial_state, "energy_scores": encode_floats(self._initial_state["energy_scores"])}
+        return {
+            "iteration": iteration,
+            "initial_state": initial,
+            "segments": [
+                {
+                    "result": [s.to_dict(include_logits=True, include_structure=True) for s in seg.result_sequences],
+                    "proposals": [
+                        s.to_dict(include_logits=True, include_structure=True) for s in seg.proposal_sequences
+                    ],
+                }
+                for seg in self.segments
+            ],
+            "energy_scores": encode_floats(self.energy_scores),
+            "proposal_outcomes": list(self._proposal_outcomes),
+            "proposal_energy_scores": encode_floats(self._proposal_energy_scores),
+            "num_proposals": self.num_proposals,
+            "history": self.history,
+            "rng": random_state_to_json(self._rng),
+            "plateau": {"best": encode_floats([self._plateau_best])[0], "wait": self._plateau_wait},
+            "generators": [g._seed_stream_state() for g in self.generators],
+            "constraints": [c._seed_cursor_state() for c in self.constraints],
+            "optimizer": self._extra_mid_stage_state(),
+        }
+
+    def _load_mid_stage_state(self, state: dict[str, Any]) -> None:
+        """Arm a resume from ``_mid_stage_state`` output: the next ``run()`` continues after it.
+
+        Args:
+            state (dict[str, Any]): Saved mid-stage state.
+
+        Raises:
+            ValueError: If this optimizer does not support mid-stage checkpoints.
+        """
+        if self._mid_stage_checkpoint_refusal is not None:
+            raise ValueError(f"{self.__class__.__name__} cannot resume mid-stage: {self._mid_stage_checkpoint_refusal}")
+        initial = state["initial_state"]
+        self._initial_state = {**initial, "energy_scores": decode_floats(initial["energy_scores"])}
+        self._resume_state = state
+
+    def _restore_mid_stage_state(self) -> int:
+        """Restore the armed mid-stage state after ``_prepare_run`` and consume it.
+
+        ``_prepare_run`` has already reset the seed streams and restored the stage-start
+        pools; this moves every stream and pool to where the checkpointed run left them.
+
+        Returns:
+            int: Completed iterations; the loop continues at the next one.
+        """
+        state = self._resume_state
+        assert state is not None  # noqa: S101 -- callers check _resume_state
+        self._resume_state = None
+        for segment, pools in zip(self.segments, state["segments"], strict=True):
+            segment.result_sequences = [Sequence.from_dict(d) for d in pools["result"]]
+            segment.proposal_sequences = [Sequence.from_dict(d) for d in pools["proposals"]]
+        self.energy_scores = decode_floats(state["energy_scores"])
+        self._proposal_outcomes = list(state["proposal_outcomes"])
+        self._proposal_energy_scores = decode_floats(state["proposal_energy_scores"])
+        self.num_proposals = state["num_proposals"]
+        self.history = list(state["history"])
+        rng = random_state_from_json(state["rng"])
+        assert rng is not None  # noqa: S101 -- the optimizer RNG always exists
+        self._rng = rng
+        self._plateau_best = float(state["plateau"]["best"])
+        self._plateau_wait = state["plateau"]["wait"]
+        for generator, stream in zip(self.generators, state["generators"], strict=True):
+            generator._restore_seed_stream_state(stream)
+        for constraint, offsets in zip(self.constraints, state["constraints"], strict=True):
+            constraint._restore_seed_cursor_state(offsets)
+        self._restore_extra_mid_stage_state(state["optimizer"])
+        iteration = int(state["iteration"])
+        logger.info(f"{self.__class__.__name__}: resuming after iteration {iteration} from a mid-stage checkpoint")
+        return iteration
+
+    def _extra_mid_stage_state(self) -> dict[str, Any]:
+        """Optimizer-specific run state for a mid-stage checkpoint, beyond the shared state.
+
+        Returns:
+            dict[str, Any]: JSON-safe state (empty by default).
+        """
+        return {}
+
+    def _restore_extra_mid_stage_state(self, state: dict[str, Any]) -> None:
+        """Restore ``_extra_mid_stage_state`` output.
+
+        Args:
+            state (dict[str, Any]): Saved optimizer-specific state.
+        """
+        del state
+
     def _save_progress_snapshot(
         self,
         time_step: int,
@@ -836,7 +1346,8 @@ class Optimizer(ABC):
 
         Args:
             time_step (int): Current optimization time step index.
-            optimizer_metadata (dict[str, Any]): Timepoint-level optimizer data.
+            optimizer_metadata (dict[str, Any]): Timepoint-level optimizer data; ``stop_reason``
+                is added once ``_should_stop`` has returned True.
         """
         expected_len = len(self.segments[0].result_sequences)
         for segment in self.segments:
@@ -852,6 +1363,8 @@ class Optimizer(ABC):
         result = build_results(self.constructs, self.energy_scores)
         result["time_step"] = time_step
         result["optimizer"] = optimizer_metadata
+        if self._stop_reason is not None:
+            result["optimizer"] = {**optimizer_metadata, "stop_reason": self._stop_reason}
 
         if self.track_proposals and self._proposal_outcomes:
             result["proposal_results"] = build_proposal_results(

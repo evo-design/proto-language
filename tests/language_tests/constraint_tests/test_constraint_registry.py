@@ -461,7 +461,7 @@ class TestFactoryMethod:
 
             # Without backward, create() returns Constraint without gradient support.
             plain = ConstraintRegistry.create(
-                key="gc-content", segments=[dna_segment], config_dict={"min_gc": 40.0, "max_gc": 60.0}
+                key="max-homopolymer", segments=[dna_segment], config_dict={"max_length": 4}
             )
             assert not plain.supports_gradient
         finally:
@@ -791,7 +791,7 @@ class TestIntegration:
                 # Note: We can't create all constraints without proper config values
                 # This test just verifies the registry methods work for all
 
-            except Exception as e:  # noqa: PERF203
+            except Exception as e:
                 errors.append(f"{spec.key}: {e!s}")
 
         assert len(errors) == 0, f"Errors accessing constraints: {errors}"

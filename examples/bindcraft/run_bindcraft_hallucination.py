@@ -200,7 +200,6 @@ def main() -> None:
         intra_contact_cutoff=14.0,
         inter_contact_num=2,
         inter_contact_cutoff=20.0,
-        backend="base",
     )
     structure_config = StructureBasedConstraintConfig(
         structure_tool="alphafold2_binder",

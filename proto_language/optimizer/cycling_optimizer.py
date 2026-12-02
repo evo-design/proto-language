@@ -6,7 +6,7 @@ into the generator's ``sample()``, then either keeps every proposal (no constrai
 proposals passing the filter constraints. Repeating drives feedback loops such as Protein Hunter
 (structure prediction -> inverse folding hallucination), reachable in JSON via the registered
 ``protein-hunter`` pipeline or programmatically via a Python ``conditioning_fn``. Targets a single
-segment.
+segment; with ``protein_hunter.fold_construct`` the pipeline folds the target's whole construct as one complex.
 
 Examples:
     >>> from proto_tools import Chain, Complex, predict_structures
@@ -36,7 +36,7 @@ import copy
 import logging
 import random
 from collections.abc import Callable
-from typing import Any, Literal, final
+from typing import Any, Literal, final, get_args
 
 from proto_tools.utils.tool_io import MissingAssetError
 from pydantic import model_validator
@@ -50,8 +50,9 @@ from proto_language.core import (
     Segment,
     Sequence,
 )
+from proto_language.generator import ProteinMPNNHomooligomerGenerator
 from proto_language.optimizer.optimizer_registry import optimizer
-from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import BaseConfig, ConfigField, PlateauStopConfig
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,17 @@ class ProteinHunterPipelineConfig(BaseConfig):
 
     Attributes:
         structure_tool (CyclingStructureTool): Structure prediction tool to use. One of "boltz2", "chai1", "alphafold3".
+        fold_construct (bool): Fold the target's construct as one multi-chain complex and redesign
+            only the target chain (every tied chain with ``proteinmpnn-homooligomer``). Every
+            construct segment becomes its own chain, so a construct meant as one chain (e.g. binder
+            + linker + tag) would fold as several; use it for constructs whose segments are separate
+            molecules. A generator's ``output_chain_id``, if set, must name the target's chain label
+            (``"A"`` for the first construct segment, ``"B"`` next, ...); ``proteinmpnn-homooligomer``
+            requires it, naming any tied chain. The target must belong to exactly one construct.
+            Each proposal's attached ``structure``, and so each result's, is then the whole complex:
+            the predicted fold, or with ``fampnn`` its full-atom redesign of it. Constraints that read
+            attached structures therefore score the complex unless they select chains (e.g.
+            ``binder_chain``/``target_chains``).
     """
 
     structure_tool: CyclingStructureTool = ConfigField(
@@ -79,18 +91,75 @@ class ProteinHunterPipelineConfig(BaseConfig):
         title="Structure Tool",
         description="Structure prediction tool: 'boltz2', 'chai1', or 'alphafold3'.",
     )
+    fold_construct: bool = ConfigField(
+        default=False,
+        title="Fold Construct",
+        description="Fold the construct as one complex; redesign the target chain (all tied chains for homo-oligomers).",
+    )
 
 
-def _create_protein_hunter_conditioning_fn(config: "CyclingOptimizerConfig") -> Callable[..., Any]:
+def _create_protein_hunter_conditioning_fn(
+    config: "CyclingOptimizerConfig",
+    target_segment: Segment | None = None,
+    generator: Generator | None = None,
+    construct: Construct | None = None,
+) -> Callable[..., Any]:
     """Create protein hunter conditioning function (structure prediction -> inverse folding).
 
     The Protein Hunter algorithm predicts 3D structures from current sequences,
     then uses those structures to condition inverse folding for the next iteration.
+    With ``protein_hunter.fold_construct``, each proposal is folded with every segment of
+    ``construct`` as one chain (tied segments carry the proposal, others their result sequence)
+    and only the target chain is redesigned; a ``proteinmpnn-homooligomer`` generator redesigns
+    every tied chain as one protomer instead.
 
     Args:
         config (CyclingOptimizerConfig): Constraint configuration controlling evaluation parameters.
+        target_segment (Segment | None): Segment being optimized; required with ``fold_construct``.
+        generator (Generator | None): Target generator whose segments are tied; required with ``fold_construct``.
+        construct (Construct | None): The one construct containing the target; required with ``fold_construct``.
+
+    Returns:
+        Callable[..., Any]: Conditioning function; it raises ``ValueError`` when called if a
+            fixed partner segment of ``construct`` has no sequence.
+
+    Raises:
+        ValueError: If ``fold_construct`` is set without a target, generator and single construct, or the
+            generator's ``output_chain_id`` is not a chain being redesigned (it is required with
+            ``proteinmpnn-homooligomer``).
     """
-    from proto_tools import Chain, Complex, predict_structures
+    from proto_tools import Chain, Complex, InverseFoldingStructureInput, predict_structures
+    from proto_tools.entities.complex import chain_label
+    from proto_tools.entities.structures import ChainSelection
+
+    segments: tuple[Segment, ...] = ()
+    tied: tuple[Segment, ...] = ()
+    redesign: list[str] = []
+    if config.protein_hunter is not None and config.protein_hunter.fold_construct:
+        if target_segment is None or generator is None or construct is None:
+            raise ValueError(
+                "fold_construct needs the target segment, its generator and exactly one construct holding it."
+            )
+        segments = construct.segments
+        tied = generator.segments
+        if isinstance(generator, ProteinMPNNHomooligomerGenerator):
+            # Tied protomers are designed jointly; the tool needs every protomer chain.
+            redesign = [chain_label(j) for j, seg in enumerate(segments) if seg in tied]
+            if generator.output_chain_id not in redesign:
+                # Unset, ProteinMPNN would join every designed chain with "/" into one sequence.
+                raise ValueError(
+                    f"fold_construct with proteinmpnn-homooligomer redesigns chains {redesign}; set the "
+                    f"generator's output_chain_id to one of them, got {generator.output_chain_id!r}."
+                )
+        else:
+            redesign = [chain_label(segments.index(target_segment))]
+            output_chain_id = getattr(generator, "output_chain_id", None)
+            if output_chain_id is not None and output_chain_id not in redesign:
+                # Caught here rather than at the first sample, which runs after a fold.
+                raise ValueError(
+                    f"fold_construct redesigns the target as chain {redesign[0]!r}; the generator's "
+                    f"output_chain_id must be unset or {redesign[0]!r}, got {output_chain_id!r}."
+                )
 
     structure_tool = config.protein_hunter.structure_tool if config.protein_hunter else "boltz2"
 
@@ -108,11 +177,36 @@ def _create_protein_hunter_conditioning_fn(config: "CyclingOptimizerConfig") -> 
         rng = state["rng"]
         if rng is not None:
             tool_config["seed"] = rng.randint(0, 2**31 - 1)
-        complexes = [Complex(chains=[Chain(sequence=seq.sequence, entity_type=seq.sequence_type)]) for seq in sequences]
+        if segments:
+            for seg in segments:
+                if seg not in tied and any(not s.sequence for s in seg.result_sequences):
+                    raise ValueError(f"fold_construct requires a sequence for partner segment {seg.label!r}.")
+            complexes = [
+                Complex(
+                    chains=[
+                        Chain(
+                            id=chain_label(j),
+                            sequence=seq.sequence if seg in tied else seg.result_sequences[i].sequence,
+                            entity_type=seg.sequence_type,
+                        )
+                        for j, seg in enumerate(segments)
+                    ]
+                )
+                for i, seq in enumerate(sequences)
+            ]
+        else:
+            complexes = [
+                Complex(chains=[Chain(sequence=seq.sequence, entity_type=seq.sequence_type)]) for seq in sequences
+            ]
         structures = predict_structures(complexes, structure_tool, tool_config).structures
         for seq, structure in zip(sequences, structures, strict=True):
             seq.structure = structure
-        return structures  # type: ignore[no-any-return]
+        if segments:
+            return [
+                InverseFoldingStructureInput(structure=s, chains_to_redesign=ChainSelection.model_validate(redesign))
+                for s in structures
+            ]
+        return structures
 
     def _reset_seed_state() -> None:
         state["rng"] = _make_rng()
@@ -121,7 +215,8 @@ def _create_protein_hunter_conditioning_fn(config: "CyclingOptimizerConfig") -> 
     return conditioning_fn
 
 
-# Pipeline registry: factory + required generator input_type.
+# Pipeline registry: factory + required generator input_type. Each factory is called as
+# ``factory(config, target_segment, generator, construct)``.
 CYCLING_PIPELINES: dict[str, dict[str, Any]] = {
     "protein-hunter": {
         "factory": _create_protein_hunter_conditioning_fn,
@@ -135,7 +230,9 @@ CYCLING_PIPELINES: dict[str, dict[str, Any]] = {
 # =============================================================================
 
 
-def _build_pipeline_conditioning_fn(config: "CyclingOptimizerConfig", generator: Generator) -> Callable[..., Any]:
+def _build_pipeline_conditioning_fn(
+    config: "CyclingOptimizerConfig", target_segment: Segment, generator: Generator, constructs: list[Construct]
+) -> Callable[..., Any]:
     """Build a conditioning_fn from a registered pipeline; validate the generator's input_type."""
     assert config.pipeline is not None  # noqa: S101 -- mypy type narrowing; caller checks
     spec = CYCLING_PIPELINES[config.pipeline]
@@ -145,7 +242,10 @@ def _build_pipeline_conditioning_fn(config: "CyclingOptimizerConfig", generator:
             f"Pipeline '{config.pipeline}' requires a generator with input_type={required_input_type!r}, "
             f"got {generator.input_type!r}."
         )
-    return spec["factory"](config)  # type: ignore[no-any-return]
+    # Ambiguous when the target sits in several constructs; a pipeline that needs one then raises.
+    holding = [c for c in constructs if target_segment in c.segments]
+    construct = holding[0] if len(holding) == 1 else None
+    return spec["factory"](config, target_segment, generator, construct)  # type: ignore[no-any-return]
 
 
 # =============================================================================
@@ -153,7 +253,7 @@ def _build_pipeline_conditioning_fn(config: "CyclingOptimizerConfig", generator:
 # =============================================================================
 
 
-class CyclingOptimizerConfig(BaseOptimizerConfig):
+class CyclingOptimizerConfig(PlateauStopConfig):
     """Configuration for CyclingOptimizer.
 
     This optimizer cycles between a conditioning function and a generator.
@@ -184,6 +284,15 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
         verbose (bool): Whether to print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
+        checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
+
+        plateau_patience (int | None): Non-improving cycles before stopping (the first sets the baseline); None disables it.
+            Constraints here are filters, so the best energy is ``inf`` until a trajectory first
+            passes and 0 from then on: the stage stops at cycle ``plateau_patience`` if none has
+            passed by then, else ``plateau_patience`` cycles after the first pass (after
+            ``plateau_patience + 1`` cycles without constraints, where every energy is 0).
+
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
 
     Note:
         - Pipeline-specific constraints:
@@ -240,6 +349,8 @@ class CyclingOptimizerConfig(BaseOptimizerConfig):
     label="Cycling Optimizer",
     config=CyclingOptimizerConfig,
     description="Alternates a conditioning step with a generation step each cycle to drive feedback loops such as Protein Hunter (structure prediction -> inverse folding), keeping proposals that pass the filter constraints.",
+    # The protein-hunter pipeline folds each cycle with its structure_tool (CyclingStructureTool).
+    tools_called=[f"{tool}-prediction" for tool in get_args(CyclingStructureTool)],
     targets_single_segment=True,
 )
 @final
@@ -253,6 +364,12 @@ class CyclingOptimizer(Optimizer):
     2. Pass conditioning output to generator's sample() method (into proposal_sequences)
     3. Accept passing proposals into result_sequences (failed stay unchanged)
     4. Repeat for num_steps
+    5. With a ``pipeline``, refold the final results once more (one extra fold per run) so each
+       ``.structure`` matches its sequence; a custom ``conditioning_fn`` leaves results as generated.
+       The refold folds what the cycles fold (the whole complex with ``fold_construct``), reaches
+       tied segments, and runs before the last snapshot whenever the loop ends: after the last
+       cycle or at an early stop. On a deadline stop that fold runs past the deadline, so the
+       partial results a caller can still export match their structures.
 
     This enables flexible optimization patterns such as:
     - Protein Hunter: Structure prediction -> inverse folding cycles
@@ -286,6 +403,8 @@ class CyclingOptimizer(Optimizer):
 
     config_class = CyclingOptimizerConfig
     config: CyclingOptimizerConfig
+    _mid_stage_checkpoint_refusal = "its pipelines keep per-cycle structures and a fold-seed RNG inside run()"
+    _supports_early_stop = True
     _require_non_empty_constraints = False
 
     def __init__(
@@ -337,7 +456,7 @@ class CyclingOptimizer(Optimizer):
                 f"Available pipelines: {list(CYCLING_PIPELINES.keys())}"
             )
         if conditioning_fn is None:
-            conditioning_fn = _build_pipeline_conditioning_fn(config, generator)
+            conditioning_fn = _build_pipeline_conditioning_fn(config, target_segment, generator, constructs)
 
         # Store for validation before super().__init__
         self.target_segment: Segment = target_segment
@@ -417,20 +536,21 @@ class CyclingOptimizer(Optimizer):
                 for i in range(self.num_proposals):
                     # accept
                     if self._proposal_outcomes[i] == "accepted":
-                        self.target_segment.result_sequences[i] = copy.deepcopy(
-                            self.target_segment.proposal_sequences[i]
-                        )
+                        for seg in self.generator.segments:
+                            seg.result_sequences[i] = copy.deepcopy(seg.proposal_sequences[i])
                     else:  # reject
                         self.energy_scores[i] = prev_energies[i]
             else:
-                self.target_segment.result_sequences = [
-                    copy.deepcopy(seq) for seq in self.target_segment.proposal_sequences
-                ]
+                for seg in self.generator.segments:
+                    seg.result_sequences = [copy.deepcopy(seq) for seq in seg.proposal_sequences]
                 self.energy_scores = [0] * self.num_proposals
                 self._proposal_outcomes = ["accepted"] * self.num_proposals
                 self._proposal_energy_scores = [0] * self.num_proposals
 
-            if step % self.tracking_interval == 0 or step == self.num_steps:
+            stop = step < self.num_steps and self._should_stop()  # The last step is a full finish
+            if (step == self.num_steps or stop) and self.pipeline is not None:
+                self._refold_results()
+            if step % self.tracking_interval == 0 or step == self.num_steps or stop:
                 self._save_progress_snapshot(
                     time_step=step,
                     optimizer_metadata={
@@ -444,6 +564,23 @@ class CyclingOptimizer(Optimizer):
                     },
                 )
                 self._log_step_progress(step)
+            if stop:
+                break
+
+    def _refold_results(self) -> None:
+        """Refold the target's results so each ``.structure`` matches its sequence; copy it to tied segments.
+
+        Accepted proposals carry the fold of the previous cycle's sequence. The pipeline's
+        conditioning function folds what each cycle folds (with ``fold_construct``, the whole
+        construct) and sets each target result's ``.structure``; tied results take the target's.
+        """
+        self.conditioning_fn(list(self.target_segment.result_sequences))
+        for seg in self.generator.segments:
+            if seg is not self.target_segment:
+                for tied, target in zip(seg.result_sequences, self.target_segment.result_sequences, strict=True):
+                    # Accepted results mirror the target; a never-accepted one keeps a differing start.
+                    if tied.sequence == target.sequence:
+                        tied.structure = target.structure
 
     def _validate_optimizer(self) -> None:
         """Validate target segment membership, callable conditioning_fn, and filter-only constraints."""

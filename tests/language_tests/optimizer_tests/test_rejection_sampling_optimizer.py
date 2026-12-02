@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+from proto_tools import Mmseqs2ClusteringConfig
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import BaseModel
 
@@ -19,6 +20,7 @@ from proto_language.core import (
     Construct,
     Generator,
     GeneratorInputType,
+    Program,
     Segment,
     Sequence,
 )
@@ -28,6 +30,7 @@ from proto_language.generator import (
 )
 from proto_language.optimizer import RejectionSamplingOptimizer, RejectionSamplingOptimizerConfig
 from proto_language.optimizer.rejection_sampling_optimizer import DID_NOT_ENTER_TOP_K
+from tests.helpers.mock_clustering import patch_clustering
 
 
 class _NoOpGenerator(Generator):
@@ -74,6 +77,23 @@ def _echo_sequence_constraint(input_sequences, config):
 
 _echo_sequence_constraint._constraint_supported_sequence_types = ["dna"]
 _echo_sequence_constraint._constraint_num_input_sequences_per_tuple = 1
+
+
+# Per-proposal (objective_x, objective_y): idx 1 is dominated by idx 0 but beats idx 2 on summed energy.
+_PARETO_SCORES = {"AAAAAAAA": (0.3, 0.3), "CAAAAAAA": (0.35, 0.35), "ACAAAAAA": (0.0, 0.9)}
+
+
+def _pareto_x_constraint(input_sequences, config):
+    return [ConstraintOutput(score=_PARETO_SCORES[seq.sequence][0]) for (seq,) in input_sequences]
+
+
+def _pareto_y_constraint(input_sequences, config):
+    return [ConstraintOutput(score=_PARETO_SCORES[seq.sequence][1]) for (seq,) in input_sequences]
+
+
+for _fn in (_pareto_x_constraint, _pareto_y_constraint):
+    _fn._constraint_supported_sequence_types = ["dna"]
+    _fn._constraint_num_input_sequences_per_tuple = 1
 
 
 def _make_noop_generator(segment):
@@ -625,6 +645,90 @@ class TestRejectionSamplingOptimizerThresholdMode:
         assert len(optimizer.energy_scores) == 3
 
 
+class TestRejectionSamplingNsga2Selection:
+    """Test NSGA-II survivor selection."""
+
+    @pytest.mark.parametrize(("survivor_selection", "expected"), [("energy", 1), ("nsga2", 2)])
+    def test_nsga2_keeps_non_dominated_candidate(self, survivor_selection, expected):
+        """Test that nsga2 retains a non-dominated proposal that summed energy drops."""
+        segment = Segment(sequence="AAAAAAAA", sequence_type="dna")
+        constraints = [Constraint(inputs=[segment], function=fn) for fn in (_pareto_x_constraint, _pareto_y_constraint)]
+        config = RejectionSamplingOptimizerConfig(
+            num_samples=3, num_results=2, proposal_batch_size=3, survivor_selection=survivor_selection
+        )
+        optimizer = RejectionSamplingOptimizer(
+            constructs=[Construct([segment])],
+            generators=[_make_indexed_dna_generator(segment)],
+            constraints=constraints,
+            config=config,
+        )
+        optimizer.run()
+        sequences = [seq.sequence for seq in segment.result_sequences]
+        assert sequences == ["AAAAAAAA", list(_PARETO_SCORES)[expected]]
+
+
+class TestRejectionSamplingUniqueResults:
+    """Test opt-in de-duplication of the retained results."""
+
+    @pytest.mark.parametrize("survivor_selection", ["energy", "nsga2"])
+    @pytest.mark.parametrize("unique_results", [False, True])
+    def test_unique_results_fills_top_k_with_distinct_candidates(self, survivor_selection, unique_results):
+        """32 of the 64 3-mers have GC >= 2/3, so 300 draws can fill a top-20 with distinct ones."""
+        segment = Segment(length=3, sequence_type="dna")
+        construct = Construct([segment])
+        generator = RandomNucleotideGenerator(RandomNucleotideGeneratorConfig())
+        generator.assign(segment)
+        gc = Constraint(inputs=[segment], function=gc_content_constraint, function_config={"min_gc": 60, "max_gc": 100})
+        config = RejectionSamplingOptimizerConfig(
+            num_samples=300, num_results=20, survivor_selection=survivor_selection, unique_results=unique_results
+        )
+        optimizer = RejectionSamplingOptimizer(
+            constructs=[construct], generators=[generator], constraints=[gc], config=config
+        )
+        Program(optimizers=[optimizer], num_results=20, seed=0).run()
+
+        sequences = [seq.sequence for seq in construct.joined_sequences]
+        assert len(sequences) == 20
+        # Off by default: the same draws keep duplicates, which is what the flag removes.
+        assert (len(set(sequences)) == 20) is unique_results
+
+
+class TestRejectionSamplingDiversityClustering:
+    """Test opt-in cluster-based diversity of the retained results."""
+
+    @pytest.mark.parametrize("survivor_selection", ["energy", "nsga2"])
+    @pytest.mark.parametrize(
+        ("clustering", "expected"),
+        [(None, ["GGGG", "GGGA"]), (Mmseqs2ClusteringConfig(min_seq_id=0.7), ["GGGG", "GGAA"])],
+        ids=["off", "on"],
+    )
+    def test_diversity_clustering_keeps_best_per_cluster(self, monkeypatch, survivor_selection, clustering, expected):
+        """GGGA (0.75 identical to the better GGGG) shares its cluster, so diversity keeps GGAA instead."""
+        calls = patch_clustering(monkeypatch)
+        segment = Segment(sequence="AAAA", sequence_type="dna")
+        segment.result_sequences = [Sequence(s, "dna") for s in ["GGGG", "GGGA", "GGAA", "AAAA"]]
+        gc = Constraint(
+            inputs=[segment], function=gc_content_constraint, function_config={"min_gc": 100, "max_gc": 100}
+        )
+        config = RejectionSamplingOptimizerConfig(
+            proposal_source="existing_results",
+            num_samples=4,
+            num_results=2,
+            survivor_selection=survivor_selection,
+            diversity_clustering=clustering,
+        )
+        assert RejectionSamplingOptimizerConfig(num_samples=4).diversity_clustering is None
+        optimizer = RejectionSamplingOptimizer(
+            constructs=[Construct([segment])], generators=[], constraints=[gc], config=config
+        )
+
+        Program(optimizers=[optimizer], num_results=2).run()
+
+        assert [seq.sequence for seq in segment.result_sequences] == expected
+        assert optimizer.energy_scores == sorted(optimizer.energy_scores)
+        assert bool(calls) is (clustering is not None)
+
+
 class TestRejectionSamplingOptimizerValidation:
     """Test RejectionSamplingOptimizer config validation."""
 
@@ -635,6 +739,11 @@ class TestRejectionSamplingOptimizerValidation:
                 num_samples=10,
                 num_results=100,
             )
+
+    def test_nsga2_rejects_energy_threshold(self):
+        """Test that nsga2 survivor selection cannot be combined with energy_threshold."""
+        with pytest.raises(ValueError, match="energy_threshold is not supported"):
+            RejectionSamplingOptimizerConfig(num_samples=10, survivor_selection="nsga2", energy_threshold=0.5)
 
     def test_default_is_standard_mode(self):
         """Test that default (no energy_threshold) is standard mode."""

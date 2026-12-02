@@ -21,6 +21,8 @@ Known intentional divergences (proto-tools API limits, not bugs): hotspot /
 binder monomer RMSD uses CA only (upstream: all heavy atoms via PyRosetta
 ``RMSDMetric``); ``dropout=False`` not honored in the 5-step hard stage;
 ``ramp_recycles`` not available (upstream toggles it off on logit_b/softmax/hard).
+``helix`` is ColabDesign's native helix loss rather than BindCraft's ``add_helix_loss``
+(different scale and normalization), so ``helicity_range`` weights act on a different quantity.
 
 Usage:
     python examples/bindcraft/run_bindcraft_full.py \
@@ -47,9 +49,11 @@ import numpy as np
 from proto_tools.entities.structures import Structure
 from proto_tools.tools.inverse_folding.shared_data_models import InverseFoldingStructureInput
 from proto_tools.tools.structure_prediction.alphafold2 import (
-    AlphaFold2GradientConfig,
-    AlphaFold2GradientInput,
-    run_alphafold2_gradient,
+    AlphaFold2BinderGradientCandidate,
+    AlphaFold2BinderGradientConfig,
+    AlphaFold2BinderGradientInput,
+    AlphaFold2InterfacePaeTerm,
+    run_alphafold2_binder_gradient,
 )
 from proto_tools.tools.structure_prediction.dispatch import predict_structures
 from proto_tools.tools.structure_scoring.dssp import (
@@ -317,7 +321,6 @@ def _make_af2_config(
         target_pdb=target_pdb_text,
         target_chains=config.target_chains,
         binder_chain=None,  # BindCraft is de novo: hallucinate the binder, no template
-        backend="base",
         omit_aas=[aa.strip().upper() for aa in config.omit_aas.split(",") if aa.strip()] or None,
         num_recycles=num_recycles,
         sample_models=True,
@@ -692,31 +695,34 @@ def _predict_validation_complex(
     """Predict the binder-target complex and return structure, metrics, binder chain, target chains."""
     model_num = _model_num(model_idx)
     if config.validation_tool == "alphafold2":
-        output = run_alphafold2_gradient(
-            AlphaFold2GradientInput(
-                logits=one_hot_protein_matrix(binder_seq),
-                temperature=1.0,
-                target_pdb=target_pdb_text,
-                target_chain=",".join(config.target_chains),
-                target_hotspot=config.target_hotspot,
-                binder_chain=None,  # de-novo: fold the MPNN binder sequence, no template
+        output = run_alphafold2_binder_gradient(
+            AlphaFold2BinderGradientInput(
+                inputs=[
+                    AlphaFold2BinderGradientCandidate(
+                        logits=one_hot_protein_matrix(binder_seq),
+                        target_pdb=target_pdb_text,  # type: ignore[arg-type]  # coerced from PDB text
+                        target_chain=",".join(config.target_chains),
+                        target_hotspot=config.target_hotspot,
+                    )
+                ],
             ),
-            AlphaFold2GradientConfig(
+            AlphaFold2BinderGradientConfig(
+                gradient_terms=[AlphaFold2InterfacePaeTerm()],
                 num_recycles=config.validation_recycles,
                 model_num=model_num,
-                loss_weights={"i_pae": 1.0},
                 use_multimer=False,
                 rm_target_seq=False,
                 rm_target_sc=False,
                 rm_template_ic=False,
                 soft=0.0,
                 hard=1.0,
-                backend="base",
                 compute_gradient=False,
             ),
         )
+        (result,) = output.results
+        metrics = {**result.metrics, "i_pae": result.terms[0].term_value}
         target_out, binder_out = _output_chains(config.target_chains)
-        return output.structure, output.metrics, binder_out, target_out
+        return result.structure, metrics, binder_out, target_out
 
     cofold_result = predict_structures(
         complexes=[

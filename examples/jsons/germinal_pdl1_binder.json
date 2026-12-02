@@ -150,7 +150,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 1.0
@@ -222,7 +224,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 1.0
@@ -294,7 +298,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -366,7 +372,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.5
@@ -438,7 +446,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -510,7 +520,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.2
@@ -582,7 +594,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -654,7 +668,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.75
@@ -726,7 +742,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -798,7 +816,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.2
@@ -870,7 +890,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.01
@@ -4105,7 +4127,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 1.0
@@ -4177,7 +4201,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 1.0
@@ -4249,7 +4275,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -4321,7 +4349,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.5
@@ -4393,7 +4423,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -4465,7 +4497,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.2
@@ -4537,7 +4571,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -4609,7 +4645,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.75
@@ -4681,7 +4719,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -4753,7 +4793,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.2
@@ -4825,7 +4867,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.01
@@ -5131,7 +5175,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 1.0
@@ -5203,7 +5249,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 1.0
@@ -5275,7 +5323,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -5347,7 +5397,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.5
@@ -5419,7 +5471,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -5491,7 +5545,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.2
@@ -5563,7 +5619,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -5635,7 +5693,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.75
@@ -5707,7 +5767,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.1
@@ -5779,7 +5841,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.2
@@ -5851,7 +5915,9 @@
               "inter_contact_cutoff": 20.0,
               "bias_redesign": 10.0,
               "sample_models": false,
-              "backend": "germinal"
+              "framework_contact_offset": 1.0,
+              "pae_pair_with_all": true,
+              "penalize_design_secondary_structure": true
             }
           },
           "weight": 0.01

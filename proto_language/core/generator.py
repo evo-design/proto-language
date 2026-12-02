@@ -33,12 +33,14 @@ from collections.abc import Iterable
 from enum import Enum
 from typing import Any, ClassVar
 
+from proto_language.core.constraint import Constraint
 from proto_language.core.segment import Segment
+from proto_language.utils.serialization import random_state_from_json, random_state_to_json
 
 logger = logging.getLogger(__name__)
 
 
-class GeneratorInputType(str, Enum):
+class GeneratorInputType(str, Enum):  # noqa: UP042 -- StrEnum would change str()/f-string output to the value
     """Kind of starting input a generator consumes.
 
     Attributes:
@@ -289,6 +291,10 @@ class Generator(ABC):
         """Return whether proposal structures remain valid after ``_sample()`` mutates proposals."""
         return self.input_type == GeneratorInputType.STRUCTURE
 
+    def _bind_constraints(self, constraints: list[Constraint]) -> None:
+        """Receive the owning optimizer's constraints; no-op unless a generator needs them."""
+        del constraints
+
     def _set_program_seed(self, seed: int | None) -> None:
         """Set or clear the program-derived seed stream."""
         self._rng = None if seed is None else random.Random(seed)  # noqa: S311 -- non-cryptographic
@@ -298,6 +304,66 @@ class Generator(ABC):
         if self._rng is None:
             return None
         return self._rng.randint(0, 2**31 - 1)
+
+    def _replicate_prompts(self, prompts: list[str]) -> list[str]:
+        """Match a prompt list to the proposal count, replicating a single prompt (prompt-input generators).
+
+        Args:
+            prompts (list[str]): One prompt, or one per proposal.
+
+        Returns:
+            list[str]: One prompt per proposal.
+
+        Raises:
+            ValueError: If there is neither one prompt nor one per proposal.
+        """
+        num_proposals = len(self.segment.proposal_sequences)
+        if len(prompts) == num_proposals:
+            return prompts
+        if len(prompts) == 1:
+            return prompts * num_proposals
+        raise ValueError(f"Expected 1 or {num_proposals} prompts, got {len(prompts)}")
+
+    def _compute_max_new_tokens(self, prompt_length: int, prepend_prompt: bool) -> int:
+        """Return the new-token count that fills the segment (prompt-input generators).
+
+        Args:
+            prompt_length (int): Length of each prompt.
+            prepend_prompt (bool): Whether the prompt is part of the returned sequence.
+
+        Returns:
+            int: ``segment_length - prompt_length`` when the prompt is kept, else ``segment_length``.
+
+        Raises:
+            ValueError: If a kept prompt leaves no room in the segment.
+        """
+        segment_length = self.segment.sequence_length
+        if not prepend_prompt:
+            return segment_length
+        if prompt_length >= segment_length:
+            raise ValueError(
+                f"Prompt length ({prompt_length}) must be less than segment length ({segment_length}) "
+                "when prepend_prompt=True"
+            )
+        return segment_length - prompt_length
+
+    def _seed_stream_state(self) -> list[Any] | None:
+        """Return the per-call seed stream's position for a mid-stage checkpoint (None if unseeded)."""
+        return random_state_to_json(self._rng)
+
+    def _restore_seed_stream_state(self, state: list[Any] | None) -> None:
+        """Continue the per-call seed stream from a ``_seed_stream_state`` capture."""
+        self._rng = random_state_from_json(state)
+
+    @property
+    def _mid_stage_checkpoint_refusal(self) -> str | None:
+        """Why this generator's run state cannot be checkpointed mid-stage, or None if it can.
+
+        The base state is the seed stream. Override when a generator keeps other state
+        across ``sample()`` calls that a resumed run could not restore. A property, unlike
+        ``Optimizer._mid_stage_checkpoint_refusal``, because the answer can depend on config.
+        """
+        return None
 
     def _validate_generator(self) -> None:
         """Validate the primary segment is ready for sampling; dispatch on ``input_type``.
@@ -327,7 +393,6 @@ class Generator(ABC):
             )
 
         if self.input_type == GeneratorInputType.STRUCTURE and not segment.proposals_populated:
-            unknown_sequence = "X" * segment.sequence_length
             logger.info(
                 "%s: seeding %d positions as 'X' (unknown) on segment %r; structure determines residues.",
                 self.__class__.__name__,
@@ -335,7 +400,7 @@ class Generator(ABC):
                 segment.label or "unlabeled",
             )
             for sequence in segment.proposal_sequences:
-                sequence.sequence = unknown_sequence
+                sequence.set_placeholder(segment.sequence_length)
 
         logger.debug(
             "Generator validated: %s, input_type=%s, segments=%d",

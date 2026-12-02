@@ -21,6 +21,7 @@ from proto_language.constraint.protein_structure.dna_motif_specificity_constrain
     sliding_logprob_score,
 )
 from proto_language.core import Sequence
+from proto_language.utils import MAX_ENERGY
 
 
 def _onehot_ppm(motif: str) -> np.ndarray:
@@ -158,9 +159,15 @@ class TestConfigValidation:
         assert cfg.structure_tool == "alphafold3"
 
 
-def _result_for_motif(motif: str) -> SimpleNamespace:
-    """Tool result whose PPM strongly reads ``motif`` (high target advantage)."""
-    return SimpleNamespace(predicted_ppm=_onehot_ppm(motif).tolist())
+def _result_for_motif(motif: str, **extra) -> SimpleNamespace:
+    """Tool result on the candidate's ACGTAC strand, behind one protein chain, whose PPM strongly reads ``motif``."""
+    fields = {
+        "source_method": "na_mpnn",
+        "predicted_ppm": _onehot_ppm(motif).tolist(),
+        "true_sequence": ["ACGT".index(base) for base in "ACGTAC"],
+        "chain_labels": [1] * 6,
+    }
+    return SimpleNamespace(**{**fields, **extra})
 
 
 def _config(tmp_path, **overrides) -> ConsensusSpecificityConfig:
@@ -208,21 +215,26 @@ class TestConstraintScoring:
         assert specific.score < nonspecific.score
         assert specific.metadata["consensus"] > nonspecific.metadata["consensus"]
 
-    def test_deeppbs_failure_soft_fails_candidate(self, tmp_path, caplog):
-        """DeepPBS failure degrades to z_deeppbs=0 with a logged warning and error metadata."""
+    @pytest.mark.parametrize(
+        ("pbs_effect", "error_match"),
+        [
+            (RuntimeError("DeepPBS boom"), "DeepPBS boom"),
+            (SimpleNamespace(results=[]), "DeepPBS specificity returned a mismatched number"),
+        ],
+        ids=["crash", "mismatched-count"],
+    )
+    def test_deeppbs_batch_failure_raises(self, tmp_path, pbs_effect, error_match):
+        """A failed DeepPBS batch call raises instead of scoring on NA-MPNN alone."""
         config = _config(tmp_path)
         na = SimpleNamespace(results=[_result_for_motif("ACGTAC")])
+        pbs_patch = {"side_effect": pbs_effect} if isinstance(pbs_effect, Exception) else {"return_value": pbs_effect}
         with (
             patch.object(csc, "resolve_structure_paths", return_value=["a.pdb"]),
             patch.object(csc, "run_na_mpnn_specificity", return_value=na),
-            patch.object(csc, "run_deeppbs_specificity", side_effect=RuntimeError("DeepPBS boom")),
+            patch.object(csc, "run_deeppbs_specificity", **pbs_patch),
         ):
-            with caplog.at_level("WARNING", logger=csc.__name__):
-                (result,) = consensus_operator_specificity_constraint([self._candidate()], config)
-        assert result.metadata["deeppbs_z"] == 0.0
-        assert np.isnan(result.metadata["deeppbs_margin"])
-        assert result.metadata["deeppbs_error"] == "DeepPBS boom"
-        assert "DeepPBS failed" in caplog.text
+            with pytest.raises(RuntimeError, match=error_match):
+                consensus_operator_specificity_constraint([self._candidate()], config)
 
     def test_metadata_propagation(self, tmp_path):
         """Per-candidate metadata round-trips the config and both models' margins/z-scores."""
@@ -242,4 +254,103 @@ class TestConstraintScoring:
         assert meta["off_target_motifs"] == ["TGCATG"]
         assert meta["reference_path"] == config.reference_path
         assert meta["consensus"] == pytest.approx(meta["na_mpnn_z"] + meta["deeppbs_z"])
-        assert "deeppbs_error" not in meta
+
+    def test_deeppbs_fallback_is_recorded(self, tmp_path):
+        """A DeepPBS fallback result (allow_fallback=True) is flagged in the metadata, not scored silently."""
+        config = _config(tmp_path)
+        na = SimpleNamespace(results=[_result_for_motif("ACGTAC")] * 2)
+        fallback = _result_for_motif(
+            "ACGTAC",
+            source_method="deeppbs",
+            predicted_ppm=np.full((6, 4), 0.25).tolist(),
+            chain_labels=[0] * 6,
+            used_fallback=True,
+            fallback_reason="x3dna-dssr not found",
+        )
+        real = _result_for_motif(
+            "ACGTAC", source_method="deeppbs", chain_labels=[0] * 6, used_fallback=False, fallback_reason=None
+        )
+        with (
+            patch.object(csc, "resolve_structure_paths", return_value=["a.pdb", "b.pdb"]),
+            patch.object(csc, "run_na_mpnn_specificity", return_value=na),
+            patch.object(csc, "run_deeppbs_specificity", return_value=SimpleNamespace(results=[fallback, real])),
+        ):
+            fell_back, predicted = consensus_operator_specificity_constraint(
+                [self._candidate(), self._candidate()], config
+            )
+        assert fell_back.metadata["deeppbs_used_fallback"] is True
+        assert fell_back.metadata["deeppbs_fallback_reason"] == "x3dna-dssr not found"
+        assert predicted.metadata["deeppbs_used_fallback"] is False
+        assert "deeppbs_fallback_reason" not in predicted.metadata
+
+
+_SITE = "GACGTACT"  # the target ACGTAC at positions 1-6, one flanking base each side
+_SITE_RC = "AGTACGTC"  # its reverse complement; its rows read the off-target TACGTC
+
+
+def _duplex_result(source_method: str, labels: tuple[int, int], duplex: str = _SITE + _SITE_RC) -> SimpleNamespace:
+    """Rows shaped like the tools' for the duplex, each giving its own base 0.7 and the rest 0.1.
+
+    The tools return DNA rows only and drop each strand's 5' row. NA-MPNN labels rows by chain
+    order in the complex, so behind two protein chains the strands are 2 and 3; DeepPBS labels
+    them 0 and 1 whatever the order.
+    """
+    keep = [row for row in range(len(duplex)) if row not in (0, len(_SITE))]
+    true = ["ACGT".index(duplex[row]) for row in keep]
+    return SimpleNamespace(
+        source_method=source_method,
+        predicted_ppm=[[0.7 if column == base else 0.1 for column in range(4)] for base in true],
+        true_sequence=true,
+        chain_labels=[labels[0] if row < len(_SITE) else labels[1] for row in keep],
+    )
+
+
+def _score_dimer(tmp_path, na, pbs, **overrides):
+    """Score one protorepressor-style (protein, protein, dna, dna_rc) candidate on the given results."""
+    protein = Sequence(sequence="MKTAYIAK", sequence_type="protein")
+    candidate = (protein, protein, Sequence(sequence=_SITE, sequence_type="dna"), Sequence(_SITE_RC, "dna"))
+    config = _config(tmp_path, off_target_motifs=["TACGTC"], **overrides)
+    with (
+        patch.object(csc, "resolve_structure_paths", return_value=["a.pdb"]),
+        patch.object(csc, "run_na_mpnn_specificity", return_value=SimpleNamespace(results=[na])),
+        patch.object(csc, "run_deeppbs_specificity", return_value=SimpleNamespace(results=[pbs])),
+    ):
+        (output,) = consensus_operator_specificity_constraint([candidate], config)
+    return output
+
+
+class TestStrandRows:
+    """Both tools' margins read the selected strand's own rows, located by chain order and bases."""
+
+    def test_reads_the_forward_strand_behind_two_proteins(self, tmp_path):
+        """NA-MPNN's strands 2 and 3 and DeepPBS's 0 and 1 both give the forward strand's margin.
+
+        The reverse rows read the off-target TACGTC, so mixing them in would tie the target.
+        """
+        output = _score_dimer(tmp_path, _duplex_result("na_mpnn", (2, 3)), _duplex_result("deeppbs", (0, 1)))
+        expected = 5 / 6 * float(np.log(7.0))
+        assert output.metadata["na_mpnn_margin"] == pytest.approx(expected)
+        assert output.metadata["deeppbs_margin"] == pytest.approx(expected)
+        assert output.metadata["consensus"] == pytest.approx(2 * expected)  # unit reference: z = margin
+
+    def test_rows_that_are_not_the_input_strand_score_worst(self, tmp_path):
+        """The control: NA-MPNN rows that read another site are not located, so not scored."""
+        na = _duplex_result("na_mpnn", (2, 3), duplex="GGGGGGGGCCCCCCCC")
+        output = _score_dimer(tmp_path, na, _duplex_result("deeppbs", (0, 1)))
+        assert output.score == MAX_ENERGY
+        assert output.metadata["readout_error"].startswith("na_mpnn: ")
+        assert "not one stretch" in output.metadata["readout_error"]
+
+    def test_a_dna_chain_label_past_the_dna_chains_raises(self, tmp_path):
+        """Label 2 names NA-MPNN's forward strand here but no third DNA chain, so the config is wrong."""
+        with pytest.raises(ValueError, match="2 DNA chains"):
+            _score_dimer(
+                tmp_path, _duplex_result("na_mpnn", (2, 3)), _duplex_result("deeppbs", (0, 1)), dna_chain_label=2
+            )
+
+    def test_a_result_without_a_label_per_row_raises(self, tmp_path):
+        """A malformed tool result raises instead of falling back to every row."""
+        na = _duplex_result("na_mpnn", (2, 3))
+        na.chain_labels = []
+        with pytest.raises(RuntimeError, match="na_mpnn returned no chain label"):
+            _score_dimer(tmp_path, na, _duplex_result("deeppbs", (0, 1)))

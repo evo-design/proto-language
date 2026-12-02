@@ -11,6 +11,7 @@ from proto_tools import (
     Mmseqs2SequenceSearchResult,
     OrfipyOutput,
     OrfPredictionResult,
+    ProdigalOutput,
 )
 
 from proto_language.constraint import (
@@ -142,8 +143,8 @@ class TestMMseqsSimilarityConstraint:
         assert "protein" in spec.supported_sequence_types
 
     def test_dna_sequence_with_orf_prediction(self, dummy_db_path):
-        """Test that DNA sequences work via ORF prediction."""
-        segment = Segment(sequence="ATGGTGCTGAGCCCGGCGGACAAG", sequence_type="dna")
+        """DNA is scored through the ORFs Prodigal predicts, which are searched with MMseqs2."""
+        segment = Segment(sequence="ATGGTGCTGAGCCCGGCGGACAAGTAA", sequence_type="dna")
 
         config = MMseqsSimilarityConfig(
             min_similarity=80.0,
@@ -151,36 +152,46 @@ class TestMMseqsSimilarityConstraint:
             mmseqs_db=dummy_db_path,
         )
 
-        # Mock MMseqs2 with results - note: for DNA, ORF prediction happens first
-        # and might produce zero proteins if no ORFs are found in short sequences
-        with patch(
-            "proto_language.constraint.sequence_annotation.mmseqs_similarity_constraint.run_mmseqs2_search_proteins"
-        ) as mock_mmseqs:
-            # This test might not even call mmseqs if no ORFs are predicted
-            # But if it does, we mock the response
-            mock_mmseqs.return_value = self._create_mock_output(
-                [
-                    Mmseqs2SequenceSearchResult(
-                        query_id="seq_0",
-                        query_sequence="MVLSPADKTN",  # Hypothetical translated protein
-                        hits=[
-                            Mmseqs2Hit(target_id="hit1", pident=85.0, evalue=1e-10),
-                        ],
-                    )
-                ]
-            )
+        orf = ORF(
+            parent_id="seq_0",
+            orf_id="gene_1",
+            strand="+",
+            frame=1,
+            amino_acid_sequence="MVLSPADK",
+            nucleotide_sequence="ATGGTGCTGAGCCCGGCGGACAAGTAA",
+            amino_acid_length=8,
+            nucleotide_length=27,
+            nucleotide_start=1,
+            nucleotide_end=27,
+        )
+        prodigal_output = ProdigalOutput(metadata={}, results=[OrfPredictionResult(orfs=[orf])])
+        mmseqs_output = self._create_mock_output(
+            [
+                Mmseqs2SequenceSearchResult(
+                    query_id="seq_0",
+                    query_sequence="MVLSPADK",
+                    hits=[Mmseqs2Hit(target_id="hit1", pident=85.0, evalue=1e-10)],
+                )
+            ]
+        )
 
+        module = "proto_language.constraint.sequence_annotation.mmseqs_similarity_constraint"
+        with (
+            patch(f"{module}.run_prodigal_prediction", return_value=prodigal_output) as mock_prodigal,
+            patch(f"{module}.run_mmseqs2_search_proteins", return_value=mmseqs_output) as mock_mmseqs,
+        ):
             constraint = Constraint(
                 inputs=[segment],
                 function=mmseqs_similarity_constraint,
                 function_config=config,
             )
-
             scores = constraint.evaluate()
-            assert len(scores) == 1
-            assert isinstance(scores[0], float)
-            # DNA sequences are supported via ORF prediction
-            assert scores[0] >= 0.0
+
+        assert mock_prodigal.call_args.kwargs["inputs"].input_sequences == ["ATGGTGCTGAGCCCGGCGGACAAGTAA"]
+        assert mock_mmseqs.call_args.args[0].query_sequences == ["MVLSPADK"]
+        assert scores == [0.0]  # the one hit (85%) is inside [80, 100]
+        data = segment.proposal_sequences[0]._constraints_metadata["mmseqs_similarity_constraint"]["data"]
+        assert [o["orf_id"] for o in data["prodigal_orfs"]] == ["gene_1"]
 
     def test_multiple_hits_per_sequence(self, dummy_db_path):
         """Test handling of multiple hits per sequence."""

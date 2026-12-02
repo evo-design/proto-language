@@ -12,6 +12,16 @@ following the standard definition). CAI is in ``(0, 1]``; closer to 1 is more op
 
 The reference relative-adaptiveness table is supplied explicitly (``reference_weights``) or derived
 from a reference coding-sequence set (``reference_sequences``); no organism table is assumed.
+
+Examples:
+    >>> from proto_language.core import Constraint, Segment
+    >>> seg = Segment(sequence="ATGGCTGCAAAA", sequence_type="dna")
+    >>> c = Constraint(
+    ...     inputs=[seg],
+    ...     function=codon_adaptation_index_constraint,
+    ...     function_config={"reference_sequences": ["ATGGCTGCTAAA"], "direction": "max"},
+    ... )
+    >>> scores = c.evaluate()  # list[float] in [0, 1]; lower = higher CAI
 """
 
 import math

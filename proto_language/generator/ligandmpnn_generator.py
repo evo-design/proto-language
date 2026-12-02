@@ -4,25 +4,30 @@ protein sequences, making it particularly effective for enzyme design
 and binding site optimization.
 """
 
-from typing import Any, Literal, final
+from typing import Any, final
 
 from proto_tools import (
     InverseFoldingInput,
     InverseFoldingStructureInput,
+    LigandMPNNImplementation,
     LigandMPNNSampleConfig,
     Structure,
     run_ligandmpnn_sample,
 )
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.utils.base import BaseConfig, ConfigField
+from proto_language.generator.mpnn_mutation_generator import LIGANDMPNN_DEFAULT_CHECKPOINT
+from proto_language.generator.structure_source import (
+    StructureSourceConfig,
+    check_fixed_positions_kept,
+    resolve_structure_inputs,
+)
+from proto_language.utils.base import ConfigField
 
-LigandMPNNModelType = Literal["ligand_mpnn", "original"]
 
-
-class LigandMPNNGeneratorConfig(BaseConfig):
+class LigandMPNNGeneratorConfig(StructureSourceConfig):
     """Configuration object for LigandMPNNGenerator.
 
     This class defines configuration parameters for the LigandMPNN generator, which
@@ -37,6 +42,12 @@ class LigandMPNNGeneratorConfig(BaseConfig):
     - Cofactor-dependent protein design
 
     Attributes:
+        structure_source (StructureSource): ``"configured_structure_inputs"`` (default) designs on
+            ``structure_inputs``; ``"proposal_structure"`` designs each proposal on its attached
+            structure, redesigning only ``output_chain_id`` with the other chains (and any
+            ligands) fixed as context. ``structure_inputs`` must then be unset.
+        proposal_fixed_positions (list[int] | None): With ``"proposal_structure"``, segment
+            positions (1-indexed) kept as they are in each proposal's structure.
         structure_inputs (list[InverseFoldingStructureInput] | None): Structure(s) with per-structure
             design constraints. Each ``InverseFoldingStructureInput`` bundles a structure with optional
             ``chains_to_redesign`` and ``fixed_positions`` specific to that structure.
@@ -60,10 +71,13 @@ class LigandMPNNGeneratorConfig(BaseConfig):
             - A list of strings or ``InverseFoldingStructureInput`` objects
             - A list of dicts with ``structure``, ``chains_to_redesign``, ``fixed_positions`` keys
 
-        model_type (LigandMPNNModelType): LigandMPNN implementation to use.
-            ``"ligand_mpnn"`` selects the default Foundry-backed implementation;
-            ``"original"`` selects the original LigandMPNN implementation when
-            supported by the installed proto-tools backend.
+        output_chain_id (str | None): With ``structure_source="proposal_structure"``, the chain of
+            each proposal's structure to redesign; inferred when it has one protein chain. Leave
+            unset with configured inputs (select chains with ``chains_to_redesign`` there).
+
+        implementation (LigandMPNNImplementation): Which LigandMPNN code runs:
+            ``"foundry"`` (default) or ``"original"``, the upstream code, which
+            returns packed full-atom structures.
 
         temperature (float): Controls randomness in amino acid sampling from the
             model's predicted probability distribution:
@@ -92,7 +106,9 @@ class LigandMPNNGeneratorConfig(BaseConfig):
         cutoff_for_score (float): Ligand-residue distance cutoff used
             by LigandMPNN. Default: ``8.0``.
 
-        checkpoint_path (str | None): Optional explicit LigandMPNN checkpoint path.
+        model_checkpoint (str): Weights, which work with either implementation:
+            ``"ligandmpnn_v_32_010_25"`` (default), ``"ligandmpnn_v_32_020_25"``, or a path to your own ``.pt``
+            checkpoint.
         tool_seed (int | None): Optional seed passed directly to the LigandMPNN tool.
 
         batch_size (int): Number of sequences to process simultaneously on GPU.
@@ -149,10 +165,15 @@ class LigandMPNNGeneratorConfig(BaseConfig):
         title="Structure Inputs",
         description="Structure(s) with optional chains_to_redesign and fixed_positions constraints.",
     )
-    model_type: LigandMPNNModelType = ConfigField(
-        default="ligand_mpnn",
-        title="LigandMPNN Model Type",
-        description="LigandMPNN implementation: Foundry-backed ligand_mpnn or original LigandMPNN.",
+    output_chain_id: str | None = ConfigField(
+        default=None,
+        title="Output Chain",
+        description="Chain of each proposal's structure to redesign (structure_source='proposal_structure').",
+    )
+    implementation: LigandMPNNImplementation = ConfigField(
+        default="foundry",
+        title="Implementation",
+        description="'foundry' (default) or 'original', the upstream code, which returns packed full-atom structures.",
     )
 
     # Optional parameters.
@@ -179,10 +200,11 @@ class LigandMPNNGeneratorConfig(BaseConfig):
         title="LigandMPNN Ligand Cutoff",
         description="Ligand-residue distance cutoff (Å) used by LigandMPNN.",
     )
-    checkpoint_path: str | None = ConfigField(
-        default=None,
-        title="Checkpoint Path",
-        description="Optional explicit LigandMPNN checkpoint path.",
+    model_checkpoint: str = ConfigField(
+        default=LIGANDMPNN_DEFAULT_CHECKPOINT,
+        min_length=1,
+        title="Model Checkpoint",
+        description="'ligandmpnn_v_32_010_25', 'ligandmpnn_v_32_020_25', or a path to a custom .pt checkpoint.",
     )
     tool_seed: int | None = ConfigField(
         default=None,
@@ -223,13 +245,23 @@ class LigandMPNNGeneratorConfig(BaseConfig):
                 result.append(item)
             elif isinstance(item, (str, Structure)):
                 # Simple path/content/object -> InverseFoldingStructureInput with no constraints
-                result.append(InverseFoldingStructureInput(structure=item))
+                result.append(InverseFoldingStructureInput(structure=Structure.model_validate(item)))
             elif isinstance(item, dict):
                 # Dict -> InverseFoldingStructureInput
                 result.append(InverseFoldingStructureInput(**item))
             else:
                 raise ValueError(f"Unsupported structure_inputs item type: {type(item)}")
         return result
+
+    @model_validator(mode="after")
+    def check_output_chain_id(self) -> "LigandMPNNGeneratorConfig":
+        """Reject ``output_chain_id`` with configured inputs, which select chains themselves."""
+        if self.output_chain_id is not None and self.structure_source == "configured_structure_inputs":
+            raise ValueError(
+                "LigandMPNN output_chain_id applies to structure_source='proposal_structure'; with "
+                "structure_inputs, set chains_to_redesign instead."
+            )
+        return self
 
 
 @generator(
@@ -285,12 +317,13 @@ class LigandMPNNGenerator(Generator):
         self.config = config
 
         self.structure_inputs = config.structure_inputs
-        self.model_type = config.model_type
+        self.output_chain_id = config.output_chain_id
+        self.implementation = config.implementation
         self.temperature = config.temperature
         self.excluded_amino_acids = config.excluded_amino_acids
         self.use_side_chain_context = config.use_side_chain_context
         self.cutoff_for_score = config.cutoff_for_score
-        self.checkpoint_path = config.checkpoint_path
+        self.model_checkpoint = config.model_checkpoint
         self.tool_seed = config.tool_seed
         self.batch_size = config.batch_size
         self.device = config.device
@@ -305,19 +338,18 @@ class LigandMPNNGenerator(Generator):
                 ``Structure`` objects, file paths, or ``InverseFoldingStructureInput`` objects.
                 If provided, generates one sequence per structure. If None, uses
                 config structure_inputs (single structure generates num_proposals
-                sequences, multiple structures generate one sequence each).
+                sequences, multiple structures generate one sequence each), or with
+                ``structure_source="proposal_structure"`` each proposal's attached structure.
 
         Raises:
-            ValueError: If no structure_inputs provided and none configured.
+            ValueError: If no structure_inputs provided and none configured, or a proposal
+                structure is missing or does not match the segment.
         """
         self._validate_generator()
         num_proposals = self.segment.num_proposals
 
-        # Normalize and use provided structure_inputs, or fall back to config
-        sampling_structure_inputs = (
-            LigandMPNNGeneratorConfig.normalize_structure_inputs(structure_inputs)
-            if structure_inputs is not None
-            else self.structure_inputs
+        sampling_structure_inputs: list[InverseFoldingStructureInput] | None = resolve_structure_inputs(
+            self, structure_inputs
         )
 
         if sampling_structure_inputs is None:
@@ -352,16 +384,11 @@ class LigandMPNNGenerator(Generator):
             "seed": self.tool_seed if self.tool_seed is not None else self._next_seed(),
             "device": self.device,
             "verbose": self.verbose,
+            "use_side_chain_context": self.use_side_chain_context,
+            "cutoff_for_score": self.cutoff_for_score,
+            "implementation": self.implementation,
+            "model_checkpoint": self.model_checkpoint,
         }
-        supported_fields = getattr(LigandMPNNSampleConfig, "model_fields", {})
-        if "model_type" in supported_fields:
-            tool_config_kwargs["model_type"] = self.model_type
-        if "use_side_chain_context" in supported_fields:
-            tool_config_kwargs["use_side_chain_context"] = self.use_side_chain_context
-        if "cutoff_for_score" in supported_fields:
-            tool_config_kwargs["cutoff_for_score"] = self.cutoff_for_score
-        if "checkpoint_path" in supported_fields:
-            tool_config_kwargs["checkpoint_path"] = self.checkpoint_path
         tool_config = LigandMPNNSampleConfig(**tool_config_kwargs)
 
         result = run_ligandmpnn_sample(
@@ -382,6 +409,7 @@ class LigandMPNNGenerator(Generator):
                 all_interface_recovery.append(design.metrics.get("ligand_interface_sequence_recovery", None))
                 all_pmpnn.append(design.metrics.get("pmpnn", None))
 
+        check_fixed_positions_kept(self, sampling_structure_inputs, generated_sequences)
         key = self._spec.key
         for proposal, sequence, structure, recovery, interface_recovery, pmpnn in zip(
             self.segment.proposal_sequences,

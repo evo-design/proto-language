@@ -8,9 +8,9 @@ score. The raw fitness is mapped to a ``[0, 1]``
 energy through a sigmoid centred on ``sigmoid_center``; ``direction="max"`` rewards high
 fitness (low energy) and ``direction="min"`` rewards low fitness.
 
-This constraint is discrete-only (no gradient/backward mode): Encodon operates on codon-level
-logits over 64 codons, which do not match the optimizer's per-nucleotide ``(L, 4)`` sequence
-logits, so there is no faithful gradient bridge. Use it in discrete/semigreedy optimization.
+This constraint is discrete-only (no gradient/backward mode) because ``codonfm-fitness`` exposes
+no gradient for this objective; use ``codonfm-perplexity`` for gradient-based CodonFM scoring.
+Use this constraint in discrete/semigreedy optimization.
 
 Examples:
     >>> from proto_language.core import Constraint, Segment

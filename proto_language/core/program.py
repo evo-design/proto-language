@@ -9,7 +9,11 @@ objects by identity, each stage's results flow into the next without manual hand
 A program-level ``seed`` owns run determinism and ``num_results`` flows down to any
 optimizer that does not set its own. After the run, ``constructs`` hold the final
 sequences, ``energy_scores`` reports the final-stage energies (lower is better), and
-``export()`` / ``to_dataframe()`` / ``to_fasta()`` emit results.
+``export()`` / ``to_dataframe()`` / ``to_fasta()`` emit results. ``run(checkpoint_dir=...)``
+writes a JSON checkpoint after each stage, and every ``checkpoint_interval`` iterations within
+a stage that sets one, so ``run(resume=True)`` continues from the latest; ``deadline`` stops
+stages cooperatively. ``export()`` also writes the code and tool versions behind the run
+(``run_info.json``).
 
 Examples:
     Build a single-stage program and inspect its final joined sequence:
@@ -43,8 +47,12 @@ Examples:
     >>> program.export(path="run_out")  # PosixPath('run_out')
 """
 
+import functools
+import json
 import logging
 import math
+import os
+import re
 import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -52,18 +60,166 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
+from proto_tools.tools.tool_registry import ToolRegistry
 from proto_tools.utils.tool_pool import ToolPool
+from pydantic import BaseModel
 
-from proto_language.core.generator import GeneratorInputType
+from proto_language.core.constraint import Constraint
+from proto_language.core.generator import Generator, GeneratorInputType
 from proto_language.core.optimizer import Optimizer, derive_seeds
+from proto_language.utils.base import BaseConfig, ConfigField
 from proto_language.utils.io import (
     build_results,
     flatten_table,
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
+from proto_language.utils.run_info import code_version as _code_version
+from proto_language.utils.serialization import make_json_safe
 
 logger = logging.getLogger(__name__)
+
+# stage_<n>.json: stage n completed. stage_<n>_iter_<k>.json: stage n checkpointed after iteration k.
+_CHECKPOINT_NAME = re.compile(r"stage_(\d+)(?:_iter_(\d+))?\.json")
+# Stage config fields left out of the resume fingerprint: where tools run, logging, a tool's
+# failure limit, and how often a stage checkpoints may differ between runs of the same program
+# without changing its results, and component seeds are written from the program seed (compared
+# on its own) when each stage runs.
+_FINGERPRINT_EXCLUDED_FIELDS = frozenset(
+    {"device", "verbose", "prediction_timeout", "checkpoint_interval", "seed", "seeds"}
+)
+
+
+class StagePromotionConfig(BaseConfig):
+    """Pruning applied to the candidate pool handed from one stage to the next.
+
+    Candidates are ranked by the finished stage's energy (lower is better); the best
+    ``max_candidates`` are kept, greedily skipping any within ``min_hamming`` of an
+    already-kept candidate. The next optimizer re-expands the promoted pool to its
+    ``num_results`` by cycling copies, so pruning concentrates rather than shrinks it.
+
+    Attributes:
+        max_candidates (int | None): Keep at most this many top candidates (None = no cap).
+        min_hamming (float): Minimum normalized Hamming distance between kept candidates, over the
+            segments that differ across candidates (fixed flanks are ignored).
+
+    Examples:
+        Keep the best 32 candidates, skipping near-duplicates:
+        >>> StagePromotionConfig(max_candidates=32, min_hamming=0.05)
+    """
+
+    max_candidates: int | None = ConfigField(
+        default=None, title="Max Candidates", description="Keep at most this many top candidates (None = no cap).", ge=1
+    )
+    min_hamming: float = ConfigField(
+        default=0.0,
+        title="Min Hamming",
+        description="Min normalized Hamming distance between kept candidates, over segments that vary.",
+        ge=0,
+        le=1,
+    )
+
+
+def _checkpoint_files(checkpoint_dir: Path) -> dict[tuple[int, int], Path]:
+    """Map each checkpoint file in ``checkpoint_dir`` to its progress key, ignoring other names.
+
+    The key is ``(stage to run next, its completed iterations)``: ``stage_<n>.json`` is
+    ``(n + 1, 0)`` and ``stage_<n>_iter_<k>.json`` is ``(n, k)``, so the newest checkpoint has
+    the largest key.
+    """
+    files = {}
+    for path in checkpoint_dir.glob("stage_*.json"):
+        match = _CHECKPOINT_NAME.fullmatch(path.name)
+        if match is not None:
+            stage, iteration = match.groups()
+            key = (int(stage) + 1, 0) if iteration is None else (int(stage), int(iteration))
+            files[key] = path
+    return files
+
+
+def _without_excluded_fields(value: Any) -> Any:
+    """Drop ``_FINGERPRINT_EXCLUDED_FIELDS`` keys from nested JSON-safe data."""
+    if isinstance(value, dict):
+        return {k: _without_excluded_fields(v) for k, v in value.items() if k not in _FINGERPRINT_EXCLUDED_FIELDS}
+    if isinstance(value, list):
+        return [_without_excluded_fields(v) for v in value]
+    return value
+
+
+def _code_changes(saved: dict[str, Any], current: dict[str, dict[str, str]]) -> list[str]:
+    """Describe, per package, the source files added, removed, or edited since ``saved``."""
+    changes = []
+    for package, files in current.items():
+        old = saved.get(package)
+        if not isinstance(old, dict):
+            continue
+        changed = sorted(path for path in files.keys() | old.keys() if files.get(path) != old.get(path))
+        if changed:
+            shown = ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "")
+            changes.append(f"{len(changed)} {package} file(s) differ: {shown}")
+    return changes
+
+
+def _settings(config: Any) -> Any:
+    """A config's non-default fields, so adding a defaulted field does not change old fingerprints."""
+    if isinstance(config, BaseModel):
+        return config.model_dump(mode="json", exclude_defaults=True)
+    return config
+
+
+def _fingerprint_differences(saved: Any, current: Any, path: str = "fingerprint") -> list[str]:
+    """List the paths where two JSON fingerprints differ, with both values."""
+    if isinstance(saved, dict) and isinstance(current, dict):
+        keys = [*saved, *(k for k in current if k not in saved)]
+        return [
+            diff
+            for key in keys
+            for diff in _fingerprint_differences(
+                saved.get(key, "<missing>"), current.get(key, "<missing>"), f"{path}.{key}"
+            )
+        ]
+    if isinstance(saved, list) and isinstance(current, list) and len(saved) == len(current):
+        return [
+            diff
+            for i, pair in enumerate(zip(saved, current, strict=True))
+            for diff in _fingerprint_differences(*pair, f"{path}[{i}]")
+        ]
+    if saved == current:
+        return []
+    return [f"{path}: checkpoint={repr(saved)[:80]}, program={repr(current)[:80]}"]
+
+
+def _normalized_hamming(a: tuple[str, ...], b: tuple[str, ...]) -> float:
+    """Mismatch fraction over the segments' longer lengths; length differences count as mismatches."""
+    n = sum(max(len(x), len(y)) for x, y in zip(a, b, strict=True))
+    mismatches = sum(
+        sum(p != q for p, q in zip(x, y, strict=False)) + abs(len(x) - len(y)) for x, y in zip(a, b, strict=True)
+    )
+    return mismatches / n if n else 0.0
+
+
+def _select_promoted(keys: list[tuple[str, ...]], energies: list[float], config: StagePromotionConfig) -> list[int]:
+    """Return pool indices to promote, in energy order.
+
+    Args:
+        keys (list[tuple[str, ...]]): Per-candidate ``Optimizer._varying_keys`` key used for Hamming comparisons.
+        energies (list[float]): Per-candidate stage energies (lower is better).
+        config (StagePromotionConfig): Promotion settings.
+
+    Returns:
+        list[int]: Kept indices, best first.
+    """
+    pool = len(keys)
+    target = pool if config.max_candidates is None else min(config.max_candidates, pool)
+    order = sorted(range(pool), key=lambda i: energies[i] if math.isfinite(energies[i]) else math.inf)
+    kept: list[int] = []
+    for i in order:
+        if len(kept) == target:
+            break
+        if all(_normalized_hamming(keys[i], keys[j]) >= config.min_hamming for j in kept):
+            kept.append(i)
+    return kept
 
 
 class Program:
@@ -136,6 +292,11 @@ class Program:
         >>> # Access history from each optimizer
         >>> rs_history = program.optimizers[0].history
         >>> mcmc_history = program.optimizers[1].history
+
+        Checkpoint each stage and resume after an interruption (same seed):
+        >>> program.run(checkpoint_dir="ckpt", deadline=time.time() + 3600)
+        >>> program.run(checkpoint_dir="ckpt", resume=True)  # skips completed stages
+        >>> optimizer_2.config.checkpoint_interval = 10  # also checkpoint MCMC every 10 steps
     """
 
     def __init__(
@@ -145,6 +306,7 @@ class Program:
         verbose: bool = False,
         compute: ToolPool | None = None,
         seed: int | None = None,
+        promotion: StagePromotionConfig | None = None,
     ) -> None:
         """Initialize a Program with a list of optimizers to run sequentially.
 
@@ -162,7 +324,11 @@ class Program:
                 ToolPool() (symmetric across GPU and CPU-only hosts).
             seed (int | None): Random seed for fully reproducible optimization. When set,
                 derives unique optimizer config seeds, overriding optimizer-level
-                seeds. Same seed + same input = same output.
+                seeds. The same seed and inputs give the same output up to GPU numerical
+                noise and how batches are split across devices (``notes/seeding.md``).
+            promotion (StagePromotionConfig | None): Prune each stage's result pool
+                before handing it to the next stage, which re-expands it to its
+                num_results by cycling copies. None (default) hands off the full pool.
 
         Raises:
             ValueError: If optimizers list is empty or if optimizers don't share
@@ -180,6 +346,7 @@ class Program:
 
         self.optimizers = optimizers
         self.num_results = num_results
+        self.promotion = promotion
 
         # Flow num_results to optimizers that don't have it set. Optimizers can optionally override
         for opt in self.optimizers:
@@ -216,6 +383,9 @@ class Program:
 
         self.current_stage = 0
         self._stage_results: list[dict[str, Any]] = []
+        # Tools each stage called (ToolRegistry.record_calls), by stage index. A completed stage without an
+        # entry (restored from a checkpoint written before calls were recorded) falls back to declared tools.
+        self._stage_tool_calls: dict[int, dict[str, str | None]] = {}
         self._validate_program()
         logger.debug(f"Program initialized: optimizers={len(self.optimizers)}, constructs={len(self.constructs)}")
 
@@ -336,6 +506,47 @@ class Program:
         # 7. Validate each generator's input_type contract is satisfiable in stage order.
         self._validate_generator_inputs()
 
+    @staticmethod
+    def _check_logits_handoff(stage_idx: int, optimizer: Optimizer, logits_segments: set[int]) -> None:
+        """Raise if a logits-reading generator has none to read; update ``logits_segments`` for later stages.
+
+        A generator reads logits iff it keeps them (``_preserve_logits_after_sample()``).
+
+        Args:
+            stage_idx (int): Index of the stage being checked.
+            optimizer (Optimizer): The stage's optimizer.
+            logits_segments (set[int]): Ids of segments carrying logits into this stage; updated in place.
+
+        Raises:
+            ValueError: If a generator that reads logits has none on its segment, or another generator on
+                that segment in the same stage clears them.
+        """
+        by_segment: dict[int, list[Generator]] = {}
+        for generator in optimizer.generators:
+            if generator.is_assigned:
+                for segment in generator.segments:
+                    by_segment.setdefault(id(segment), []).append(generator)
+        for generator in optimizer.generators:
+            if not (generator.is_assigned and generator._preserve_logits_after_sample()):
+                continue
+            primary = generator.segments[0]
+            name, label = generator.__class__.__name__, primary.label or "unlabeled"
+            if id(primary) not in logits_segments:
+                raise ValueError(
+                    f"Stage {stage_idx} generator {name} reads logits, but segment {label!r} has none at this "
+                    f"stage. Give it logits (e.g. a GradientOptimizer stage before it, or starting logits), or "
+                    f"use a generator that reads only the sequence."
+                )
+            clearers = [g.__class__.__name__ for g in by_segment[id(primary)] if not g._preserve_logits_after_sample()]
+            if clearers:
+                raise ValueError(
+                    f"Stage {stage_idx} generator {name} reads logits on segment {label!r}, but {clearers} in the "
+                    f"same stage clear them when they mutate it."
+                )
+        for segment_id, generators in by_segment.items():
+            if not all(g._preserve_logits_after_sample() for g in generators):
+                logits_segments.discard(segment_id)
+
     def _validate_generator_inputs(self) -> None:
         """Walk optimizer stages in order; raise if any generator's declared input is unavailable at runtime.
 
@@ -345,12 +556,16 @@ class Program:
             - ``PROMPT``: ``generator.config.prompts`` must be non-empty, unless the stage supplies prompts at
               runtime (``CyclingOptimizer`` via pipeline/conditioning_fn; ``BeamSearchOptimizer`` via ``config.prompt``).
             - ``STRUCTURE``: ``generator.config.structure_inputs`` must be non-empty, or the stage must be a
-              ``CyclingOptimizer`` (named pipeline or conditioning_fn supplies structures).
-
-        Note:
-            ``LOGITS`` is not checked here — ``PositionWeightGenerator`` raises a clear runtime error
-            (``"Proposal on segment 'X' has no logits."``) if wired outside a ``GradientOptimizer``.
-            Stale-logits/structure invalidation is also enforced at runtime in ``Generator.sample()``.
+              ``CyclingOptimizer`` (named pipeline or conditioning_fn supplies structures). With
+              ``structure_source="proposal_structure"`` the stage must not be cycling, and the target segment
+              must be able to carry structures: its starting sequences have one, the last earlier generator on
+              it keeps structures (``_preserve_structure_after_sample()``, e.g. a backbone generator), or an
+              earlier constraint on it can attach one (a registered constraint that calls a
+              ``structure_prediction`` tool or is registered with ``attaches_structures=True``, or any
+              unregistered constraint). A missing structure still raises at sample time.
+            - Logits: a generator that reads ``proposal.logits`` needs them on its segment: from the segment's
+              starting sequences, a stage whose ``_seeded_logits_segments()`` includes it (e.g. ``GradientOptimizer``
+              seeds its target), or earlier stages whose generators all keep logits. No other generator on that segment in the same stage may clear them.
 
         Raises:
             ValueError: If any generator's declared ``input_type`` is not satisfied at its stage.
@@ -365,8 +580,28 @@ class Program:
             for segment in construct.segments
             if segment.populated_sequences
         }
+        # Segments that may carry structures going into each stage: attached to their starting sequences, kept by
+        # the last generator on them, or attached by a structure-predicting constraint.
+        structure_segments: set[int] = {
+            id(segment)
+            for construct in self.constructs
+            for segment in construct.segments
+            if any(
+                seq.structure is not None
+                for seq in [segment.original_sequence, *segment.result_sequences, *segment.proposal_sequences]
+            )
+        }
+        # Segments whose proposals carry logits going into each stage.
+        logits_segments: set[int] = {
+            id(segment)
+            for construct in self.constructs
+            for segment in construct.segments
+            if any(seq.logits is not None for seq in [segment.original_sequence, *segment.proposal_sequences])
+        }
 
         for stage_idx, optimizer in enumerate(self.optimizers):
+            logits_segments.update(id(segment) for segment in optimizer._seeded_logits_segments())
+            self._check_logits_handoff(stage_idx, optimizer, logits_segments)
             # Cycling/BeamSearch supply input dynamically; skip the config-source check for those input_types.
             under_cycling = isinstance(optimizer, CyclingOptimizer)
             supplies_prompts = under_cycling or isinstance(optimizer, BeamSearchOptimizer)
@@ -388,8 +623,28 @@ class Program:
                             f"requires non-empty prompts on its config (got {prompts!r})."
                         )
 
-                # (2) STRUCTURE: inverse-folding generators need config.structure_inputs (unless under Cycling).
-                if kind == GeneratorInputType.STRUCTURE and not under_cycling:
+                # Only the primary is consumed by ``_sample()``; tied segments are mirrored from it.
+                primary = target_segments[0]
+                primary_label = primary.label or "unlabeled"
+
+                # (2) STRUCTURE: inverse-folding generators need config.structure_inputs (unless under Cycling),
+                # or, with structure_source="proposal_structure", structures attached to the segment's proposals.
+                proposal_structures = getattr(config, "structure_source", None) == "proposal_structure"
+                if kind == GeneratorInputType.STRUCTURE and proposal_structures:
+                    if under_cycling:
+                        raise ValueError(
+                            f"Stage {stage_idx} inverse folding generator {generator.__class__.__name__} has "
+                            f"structure_source='proposal_structure', but a CyclingOptimizer passes its own structure "
+                            f"inputs; use structure_source='configured_structure_inputs' under cycling."
+                        )
+                    if id(primary) not in structure_segments:
+                        raise ValueError(
+                            f"Stage {stage_idx} inverse folding generator {generator.__class__.__name__} has "
+                            f"structure_source='proposal_structure', but segment {primary_label!r} has no structure "
+                            f"at this stage. Place an earlier stage that attaches structures to it (e.g. a backbone "
+                            f"generator such as rfdiffusion-mpnn-binder), or configure structure_inputs."
+                        )
+                elif kind == GeneratorInputType.STRUCTURE and not under_cycling:
                     structure_inputs = getattr(config, "structure_inputs", None)
                     if not structure_inputs:
                         raise ValueError(
@@ -398,10 +653,6 @@ class Program:
                             f"(or, if it generates its own structures rather than consuming them, it should not "
                             f"declare input_type=STRUCTURE)."
                         )
-
-                # Only the primary is consumed by ``_sample()``; tied segments are mirrored from it.
-                primary = target_segments[0]
-                primary_label = primary.label or "unlabeled"
 
                 # (3) STARTING_SEQUENCE: mutation generators need a sequence to mutate on the primary segment.
                 if (
@@ -415,9 +666,47 @@ class Program:
                         f"Set segment.input_sequence, or place a prior optimizer stage that writes to it."
                     )
 
-                # (4) Mark target segments as populated so downstream STARTING_SEQUENCE checks see them.
+                # (4) Mark target segments as populated so downstream STARTING_SEQUENCE checks see them. sample()
+                # clears proposal structures unless the generator keeps them, as it does logits.
                 for target in target_segments:
                     populated_segments.add(id(target))
+                    if generator._preserve_structure_after_sample():
+                        structure_segments.add(id(target))
+                    else:
+                        structure_segments.discard(id(target))
+
+            # Constraints run after this stage's generators and may attach predicted structures to their inputs.
+            structure_segments.update(
+                id(segment)
+                for constraint in optimizer.constraints
+                if self._may_attach_structures(constraint)
+                for segment in constraint.inputs
+            )
+
+    @staticmethod
+    def _may_attach_structures(constraint: Constraint) -> bool:
+        """Whether ``constraint`` can attach predicted structures to its inputs' proposals.
+
+        A registered constraint can when it calls a ``structure_prediction`` tool (its ``tools_called``)
+        or is registered with ``attaches_structures=True`` (e.g. ``metal3d-probability``, which packs
+        proposals onto a scaffold). An unregistered one may return structures from any function, so it
+        is assumed to.
+
+        Args:
+            constraint (Constraint): A stage's constraint.
+
+        Returns:
+            bool: True if the constraint may attach structures.
+        """
+        from proto_language.constraint.constraint_registry import ConstraintRegistry
+
+        key = ConstraintRegistry.find_key(constraint)
+        if key is None:
+            return True
+        spec = ConstraintRegistry.get(key)
+        return spec.attaches_structures or any(
+            ToolRegistry.get(tool).category == "structure_prediction" for tool in spec.tools_called
+        )
 
     def _log_stage_results(self, stage_index: int, results: list[dict[str, Any]]) -> None:
         """Log results for a completed optimization stage."""
@@ -430,21 +719,62 @@ class Program:
                 seqs = [seg["sequence"] for seg in construct["segments"]]
                 logger.debug(f"    {construct['label']}: {' | '.join(seqs)}")
 
-    def run(self, *, device: Literal["modal"] | None = None) -> None:
+    def run(
+        self,
+        *,
+        device: Literal["modal"] | None = None,
+        checkpoint_dir: Path | str | None = None,
+        resume: bool = False,
+        deadline: float | None = None,
+    ) -> None:
         """Execute the sequence optimization process for all optimizers sequentially.
 
-        Each optimizer builds on the results of the previous one. State automatically
-        persists between optimizers through the shared construct objects.
+        Each optimizer starts from the previous one's results, which it reads from the
+        construct objects all stages share.
+
+        Checkpoints are written after each completed stage and, for stages whose config sets
+        ``checkpoint_interval``, every that many iterations within the stage. On resume an
+        interrupted stage continues from its last mid-stage checkpoint, or reruns from its
+        start without one; both replay the uninterrupted run's tool calls because seeds derive
+        from the program seed and the checkpoint saves every seed stream's position. ``run``
+        returns only when every stage has finished; otherwise it raises ``TimeoutError`` (see
+        ``notes/error-handling.md``, Time Limits).
 
         Args:
             device (Literal["modal"] | None): Route GPU tool calls to Modal. Missing
                 apps deploy when first called; CPU tools continue to run locally.
+            checkpoint_dir (Path | str | None): Directory for the checkpoint, written atomically
+                as ``stage_{i}.json`` after each completed stage and ``stage_{i}_iter_{k}.json``
+                at a stage's ``checkpoint_interval`` (only the latest is kept). A fresh
+                (non-resume) run warns that any checkpoint already there will be replaced when
+                it writes its first one. None writes nothing.
+            resume (bool): Continue from the latest checkpoint in ``checkpoint_dir`` (starts
+                fresh if none exists).
+            deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
+                for the whole run, checked cooperatively. None runs every stage to the end.
+
+        Raises:
+            ValueError: If ``resume`` is set without ``checkpoint_dir``, a stage sets a
+                ``checkpoint_interval`` it cannot honour, or the checkpoint was written by a
+                different program (seed, ``num_results``, promotion, segments, or an
+                optimizer, generator, or constraint config); the error names what differs.
+            TimeoutError: If the deadline cuts a stage short (its state at the cut is not
+                checkpointed; resume continues from its last mid-stage checkpoint, if any) or
+                passes with stages left (after the checkpoint). Results so far stay on the
+                program, e.g. ``export(stage=...)``.
         """
+        if resume and checkpoint_dir is None:
+            raise ValueError("resume=True requires checkpoint_dir")
+        for opt in self.optimizers:
+            opt._check_checkpoint_interval()  # The config field may have been assigned after construction
+            opt._resume_state = None  # Only a checkpoint loaded by this run may arm a resume
+        ckpt_dir = Path(checkpoint_dir) if checkpoint_dir is not None else None
         dispatch_context = self._dispatch_context(device)
 
         # Reset stage tracking for fresh run
         self.current_stage = 0
         self._stage_results = []
+        self._stage_tool_calls = {}
 
         # Restore initial state on re-run (first optimizer captures pre-pipeline state)
         if self.optimizers[0]._initial_state is not None:
@@ -454,17 +784,331 @@ class Program:
             for opt in self.optimizers[1:]:
                 opt._initial_state = None
 
+        if ckpt_dir is not None and self.seed is None:
+            logger.warning("checkpoint_dir is set but seed is None; a resumed run will not match an uninterrupted one")
+        # Taken before any stage runs: some optimizers adjust their own config while running.
+        fingerprint = self._checkpoint_fingerprint() if ckpt_dir is not None else {}
+        code_version = _code_version() if ckpt_dir is not None else {}
+        if resume:
+            assert ckpt_dir is not None  # noqa: S101 -- mypy type narrowing
+            self._load_checkpoint(ckpt_dir, fingerprint, code_version)
+        elif ckpt_dir is not None:
+            # A fresh run owns the directory, but its first checkpoint replaces earlier runs' files only
+            # once written, which leaves time to abort a run started without resume=True.
+            existing = sorted(_checkpoint_files(ckpt_dir).values())
+            if existing:
+                names = ", ".join(path.name for path in existing)
+                logger.warning(
+                    f"Fresh run (resume=False): existing checkpoint(s) in {ckpt_dir} ({names}) "
+                    "will be replaced when this run writes its first checkpoint"
+                )
+
         seed_str = f", seed={self.seed}" if self.seed is not None else ""
         logger.info(f"Running program: {len(self.optimizers)} stage(s), num_results={self.num_results}{seed_str}")
         with dispatch_context, self._enter_compute(), self._log_duration("Program"):
-            for optimizer_stage_idx in range(len(self.optimizers)):
-                self.run_stage(optimizer_stage_idx)
+            for optimizer_stage_idx in range(self.current_stage, len(self.optimizers)):
+                optimizer = self.optimizers[optimizer_stage_idx]
+                if ckpt_dir is not None and optimizer.config.checkpoint_interval is not None:
+                    optimizer._checkpoint_hook = functools.partial(
+                        self._write_mid_stage_checkpoint, ckpt_dir, optimizer_stage_idx, fingerprint, code_version
+                    )
+                try:
+                    self.run_stage(optimizer_stage_idx, deadline=deadline)
+                finally:
+                    optimizer._checkpoint_hook = None
+                stage_label = f"stage {optimizer_stage_idx + 1}/{len(self.optimizers)}"
+                # The state at the cut is not checkpointed: resume continues from the stage's last
+                # mid-stage checkpoint, or reruns the stage from its start.
+                if optimizer._stop_reason == "deadline":
+                    raise TimeoutError(self._deadline_cut_message(ckpt_dir, optimizer_stage_idx, stage_label))
+                if ckpt_dir is not None:
+                    self._write_checkpoint(ckpt_dir, optimizer_stage_idx, fingerprint, code_version)
+                remaining = len(self.optimizers) - optimizer_stage_idx - 1
+                if remaining and deadline is not None and time.time() >= deadline:
+                    raise TimeoutError(f"Deadline reached after {stage_label}; {remaining} stage(s) not run")
+
+    def _checkpoint_fingerprint(self) -> dict[str, Any]:
+        """Return the program identity a checkpoint must match to be resumed.
+
+        Covers everything that changes results: seed, ``num_results``, promotion,
+        segments, and per stage the optimizer, generator, and constraint configs
+        (minus ``_FINGERPRINT_EXCLUDED_FIELDS``, which running a stage may rewrite, so the
+        same ``Program`` can resume after a ``TimeoutError``). Configs list only fields set
+        away from their defaults, so a field added later with a default keeps earlier
+        checkpoints resumable. Returned in the JSON form a checkpoint stores, so a saved and
+        a fresh fingerprint compare equal.
+        """
+        stages = [
+            {
+                "optimizer": opt.__class__.__name__,
+                "config": _settings(opt.config),
+                "generators": [
+                    {"generator": gen.__class__.__name__, "config": _settings(getattr(gen, "config", None))}
+                    for gen in opt.generators
+                ],
+                "constraints": [
+                    {
+                        "label": con.label,
+                        "function": getattr(con.function, "__name__", None),
+                        "weight": con.weight,
+                        "threshold": con.threshold,
+                        "function_config": _settings(con.function_config),
+                        "backward_config": _settings(con.backward_config),
+                    }
+                    for con in opt.constraints
+                ],
+            }
+            for opt in self.optimizers
+        ]
+        fingerprint = {
+            "seed": self.seed,
+            "num_results": self.num_results,
+            "promotion": _settings(self.promotion),
+            "segments": [[seg.label, seg.sequence_length] for c in self.constructs for seg in c.segments],
+            "stages": _without_excluded_fields(make_json_safe(stages)),
+        }
+        safe = make_json_safe(fingerprint)
+        return dict(json.loads(json.dumps(safe, default=str)))
+
+    def _collect_run_info(self, stage: int | None = None) -> dict[str, Any]:
+        """Return the code and tool versions behind this program's run, for ``export``.
+
+        Each completed stage up to ``stage`` (all of them when ``None``) contributes the tools it
+        called, recorded by ``run_stage``. A stage without a record (restored from a checkpoint
+        written before calls were recorded), or a program whose stages never ran through
+        ``run``/``run_stage``, falls back to the ``tools_called`` its registered components declare,
+        flagged ``recorded: false``. See ``proto_language.utils.run_info``.
+
+        Args:
+            stage (int | None): Last stage to include, as in ``export``.
+
+        Returns:
+            dict[str, Any]: ``collect_run_info`` output for the program's stages.
+        """
+        completed = len(self._stage_results) if stage is None else stage + 1
+        if completed == 0:
+            return collect_run_info([declared_stage_tools(self._declared_tools(opt)) for opt in self.optimizers])
+        return collect_run_info(
+            [
+                StageTools(tools=calls, recorded=True)
+                if (calls := self._stage_tool_calls.get(index)) is not None
+                else declared_stage_tools(self._declared_tools(self.optimizers[index]))
+                for index in range(completed)
+            ]
+        )
+
+    @staticmethod
+    def _declared_tools(optimizer: Optimizer) -> list[str]:
+        """Return the ``tools_called`` of a stage's registered optimizer, generators, and constraints."""
+        from proto_language.constraint.constraint_registry import ConstraintRegistry
+        from proto_language.generator.generator_registry import GeneratorRegistry
+        from proto_language.optimizer.optimizer_registry import OptimizerRegistry
+
+        specs: list[Any] = []
+        if (key := OptimizerRegistry.find_key(optimizer)) is not None:
+            specs.append(OptimizerRegistry.get(key))
+        specs += [GeneratorRegistry.get(k) for g in optimizer.generators if (k := GeneratorRegistry.find_key(g))]
+        specs += [ConstraintRegistry.get(k) for c in optimizer.constraints if (k := ConstraintRegistry.find_key(c))]
+        return [tool for spec in specs for tool in spec.tools_called or []]
+
+    def _write_checkpoint(
+        self,
+        checkpoint_dir: Path,
+        stage_index: int,
+        fingerprint: dict[str, Any],
+        code_version: dict[str, dict[str, str]],
+    ) -> None:
+        """Atomically write the cumulative checkpoint for a completed stage and drop older ones."""
+        payload = {
+            "stage": stage_index,
+            "fingerprint": fingerprint,
+            "code_version": code_version,
+            "state": self.serialize_state(),
+            "energy_scores": self.optimizers[stage_index].energy_scores,
+            "stage_results": self._stage_results,
+            "histories": [opt.history for opt in self.optimizers[: stage_index + 1]],
+            "stage_tool_calls": self._saved_tool_calls(stage_index),
+        }
+        path = self._replace_checkpoint(checkpoint_dir, f"stage_{stage_index}.json", payload)
+        logger.info(f"Checkpoint written: {path}")
+
+    def _write_mid_stage_checkpoint(
+        self,
+        checkpoint_dir: Path,
+        stage_index: int,
+        fingerprint: dict[str, Any],
+        code_version: dict[str, dict[str, str]],
+        iteration: int,
+    ) -> None:
+        """Atomically write the cumulative checkpoint of a running stage after ``iteration``.
+
+        Holds what a completed-stage checkpoint of the previous stages holds (their results
+        and histories) plus the running stage's ``in_progress`` state from
+        ``Optimizer._mid_stage_state``; ``_load_checkpoint`` tells the two apart by that key.
+
+        Args:
+            checkpoint_dir (Path): Checkpoint directory.
+            stage_index (int): The running stage.
+            fingerprint (dict[str, Any]): Program fingerprint taken when ``run()`` started.
+            code_version (dict[str, dict[str, str]]): Per-file source hashes of this process.
+            iteration (int): Completed iterations of the running stage.
+        """
+        optimizer = self.optimizers[stage_index]
+        payload = {
+            "stage": stage_index,
+            "iteration": iteration,
+            "fingerprint": fingerprint,
+            "code_version": code_version,
+            "stage_results": self._stage_results[:stage_index],
+            "histories": [opt.history for opt in self.optimizers[:stage_index]],
+            # The last entry is the running stage's calls so far.
+            "stage_tool_calls": self._saved_tool_calls(stage_index),
+            "in_progress": optimizer._mid_stage_state(iteration),
+        }
+        path = self._replace_checkpoint(checkpoint_dir, f"stage_{stage_index}_iter_{iteration}.json", payload)
+        logger.info(
+            f"Mid-stage checkpoint written: {path} (stage {stage_index + 1}/{len(self.optimizers)}, "
+            f"iteration {iteration})"
+        )
+
+    def _saved_tool_calls(self, stage_index: int) -> list[dict[str, str | None] | None]:
+        """Return the tool calls of stages ``0..stage_index`` for a checkpoint, None for an unrecorded stage."""
+        return [self._stage_tool_calls.get(index) for index in range(stage_index + 1)]
+
+    @staticmethod
+    def _replace_checkpoint(checkpoint_dir: Path, name: str, payload: dict[str, Any]) -> Path:
+        """Write ``payload`` to ``checkpoint_dir / name`` atomically and delete every other checkpoint.
+
+        Args:
+            checkpoint_dir (Path): Checkpoint directory, created if missing.
+            name (str): File name of the new checkpoint.
+            payload (dict[str, Any]): Checkpoint contents.
+
+        Returns:
+            Path: The written file.
+        """
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        path = checkpoint_dir / name
+        tmp = path.with_suffix(".json.tmp")
+        # Constraint metadata may hold values make_json_safe passes through (e.g. Path); stringify like exports do.
+        tmp.write_text(json.dumps(make_json_safe(payload), default=str))
+        os.replace(tmp, path)
+        # Each file is cumulative and resume reads only the newest, so the others are redundant.
+        for old in _checkpoint_files(checkpoint_dir).values():
+            if old != path:
+                old.unlink()
+        return path
+
+    @staticmethod
+    def _deadline_cut_message(checkpoint_dir: Path | None, stage_index: int, stage_label: str) -> str:
+        """Say where a resume continues a stage the deadline cut short.
+
+        Args:
+            checkpoint_dir (Path | None): Checkpoint directory of the run, if any.
+            stage_index (int): The cut stage.
+            stage_label (str): Human-readable stage label.
+
+        Returns:
+            str: The ``TimeoutError`` message.
+        """
+        files = _checkpoint_files(checkpoint_dir) if checkpoint_dir is not None else {}
+        latest = max(files, default=None)
+        if latest is not None and latest[0] == stage_index and latest[1] > 0:
+            return f"Deadline cut {stage_label} short; resume continues it after iteration {latest[1]}"
+        return f"Deadline cut {stage_label} short; it is not checkpointed and reruns on resume"
+
+    def _load_checkpoint(
+        self, checkpoint_dir: Path, fingerprint: dict[str, Any], code_version: dict[str, dict[str, str]]
+    ) -> None:
+        """Restore the last completed stage from ``checkpoint_dir``, if any.
+
+        Raises on a fingerprint (settings) mismatch; only warns when the code differs from the
+        code that wrote the checkpoint, since resuming after a deliberate fix is often intended.
+        """
+        files = _checkpoint_files(checkpoint_dir)
+        if not files:
+            logger.info(f"No checkpoint in {checkpoint_dir}; starting fresh")
+            return
+        path = files[max(files)]
+        payload = json.loads(path.read_text())
+        diffs = _fingerprint_differences(payload["fingerprint"], fingerprint)
+        if diffs:
+            more = f" (+{len(diffs) - 5} more)" if len(diffs) > 5 else ""
+            raise ValueError(f"Checkpoint {path} does not match this program: {'; '.join(diffs[:5])}{more}")
+        if "code_version" not in payload:
+            logger.warning(f"Checkpoint {path} records no code version, so unchanged code cannot be confirmed")
+        elif changes := _code_changes(payload["code_version"], code_version):
+            logger.warning(
+                f"Resuming {path} with different code than wrote it ({'; '.join(changes)}). The resume check "
+                "compares settings, not code, so the result may differ from an uninterrupted run."
+            )
+        # A checkpoint written before tool calls were recorded has none; those stages fall back to declared tools.
+        saved_calls = payload.get("stage_tool_calls") or []
+        self._stage_tool_calls = {index: calls for index, calls in enumerate(saved_calls) if calls is not None}
+        if "in_progress" in payload:
+            self._load_mid_stage_checkpoint(path, payload)
+            return
+        stage = payload["stage"]
+        self.restore_state(payload["state"], stage_index=stage + 1)
+        self._stage_results = payload["stage_results"]
+        self._restore_result_metadata(self._stage_results[stage])
+        histories = payload["histories"]
+        # Later stages rerun from their start, so drop any history a cut-short attempt left on this object.
+        for idx, opt in enumerate(self.optimizers):
+            opt.history = histories[idx] if idx < len(histories) else []
+        # JSON stores non-finite energies as null; restore them as inf (rejected proposals).
+        self.optimizers[stage].energy_scores = [
+            float("inf") if score is None else score for score in payload["energy_scores"]
+        ]
+        if self.current_stage == len(self.optimizers):
+            logger.info(f"Resumed from {path}: all {len(self.optimizers)} stage(s) already complete")
+        else:
+            logger.info(f"Resumed from {path}: continuing at stage {stage + 2}/{len(self.optimizers)}")
+
+    def _load_mid_stage_checkpoint(self, path: Path, payload: dict[str, Any]) -> None:
+        """Restore earlier stages from a mid-stage checkpoint and arm its stage to resume.
+
+        Args:
+            path (Path): The checkpoint file, for logging.
+            payload (dict[str, Any]): Its parsed contents (fingerprint already checked).
+        """
+        stage = payload["stage"]
+        self._stage_results = payload["stage_results"]
+        histories = payload["histories"]
+        for idx, opt in enumerate(self.optimizers):
+            opt.history = histories[idx] if idx < len(histories) else []
+        # run_stage skips promotion and pool initialization for an armed stage: its pools come from the checkpoint.
+        self.optimizers[stage]._load_mid_stage_state(payload["in_progress"])
+        self.current_stage = stage
+        logger.info(
+            f"Resumed from {path}: continuing stage {stage + 1}/{len(self.optimizers)} "
+            f"after iteration {payload['iteration']}"
+        )
+
+    def _restore_result_metadata(self, stage_result: dict[str, Any]) -> None:
+        """Copy per-sequence metadata from a stage's results back onto the restored pools.
+
+        ``serialize_state`` keeps only handoff fields, so without this a run resumed after
+        its last stage would export no constraint, generator, or sequence metadata.
+
+        Args:
+            stage_result (dict[str, Any]): ``extract_results`` output saved for the stage.
+        """
+        segments = [seg for construct in self.constructs for seg in construct.segments]
+        for result in stage_result["results"]:
+            saved = [seg for construct in result["constructs"] for seg in construct["segments"]]
+            for segment, seg_data in zip(segments, saved, strict=True):
+                seq = segment.result_sequences[result["result_idx"]]
+                seq._constraints_metadata = seg_data["constraints"]
+                seq._generator_metadata = seg_data["generators"]
+                seq._metadata = seg_data["metadata"]
 
     def run_stage(
         self,
         stage_index: int,
         *,
         device: Literal["modal"] | None = None,
+        deadline: float | None = None,
     ) -> None:
         """Execute a specific optimization stage.
 
@@ -478,6 +1122,8 @@ class Program:
         Args:
             stage_index (int): Zero-based index of the optimizer stage to run.
             device (Literal["modal"] | None): Route this stage's GPU tool calls to Modal.
+            deadline (float | None): Absolute wall-clock deadline (``time.time()`` seconds)
+                after which the optimizer stops cooperatively, if it supports early stops.
 
         Raises:
             IndexError: If stage_index is out of range.
@@ -496,37 +1142,64 @@ class Program:
             if stage_index > self.current_stage:
                 raise RuntimeError(f"Cannot skip to stage {stage_index}. Current stage is {self.current_stage}.")
 
-            # Re-running a previous stage: restore state from that stage's optimizer
-            if stage_index < self.current_stage:
-                # Use the target stage's initial state (captured before it ran)
-                self.optimizers[stage_index]._restore_initial_state()
-                self._stage_results = self._stage_results[:stage_index]
-                # Clear stale initial states from subsequent optimizers
-                for opt in self.optimizers[stage_index + 1 :]:
-                    opt._initial_state = None
-
             optimizer = self.optimizers[stage_index]
-            stage_label = f"Stage {stage_index + 1}/{len(self.optimizers)}"
-            logger.info(f"{stage_label}: {optimizer.__class__.__name__}")
-            optimizer._initialize_sequence_pools()
+            # A stage resuming from a mid-stage checkpoint restores its stage-start pools (promoted and
+            # initialized when it first ran) from the checkpoint instead.
+            resuming = optimizer._resume_state is not None
+            # Record every tool the stage calls (promotion included) for run_info.json.
+            with ToolRegistry.record_calls() as tool_calls:
+                # Re-running a previous stage: restore state from that stage's optimizer
+                if stage_index < self.current_stage:
+                    # Use the target stage's initial state (captured before it ran)
+                    optimizer._restore_initial_state()
+                    self._stage_results = self._stage_results[:stage_index]
+                    self._stage_tool_calls = {i: c for i, c in self._stage_tool_calls.items() if i < stage_index}
+                    # Clear stale initial states from subsequent optimizers
+                    for opt in self.optimizers[stage_index + 1 :]:
+                        opt._initial_state = None
+                elif stage_index > 0 and not resuming:
+                    # A re-run restores the already-promoted pool, so promote only on first run.
+                    self._promote_candidates(stage_index - 1)
+                # The running stage's entry is the live record, so a mid-stage checkpoint saves its calls
+                # so far; a stage resumed mid-stage starts from the calls saved before its checkpoint.
+                if resuming:
+                    tool_calls.update(self._stage_tool_calls.get(stage_index, {}))
+                self._stage_tool_calls[stage_index] = tool_calls
 
-            # Clear stale constraint metadata from previous stages
-            self._clear_sequence_metadata()
+                stage_label = f"Stage {stage_index + 1}/{len(self.optimizers)}"
+                logger.info(f"{stage_label}: {optimizer.__class__.__name__}")
+                if not resuming:
+                    optimizer._initialize_sequence_pools()
 
-            stage_start = time.perf_counter()
-            optimizer.run()
-            stage_elapsed = time.perf_counter() - stage_start
+                # Clear stale constraint metadata from previous stages
+                self._clear_sequence_metadata()
 
-            stage_result = self.extract_results(optimizer.energy_scores)
+                stage_start = time.perf_counter()
+                optimizer._arm_stop(deadline if optimizer._supports_early_stop else None)
+                try:
+                    optimizer.run()
+                finally:
+                    optimizer._stop_deadline = None
+                if optimizer._resume_state is not None:
+                    raise RuntimeError(
+                        f"{stage_label}: {optimizer.__class__.__name__}.run() ignored its mid-stage resume state"
+                    )
+                stage_elapsed = time.perf_counter() - stage_start
+                if optimizer._stop_reason == "deadline":
+                    logger.warning(f"{stage_label} cut short by the deadline; its results are partial")
+                elif optimizer._stop_reason == "plateau":
+                    logger.info(f"{stage_label} stopped early: best energy plateaued")
 
-            if self.verbose:
-                self._log_stage_results(stage_index, stage_result["results"])
+                stage_result = self.extract_results(optimizer.energy_scores)
 
-            finite = [s for s in optimizer.energy_scores if math.isfinite(s)]
-            best_str = f"best_energy={min(finite):.4f}" if finite else "no proposals accepted"
-            logger.info(f"{stage_label} complete in {stage_elapsed:.1f}s, {best_str}")
+                if self.verbose:
+                    self._log_stage_results(stage_index, stage_result["results"])
 
-            self._stage_results.append(stage_result)
+                finite = [s for s in optimizer.energy_scores if math.isfinite(s)]
+                best_str = f"best_energy={min(finite):.4f}" if finite else "no proposals accepted"
+                logger.info(f"{stage_label} complete in {stage_elapsed:.1f}s, {best_str}")
+
+                self._stage_results.append(stage_result)
             self.current_stage = stage_index + 1
 
     @staticmethod
@@ -561,7 +1234,6 @@ class Program:
             compute = self.compute
             return compute
 
-        from proto_tools.tools.tool_registry import ToolRegistry
         from proto_tools.utils.tool_pool import ToolPool
 
         if ToolRegistry.dispatch_backend_configured():
@@ -593,6 +1265,29 @@ class Program:
         yield
         logger.info(f"{label} complete in {time.perf_counter() - start:.1f}s")
 
+    def _promote_candidates(self, prev_stage: int) -> None:
+        """Prune every segment's result pool by the same promoted indices.
+
+        Args:
+            prev_stage (int): Index of the finished stage whose pool is handed off.
+
+        Raises:
+            ValueError: If the pool size does not match the stage's energy count.
+        """
+        if self.promotion is None:
+            return
+        energies = list(self.optimizers[prev_stage].energy_scores)
+        segments = [seg for construct in self.constructs for seg in construct.segments]
+        pools = [seg.result_sequences for seg in segments]
+        if any(len(pool) != len(energies) for pool in pools):
+            raise ValueError(
+                f"Stage {prev_stage} pool sizes {[len(p) for p in pools]} != {len(energies)} energy scores"
+            )
+        kept = _select_promoted(Optimizer._varying_keys(pools), energies, self.promotion)
+        logger.info(f"Promoting {len(kept)}/{len(energies)} candidates from stage {prev_stage + 1}")
+        for seg in segments:
+            seg.result_sequences = [seg.result_sequences[i] for i in kept]
+
     def get_stage_results(self, stage_index: int) -> dict[str, Any]:
         """Get results from a specific optimization stage."""
         if stage_index < 0 or stage_index >= len(self._stage_results):
@@ -621,9 +1316,9 @@ class Program:
     def serialize_state(self) -> dict[str, Any]:
         """Serialize program state for persistence between stages.
 
-        Stores sequence identity plus optimizer handoff state. Constraint and
-        generator metadata are excluded since they will be re-evaluated in
-        subsequent stages.
+        Stores each segment's result sequences with the fields the next stage reads
+        (sequence, logits, structure). Constraint and generator metadata are excluded
+        since later stages re-evaluate them.
         """
         segment_states = []
         for construct in self.constructs:
@@ -671,7 +1366,7 @@ class Program:
                 f"but state has {len(state['segments'])} segments"
             )
 
-        for segment, segment_state in zip(all_segments, state["segments"], strict=False):
+        for segment, segment_state in zip(all_segments, state["segments"], strict=True):
             segment.result_sequences = [Sequence.from_dict(seq_data) for seq_data in segment_state["result_sequences"]]
 
         # Update current_stage if specified (for resuming multi-stage optimization)
@@ -726,6 +1421,8 @@ class Program:
             ├── constructs.<fmt>       one row per (result, construct) — joined ``full_sequence``
             ├── optimization.<fmt>     one row per (timepoint, result) — from history
             ├── sequences.fasta
+            ├── run_info.json          code and tool versions (see ``proto_language.utils.run_info``)
+            ├── program.json           the program definition: every component's key and full config
             ├── assets/
             │   ├── res{i}_con{c}_seg{s}_structure.{pdb|cif}    seq.structure
             │   ├── res{i}_con{c}_seg{s}_logits.npy             seq.logits via np.save
@@ -742,8 +1439,11 @@ class Program:
             constraints (set[str] | None): Only include these constraint labels (constraints table only).
             include_proposals (bool): Include proposal rows (optimization table only).
             project (str | None): Folder name source when *path* is ``None``.
+
+        Returns:
+            Path: The output directory.
         """
-        return write_results_folder(
+        out = write_results_folder(
             results=self._results_for_stage(stage),
             history=self._collect_history(stage),
             path=path,
@@ -754,6 +1454,12 @@ class Program:
             constraints=constraints,
             project=project,
         )
+        (out / "run_info.json").write_text(json.dumps(self._collect_run_info(stage), indent=2) + "\n")
+        from proto_language.utils.program_json import serialize_program
+
+        program_json = serialize_program(self, strict=False)
+        (out / "program.json").write_text(json.dumps(program_json, indent=2) + "\n")
+        return out
 
     def to_dataframe(
         self,

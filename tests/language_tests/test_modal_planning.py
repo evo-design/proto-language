@@ -120,10 +120,12 @@ def test_context_leaves_local_only_gpu_tools_local(monkeypatch: pytest.MonkeyPat
         lambda *_args: pytest.fail("a local-only GPU tool was routed to Modal"),
     )
 
+    # Ask the registry rather than naming a tool, since tools gain Modal deployments over time.
+    local_only = next(spec.key for spec in ToolRegistry.list_gpu_tools() if spec.local_only is not None)
     with on_demand_modal_tools():
         backend = ToolRegistry._dispatch_backend
         assert backend is not None
-        assert backend("bindcraft-design", object(), object()) is None
+        assert backend(local_only, object(), object()) is None
 
 
 def test_context_does_not_overwrite_an_existing_backend(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,7 +201,7 @@ def test_program_modal_scope_preserves_local_tool_pool(monkeypatch: pytest.Monke
     observed: list[bool] = []
     monkeypatch.setattr("proto_tools.modal.app.resolve_environment", lambda value: value or "proto-env")
     monkeypatch.setattr(
-        program, "run_stage", lambda _stage: observed.append(ToolRegistry.dispatch_backend_configured())
+        program, "run_stage", lambda _stage, **_: observed.append(ToolRegistry.dispatch_backend_configured())
     )
 
     program.run(device="modal")
@@ -236,7 +238,7 @@ def test_modal_run_does_not_create_local_tool_pool(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("proto_tools.modal.app.resolve_environment", lambda value: value or "proto-env")
     resolved: list[object] = []
-    monkeypatch.setattr(program, "run_stage", lambda _stage: resolved.append(program._resolve_compute()))
+    monkeypatch.setattr(program, "run_stage", lambda _stage, **_: resolved.append(program._resolve_compute()))
 
     with patch("proto_tools.utils.tool_pool.ToolPool") as mock_pool_cls:
         program.run(device="modal")

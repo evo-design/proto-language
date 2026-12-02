@@ -6,7 +6,7 @@ Pydantic config class (enforced by ``ConfigField`` and
 ``tests/test_docstring_consistency.py``). This module exposes that material as
 typed Pydantic models so agents, CLIs, and notebooks can consume it uniformly.
 
-Two surfaces:
+Three surfaces:
 
 1. **Component docs** — ``get_constraint_doc`` / ``get_generator_doc`` /
    ``get_optimizer_doc`` return a ``ComponentDoc`` bundling the spec metadata,
@@ -15,6 +15,8 @@ Two surfaces:
    class docstring and ``__init__`` parameter signature for ``Sequence``,
    ``Segment``, ``Construct``, and ``Program`` (none of which are Pydantic
    models, so no JSON schema is emitted).
+3. **Search** — ``search_specs`` ranks components across the registries against a
+   natural-language query.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import inspect
 import logging
 from typing import Any, Literal
 
+from proto_tools.mcp.tools import search_score, search_terms
 from pydantic import BaseModel, Field
 from pydantic.fields import FieldInfo
 
@@ -32,7 +35,7 @@ from proto_language.core.program import Program
 from proto_language.core.segment import Segment
 from proto_language.core.sequence import Sequence
 from proto_language.generator.generator_registry import GeneratorRegistry, GeneratorSpec
-from proto_language.optimizer.optimizer_registry import OptimizerRegistry, OptimizerSpec
+from proto_language.optimizer.optimizer_registry import OptimizerRegistry, OptimizerSpec, constraint_incompatibility
 from proto_language.utils.base import BaseRegistry, BaseSpec
 from proto_language.utils.field_docs import field_docs_from_docstrings
 
@@ -130,11 +133,15 @@ class OptimizerSpecMetadata(BaseModel):
     )
     compatible_generators: list[str] | None = Field(
         default=None,
-        description="Generator keys this optimizer accepts; None means any unclaimed generator.",
+        description="Generator keys this optimizer accepts; None means any generator.",
     )
     required_constraint_mode: Literal["discrete", "gradient"] | None = Field(
         default=None,
         description="Constraint mode every paired constraint must support; None accepts either.",
+    )
+    tools_called: list[str] = Field(
+        default_factory=list,
+        description="proto-tools keys the optimizer itself calls, besides its constraints' and generators'.",
     )
 
 
@@ -345,6 +352,7 @@ def get_optimizer_doc(identifier: str) -> ComponentDoc:
             targets_single_segment=spec.targets_single_segment,
             compatible_generators=list(spec.compatible_generators) if spec.compatible_generators else None,
             required_constraint_mode=spec.required_constraint_mode,
+            tools_called=list(spec.tools_called),
         ),
     )
 
@@ -411,6 +419,48 @@ def list_categories(kind: ComponentKind) -> list[str]:
     return sorted(cats)
 
 
+def search_specs(
+    query: str, kind: ComponentKind | None = None, limit: int = 10
+) -> list[tuple[int, ComponentKind, BaseSpec]]:
+    """Rank components by keyword relevance to ``query``, best first.
+
+    Uses the scoring of ``proto-tools search``, so both CLIs answer a natural-language query the
+    same way. A component also matches on the proto-tools keys it calls, so naming a model
+    ("protenix") finds the constraints built on it.
+
+    Args:
+        query (str): Natural-language query, e.g. ``"keep gc content in range"``.
+        kind (ComponentKind | None): Restrict to one registry; ``None`` searches all three.
+        limit (int): Maximum results to return.
+
+    Returns:
+        list[tuple[int, ComponentKind, BaseSpec]]: ``(score out of 100, kind, spec)`` triples with a
+            nonzero score.
+
+    Raises:
+        ValueError: If ``limit`` is below 1.
+
+    Examples:
+        >>> search_specs("gc content", kind="constraint")[0][2].key  # 'gc-content'
+    """
+    if limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
+    terms = search_terms(query)
+    if not terms:
+        return []
+    kinds: list[ComponentKind] = [kind] if kind else ["constraint", "generator", "optimizer"]
+    scored: list[tuple[int, ComponentKind, BaseSpec]] = []
+    for k in kinds:
+        for spec in list_specs(k):
+            summary = " ".join([spec.label, spec.description, *(getattr(spec, "tools_called", None) or [])])
+            category = str(getattr(spec, "category", "") or "")
+            score = search_score(terms, spec.key, category, summary)
+            if score:
+                scored.append((score, k, spec))
+    scored.sort(key=lambda hit: (-hit[0], hit[2].key))
+    return scored[:limit]
+
+
 # =============================================================================
 # Compatibility graph
 # =============================================================================
@@ -436,17 +486,13 @@ class CompatibilityReport(BaseModel):
 
 
 def _compatible_for_optimizer(key: str) -> CompatibilityReport:
-    """For an optimizer, list constraints (mode-matching) and generators it accepts."""
+    """For an optimizer, list the constraints and generators it accepts."""
     spec = OptimizerRegistry.get(key)
     constraints: list[str] = []
     for c in list_specs("constraint"):
-        c_constraint: ConstraintSpec = c  # type: ignore[assignment]
-        if (
-            spec.required_constraint_mode is None
-            or (spec.required_constraint_mode == "discrete" and c_constraint.mode in {"discrete", "dual"})
-            or (spec.required_constraint_mode == "gradient" and c_constraint.mode in {"gradient", "dual"})
-        ):
-            constraints.append(c_constraint.key)
+        c_spec: ConstraintSpec = c  # type: ignore[assignment]
+        if constraint_incompatibility(spec, c_spec) is None:
+            constraints.append(c_spec.key)
 
     if spec.compatible_generators is None:
         generators = [g.key for g in list_specs("generator")]
@@ -462,16 +508,12 @@ def _compatible_for_optimizer(key: str) -> CompatibilityReport:
 
 
 def _compatible_for_constraint(key: str) -> CompatibilityReport:
-    """For a constraint, list optimizers whose required_constraint_mode the constraint satisfies."""
+    """For a constraint, list optimizers it can pair with."""
     spec = ConstraintRegistry.get(key)
     optimizers: list[str] = []
     for o in list_specs("optimizer"):
         o_spec: OptimizerSpec = o  # type: ignore[assignment]
-        if (
-            o_spec.required_constraint_mode is None
-            or (o_spec.required_constraint_mode == "discrete" and spec.mode in {"discrete", "dual"})
-            or (o_spec.required_constraint_mode == "gradient" and spec.mode in {"gradient", "dual"})
-        ):
+        if constraint_incompatibility(o_spec, spec) is None:
             optimizers.append(o_spec.key)
     return CompatibilityReport(kind="constraint", key=key, compatible_optimizers=sorted(optimizers))
 

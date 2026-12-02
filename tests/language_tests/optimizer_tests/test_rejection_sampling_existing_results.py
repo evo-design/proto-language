@@ -151,3 +151,23 @@ def test_rejection_sampling_generated_mode_rejects_missing_generators():
             constraints=[constraint],
             config=RejectionSamplingOptimizerConfig(proposal_source="generated", num_samples=1, num_results=1),
         )
+
+
+def test_existing_results_batch_size_leaves_config_unchanged():
+    """The batch size follows the upstream pool without rewriting the user's config."""
+    segment = Segment(sequence="AAAA", sequence_type="dna", label="candidate")
+    constraint = Constraint(
+        inputs=[segment], function=gc_content_constraint, function_config={"min_gc": 40, "max_gc": 60}
+    )
+    optimizer = RejectionSamplingOptimizer(
+        constructs=[Construct([segment], label="dna")],
+        generators=[],
+        constraints=[constraint],
+        config=RejectionSamplingOptimizerConfig(proposal_source="existing_results", num_samples=10, num_results=2),
+    )
+    configured = optimizer.config.proposal_batch_size
+    segment.result_sequences = [Sequence(s, "dna") for s in ("AAAA", "AAGG", "GGGG", "GGCC", "ACGT")]
+    optimizer._initialize_sequence_pools()
+
+    assert optimizer.proposal_batch_size == 5
+    assert optimizer.config.proposal_batch_size == configured

@@ -12,8 +12,8 @@ over natural / scrambled HTH operators. The consensus statistic is
 where a higher ``C`` means the design discriminates its target more strongly than
 typical natural operators. The score squashes ``C`` to ``[0, 1]`` (lower is better)
 via ``0.5 - 0.5 * tanh(C / 2)`` so a large positive consensus drives the score
-toward 0. DeepPBS failures degrade gracefully to ``z_DeepPBS = 0`` rather than
-crashing.
+toward 0. A failed NA-MPNN or DeepPBS batch call raises rather than scoring on
+one model alone.
 
 Examples:
     >>> # cfg = ConsensusSpecificityConfig(
@@ -43,11 +43,14 @@ from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.dna_binding_structure_helper import resolve_structure_paths
 from proto_language.constraint.protein_structure.dna_motif_specificity_constraint import (
     DNA_TO_INT,
+    _dna_strands,
+    _motif_rows,
     _to_ppm_matrix,
     sliding_logprob_advantage,
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
 from proto_language.core import ConstraintOutput, Sequence
+from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import ConfigField
 
 logger = logging.getLogger(__name__)
@@ -124,19 +127,25 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         off_target_motifs (list[str]): Off-target motifs (same length as the target).
         dna_indices (list[int]): 0-based DNA positions mapped to motif positions.
         desired_margin (float): Sliding-logprob margin scale (kept for parity / metadata).
-        dna_chain_label (int): Canonical DNA chain label for motif indexing (fwd strand typically 0).
+        dna_chain_label (int): Index of the DNA chain the motif is read on, among the DNA chains (0 = first).
         reference_path (str): Path to the JSON reference margin mean/std distribution.
         na_mpnn_config (NAMPNNSpecificityConfig): Tool config for na-mpnn-specificity predictions.
         deeppbs_config (DeepPBSSpecificityConfig): Tool config for deeppbs-specificity predictions.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): Structure-prediction tool; defaults to a DNA-capable predictor.
-        esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): Structure-prediction tool; defaults to a DNA-capable predictor.
+        esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
-        chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
+        chai1_config (Chai1Config): Inherited; unused (the Chai-1 wrapper does not fold DNA).
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
-        alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
+        mol1_config (Mol1Config): Mol-1 config (used when structure_tool="mol1").
+        opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        opendde_v2_config (OpenDDEV2Config): OpenDDE-v2 config (used when structure_tool="opendde_v2").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
     target_motif: str = ConfigField(
@@ -161,7 +170,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         title="DNA Chain Label",
         default=0,
         ge=0,
-        description="Canonical DNA chain label for motif indexing when multiple DNA chains exist (fwd strand 0).",
+        description="Index of the DNA chain the motif is read on, among the DNA chains in order (0 = first).",
     )
     reference_path: str = ConfigField(
         title="Reference Path",
@@ -178,12 +187,12 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         default_factory=DeepPBSSpecificityConfig,
         description="Tool config for deeppbs-specificity predictions.",
     )
-    structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2", "alphafold2_binder"
-    ] = ConfigField(
-        title="Structure Prediction Tool",
-        default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix).",
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "mol1", "opendde", "opendde_v2", "rf3"] = (
+        ConfigField(
+            title="Structure Prediction Tool",
+            default="alphafold3",
+            description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
+        )
     )
 
     @field_validator("target_motif", mode="before")
@@ -239,25 +248,23 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         return self
 
 
-def _select_chain_ppm(result: Any, dna_chain_label: int, motif_len: int) -> np.ndarray:
-    """Row-normalize a result's PPM and select the canonical DNA chain rows.
+def _margin_for_result(result: Any, strands: list[str], config: ConsensusSpecificityConfig) -> dict[str, float] | str:
+    """Sliding-logprob specificity advantage (margin) on the selected strand's rows of one tool result.
 
-    Falls back to all rows when chain labels are unavailable or the selected chain
-    is shorter than the motif.
+    Args:
+        result (Any): One NA-MPNN or DeepPBS specificity result.
+        strands (list[str]): The candidate's DNA strands, in complex order.
+        config (ConsensusSpecificityConfig): Supplies the motifs and ``dna_chain_label``.
+
+    Returns:
+        dict[str, float] | str: ``target_lp``, ``best_off_lp`` and ``advantage``, or why the
+            selected strand's rows cannot be read.
     """
+    rows = _motif_rows(result, strands, config.dna_chain_label, len(config.target_motif))
+    if isinstance(rows, str):
+        return f"{result.source_method}: {rows}"
     ppm = _to_ppm_matrix(result.predicted_ppm)
-    chain_labels = np.asarray(getattr(result, "chain_labels", []), dtype=np.int64)
-    if chain_labels.shape[0] == ppm.shape[0]:
-        chain_mask = chain_labels == int(dna_chain_label)
-        if int(np.sum(chain_mask)) >= motif_len:
-            ppm = ppm[chain_mask]
-    return ppm
-
-
-def _margin_for_result(result: Any, config: ConsensusSpecificityConfig) -> dict[str, float]:
-    """Sliding-logprob specificity advantage (margin) for one tool result."""
-    ppm = _select_chain_ppm(result, config.dna_chain_label, len(config.target_motif))
-    return sliding_logprob_advantage(ppm, config.target_motif, config.off_target_motifs)
+    return sliding_logprob_advantage(ppm[rows], config.target_motif, config.off_target_motifs)
 
 
 @constraint(
@@ -266,7 +273,18 @@ def _margin_for_result(result: Any, config: ConsensusSpecificityConfig) -> dict[
     config=ConsensusSpecificityConfig,
     description="Consensus DNA-readout specificity (C = z_NA-MPNN + z_DeepPBS)",
     uses_gpu=True,
-    tools_called=["alphafold3-prediction", "na-mpnn-specificity", "deeppbs-specificity"],
+    tools_called=[
+        "esmfold2-prediction",
+        "alphafold3-prediction",
+        "boltz2-prediction",
+        "protenix-prediction",
+        "mol1-prediction",
+        "opendde-prediction",
+        "opendde-v2-prediction",
+        "rf3-prediction",
+        "na-mpnn-specificity",
+        "deeppbs-specificity",
+    ],
     category="protein_structure",
     supported_sequence_types=["protein", "dna"],
     input_labels=None,
@@ -281,7 +299,7 @@ def consensus_operator_specificity_constraint(
     NA-MPNN and DeepPBS readout models, computes each model's dyad-aware
     sliding-window specificity margin (target vs. best off-target), z-normalizes
     each margin against the shipped reference distribution, and combines them as
-    ``C = z_NA-MPNN + z_DeepPBS``. DeepPBS failures degrade to ``z_DeepPBS = 0``.
+    ``C = z_NA-MPNN + z_DeepPBS``.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-candidate tuples (protein +
@@ -292,7 +310,16 @@ def consensus_operator_specificity_constraint(
         list[ConstraintOutput]: One result per candidate; lower score is better.
             Score is ``0.5 - 0.5 * tanh(C / 2)`` so a large positive consensus
             (strong discrimination) maps toward 0.0. Metadata carries each model's
-            margin, z-score, and the consensus ``C``.
+            margin, z-score, and the consensus ``C``, plus ``deeppbs_used_fallback`` (and
+            ``deeppbs_fallback_reason``) when DeepPBS's ``allow_fallback`` returned a uniform PPM.
+            A candidate whose selected-strand rows either tool cannot locate scores
+            ``MAX_ENERGY`` with ``readout_error``.
+
+    Raises:
+        RuntimeError: If NA-MPNN or DeepPBS returns a mismatched number of
+            predictions, or a result without a chain label or true base per row;
+            tool crashes propagate unchanged.
+        ValueError: If ``dna_chain_label`` or the motif does not fit a candidate's DNA chains.
     """
     if not input_sequences:
         return []
@@ -312,30 +339,35 @@ def consensus_operator_specificity_constraint(
     if len(na_results) != len(pdb_paths):
         raise RuntimeError("NA-MPNN specificity returned a mismatched number of predictions.")
 
-    deeppbs_results: list[Any] | None = None
-    deeppbs_error: str | None = None
-    try:
-        pbs_output = run_deeppbs_specificity(DeepPBSSpecificityInput(pdb_paths=pdb_paths), config.deeppbs_config)
-        candidate_results = list(pbs_output.results)
-        if len(candidate_results) != len(pdb_paths):
-            raise RuntimeError("DeepPBS specificity returned a mismatched number of predictions.")
-        deeppbs_results = candidate_results
-    except Exception as exc:  # DeepPBS failures degrade to z_deeppbs=0, not crash
-        deeppbs_error = str(exc)
-        logger.warning("consensus-operator-specificity: DeepPBS failed; using z_deeppbs=0 for this candidate: %s", exc)
+    pbs_output = run_deeppbs_specificity(DeepPBSSpecificityInput(pdb_paths=pdb_paths), config.deeppbs_config)
+    deeppbs_results = list(pbs_output.results)
+    if len(deeppbs_results) != len(pdb_paths):
+        raise RuntimeError("DeepPBS specificity returned a mismatched number of predictions.")
 
     outputs: list[ConstraintOutput] = []
-    for idx, pdb_path in enumerate(pdb_paths):
-        na_margin = _margin_for_result(na_results[idx], config)
+    for idx, (candidate, pdb_path) in enumerate(zip(input_sequences, pdb_paths, strict=True)):
+        strands = _dna_strands(candidate, config.dna_chain_label, len(config.target_motif))
+        na_margin = _margin_for_result(na_results[idx], strands, config)
+        pbs_margin = _margin_for_result(deeppbs_results[idx], strands, config)
+        if isinstance(na_margin, str) or isinstance(pbs_margin, str):
+            # Rows this one prediction dropped or misplaced cannot be read on the selected
+            # strand, so the candidate soft-fails rather than scoring the wrong rows.
+            error = "; ".join(margin for margin in (na_margin, pbs_margin) if isinstance(margin, str))
+            logger.warning("consensus readout for %s: %s", pdb_path, error)
+            metadata_error: dict[str, object] = {
+                "pdb_path": pdb_path,
+                "source_method": "consensus",
+                "dna_chain_label": int(config.dna_chain_label),
+                "readout_error": error,
+            }
+            outputs.append(ConstraintOutput(score=MAX_ENERGY, metadata=metadata_error))
+            continue
+
         na_advantage = na_margin["advantage"]
         z_na = z_score(na_advantage, na_ref["mean"], na_ref["std"]) if np.isfinite(na_advantage) else 0.0
 
-        pbs_advantage = float("nan")
-        z_pbs = 0.0
-        if deeppbs_results is not None:
-            pbs_margin = _margin_for_result(deeppbs_results[idx], config)
-            pbs_advantage = pbs_margin["advantage"]
-            z_pbs = z_score(pbs_advantage, pbs_ref["mean"], pbs_ref["std"]) if np.isfinite(pbs_advantage) else 0.0
+        pbs_advantage = pbs_margin["advantage"]
+        z_pbs = z_score(pbs_advantage, pbs_ref["mean"], pbs_ref["std"]) if np.isfinite(pbs_advantage) else 0.0
 
         consensus = z_na + z_pbs
         score = consensus_score(consensus)
@@ -354,8 +386,13 @@ def consensus_operator_specificity_constraint(
             "dna_chain_label": int(config.dna_chain_label),
             "reference_path": config.reference_path,
         }
-        if deeppbs_error is not None:
-            metadata["deeppbs_error"] = deeppbs_error
+        # With DeepPBS's allow_fallback, a uniform PPM stands in for a failed prediction; record it as
+        # the motif constraint does, so a fallback-scored candidate can be told apart.
+        pbs_result = deeppbs_results[idx]
+        if hasattr(pbs_result, "used_fallback"):
+            metadata["deeppbs_used_fallback"] = bool(pbs_result.used_fallback)
+        if getattr(pbs_result, "fallback_reason", None):
+            metadata["deeppbs_fallback_reason"] = str(pbs_result.fallback_reason)
         outputs.append(ConstraintOutput(score=score, metadata=metadata))
 
     return outputs

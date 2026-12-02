@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from unittest.mock import MagicMock, patch
 
 import pytest
+from proto_tools import Mmseqs2ClusteringConfig
 
 from proto_language import (
     ConstraintOutput,
@@ -38,6 +39,7 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizerConfig,
 )
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from tests.helpers.mock_clustering import patch_clustering
 
 
 class ConcreteOptimizerConfig(BaseOptimizerConfig):
@@ -584,6 +586,135 @@ class TestScoreEnergy:
         with pytest.raises(ValueError, match=r"operation must be 'add' or 'multiply'"):
             optimizer.score_energy(operation="invalid")
         constraint.evaluate.assert_not_called()
+
+
+class TestScoreDistinctProposals:
+    """Tests for scoring each distinct proposal once."""
+
+    @pytest.mark.parametrize(
+        ("group_size", "scored_pool"),
+        [(None, ["A", "C"]), (2, ["A", "C", "A"])],
+    )
+    def test_scores_each_distinct_proposal_once_per_group(self, group_size, scored_pool):
+        """Duplicates within a group are scored once and share the result and metadata; the pool is restored."""
+        construct, generator, constraint, segment = _setup_optimizer_components(num_proposals=4)
+        constraint.weight = 1.0
+        constraint.threshold = None
+        seen: list[list[str]] = []
+
+        def _evaluate(*_args, **_kwargs):
+            pool = [seq.sequence for seq in segment.proposal_sequences]
+            seen.append(pool)
+            for seq in segment.proposal_sequences:
+                seq._constraints_metadata["c"] = {"scored": seq.sequence}
+            return [float(ord(base)) for base in pool]
+
+        constraint.evaluate.side_effect = _evaluate
+        optimizer = ConcreteOptimizer([construct], [generator], [constraint], num_proposals=4, num_results=4)
+        pool = [Sequence("A"), Sequence("A"), Sequence("C"), Sequence("A")]
+        for seq in pool:
+            seq._constraints_metadata["c"] = {"scored": "stale"}
+        segment.proposal_sequences = pool
+
+        optimizer._score_distinct_proposals(group_size=group_size)
+
+        assert seen == [scored_pool]
+        assert segment.proposal_sequences is pool
+        assert optimizer.energy_scores == [65.0, 65.0, 67.0, 65.0]
+        assert optimizer._proposal_energy_scores == optimizer.energy_scores
+        assert optimizer._proposal_outcomes == ["accepted"] * 4
+        assert optimizer._last_constraint_scores == {"MockConstraint": [65.0, 65.0, 67.0, 65.0]}
+        assert [seq._constraints_metadata["c"]["scored"] for seq in pool] == ["A", "A", "C", "A"]
+        assert pool[1]._constraints_metadata is not pool[0]._constraints_metadata
+
+    def test_filter_counts_cover_the_full_pool(self):
+        """Filter pass counts and outcomes count every proposal, not just the distinct ones."""
+        construct, generator, constraint, segment = _setup_optimizer_components(num_proposals=4)
+        constraint.threshold = 0.5
+        constraint.evaluate.side_effect = lambda *_a, **_k: [seq.sequence != "C" for seq in segment.proposal_sequences]
+        optimizer = ConcreteOptimizer([construct], [generator], [constraint], num_proposals=4, num_results=4)
+        segment.proposal_sequences = [Sequence("A"), Sequence("A"), Sequence("C"), Sequence("A")]
+
+        optimizer._score_distinct_proposals()
+
+        assert optimizer._proposal_outcomes == ["accepted", "accepted", "MockConstraint", "accepted"]
+        assert optimizer._last_filter_pass_counts == {"MockConstraint": (3, 4)}
+
+
+class TestBestPerCluster:
+    """Test the cluster-based diversity selection shared by the top-k optimizers."""
+
+    @pytest.mark.parametrize(("limit", "expected"), [(2, [0, 2]), (3, [0, 1, 2])])
+    def test_keeps_best_per_cluster_then_fills_in_order(self, monkeypatch, limit, expected):
+        """Two clusters: limit 2 takes their best members; limit 3 adds the next best, kept in rank order."""
+        calls = patch_clustering(monkeypatch)
+        varying = [Sequence(s, "dna") for s in ["AAAA", "AAAT", "CCCC", "CCCG"]]
+        fixed = [Sequence("TTTT", "dna") for _ in range(4)]
+
+        kept = Optimizer._best_per_cluster(
+            [varying, fixed], [0, 1, 2, 3], [0.0] * 4, limit, Mmseqs2ClusteringConfig(min_seq_id=0.7)
+        )
+
+        assert kept == expected
+        assert calls == [["AAAA", "AAAT", "CCCC", "CCCG"]]  # the fixed segment is left out
+
+    @pytest.mark.parametrize(("limit", "expected"), [(2, [0, 1]), (3, [0, 1, 2])])
+    def test_filter_failures_only_fill_slots_valid_candidates_leave(self, monkeypatch, limit, expected):
+        """CCCC failed a filter (inf): its own cluster must not outrank AAAT, a near-duplicate of AAAA."""
+        calls = patch_clustering(monkeypatch)
+        pool = [Sequence(s, "dna") for s in ["AAAA", "AAAT", "CCCC"]]
+
+        kept = Optimizer._best_per_cluster(
+            [pool], [0, 1, 2], [0.0, 0.25, float("inf")], limit, Mmseqs2ClusteringConfig(min_seq_id=0.7)
+        )
+
+        assert kept == expected
+        assert calls == [["AAAA", "AAAT"]]  # the failure is not clustered
+
+    def test_clusters_each_combination_of_several_varying_segments(self, monkeypatch):
+        """("AC", "G") and ("A", "CG") join to the same string but stay two candidates; the fixed segment is left out."""
+        calls = patch_clustering(monkeypatch)
+        pools = [
+            [Sequence(s, "dna") for s in ["AC", "A", "TT"]],
+            [Sequence(s, "dna") for s in ["G", "CG", "TT"]],
+            [Sequence("GGGG", "dna") for _ in range(3)],
+        ]
+        assert Optimizer._varying_keys(pools) == [("AC", "G"), ("A", "CG"), ("TT", "TT")]
+
+        kept = Optimizer._best_per_cluster(
+            pools, [0, 1, 2], [0.0, 0.1, 0.2], 2, Mmseqs2ClusteringConfig(min_seq_id=0.9)
+        )
+
+        assert calls == [["ACG", "ACG", "TTTT"]]
+        assert kept == [0, 2]  # the identical joined sequences form one cluster, TTTT another
+
+    @pytest.mark.uses_env
+    @pytest.mark.parametrize(("min_seq_id", "expected"), [(0.9, [0, 2]), (1.0, [0, 1])])
+    def test_real_mmseqs2_clustering_groups_a_point_mutant(self, min_seq_id, expected):
+        """Real ``mmseqs2-clustering`` groups a one-residue mutant with its parent at 90% identity.
+
+        That frees the second slot for an unrelated protein; at 100% (the control) the mutant is its
+        own cluster and keeps the slot.
+        """
+        parent = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQVKVKALPDAQFEVVHSLAKWKRQTLGQHDFSAGEG"
+        mutant = parent[:40] + "W" + parent[41:]
+        unrelated = "GSHMSLEELLKRAEELIKEGNPEEALRLAEEALRLAKESGDPELIARVLLLLAEVYLRLGDLEKAKEYLERALELAKK"
+        pool = [Sequence(s, "protein") for s in [parent, mutant, unrelated]]
+
+        kept = Optimizer._best_per_cluster(
+            [pool], [0, 1, 2], [0.0, 0.1, 0.2], 2, Mmseqs2ClusteringConfig(min_seq_id=min_seq_id)
+        )
+
+        assert kept == expected
+
+    def test_rejects_mixed_sequence_types(self, monkeypatch):
+        patch_clustering(monkeypatch)
+        pools = [
+            [Sequence("AAAA", "dna"), Sequence("CCCC", "dna")],
+            [Sequence("MK", "protein"), Sequence("WW", "protein")],
+        ]
+        with pytest.raises(ValueError, match="one dna, rna or protein sequence type"):
+            Optimizer._best_per_cluster(pools, [0, 1], [0.0, 0.0], 1, Mmseqs2ClusteringConfig())
 
 
 class TestFilterConstraints:
@@ -1145,8 +1276,15 @@ class TestOptimizerRegistry:
     """Tests for OptimizerRegistry metadata fields."""
 
     def test_beam_search_compatible_generators_match_autoregressive(self):
+        # IgLM picks each chain's length and discards candidates that hit its token budget, so it
+        # cannot extend a beam by a fixed number of residues.
+        not_beam_searchable = {"iglm"}
         spec = OptimizerRegistry.get("beam-search")
-        autoregressive_keys = sorted(s.key for s in GeneratorRegistry.list_all() if s.category == "autoregressive")
+        autoregressive_keys = sorted(
+            s.key
+            for s in GeneratorRegistry.list_all()
+            if s.category == "autoregressive" and s.key not in not_beam_searchable
+        )
         assert sorted(spec.compatible_generators) == autoregressive_keys
 
     def test_general_optimizers_accept_all_generators(self):
@@ -1231,6 +1369,50 @@ class TestComponentCompatibility:
             constraints=[con],
             config=RejectionSamplingOptimizerConfig(num_results=1, num_samples=5),
         )
+
+    def test_required_generator_excluded_by_optimizer_raises(self, monkeypatch):
+        monkeypatch.setattr(OptimizerRegistry.get("rejection-sampling"), "compatible_generators", ["random-protein"])
+        seg = Segment(sequence="ACDEFG", sequence_type="protein")
+        gen = RandomProteinGenerator(RandomProteinGeneratorConfig())
+        gen.assign(seg)
+        con = ConstraintRegistry.create(
+            key="test-requires-proteinmpnn-generator", segments=[seg], config_dict={}, label="m", threshold=0.0
+        )
+        with pytest.raises(ValueError, match=r"requires the proteinmpnn generator, which .* does not accept"):
+            RejectionSamplingOptimizer(
+                constructs=[Construct([seg])],
+                generators=[gen],
+                constraints=[con],
+                config=RejectionSamplingOptimizerConfig(num_results=1, num_samples=5),
+            )
+
+    def test_compatible_excludes_constraint_with_excluded_required_generator(self):
+        from proto_language.utils.docs_api import get_compatibility
+
+        assert (
+            "test-requires-proteinmpnn-generator"
+            not in get_compatibility("optimizer", "beam-search").compatible_constraints
+        )
+
+    def test_gradient_discovery_lists_compiler_backed_constraint_but_validates_its_backend(self):
+        """Discovery is spec-level; construction still rejects a non-differentiable structure_tool."""
+        from proto_language.constraint import ConstraintRegistry
+        from proto_language.utils.docs_api import get_compatibility
+
+        assert "structure-plddt" in get_compatibility("optimizer", "gradient").compatible_constraints
+
+        seg = Segment(sequence="ACDEFG", sequence_type="protein")
+        gen = PositionWeightGenerator(PositionWeightGeneratorConfig())
+        gen.assign(seg)
+        con = ConstraintRegistry.create("structure-plddt", segments=[seg], config_dict={"structure_tool": "esmfold2"})
+        with pytest.raises(ValueError, match="differentiable"):
+            GradientOptimizer(
+                target_segment=seg,
+                constructs=[Construct([seg])],
+                generators=[gen],
+                constraints=[con],
+                config=GradientOptimizerConfig(num_steps=1),
+            )
 
     def test_incompatible_generator_rejected(self):
         seg = Segment(sequence="ACDEFG", sequence_type="protein")

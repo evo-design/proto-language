@@ -12,17 +12,18 @@ from typing import Any
 
 import numpy as np
 from proto_tools import (
+    MalinoisActivityTerm,
     MalinoisGradientConfig,
     MalinoisGradientInput,
-    MalinoisGradientLossTerm,
     MalinoisScoreConfig,
     MalinoisScoreInput,
     run_malinois_gradient,
     run_malinois_score,
 )
-from pydantic import ValidationError
+from proto_tools.utils import SigmoidGoal, compose_terms
 
 from proto_language.constraint.sequence_annotation.malinois_activity_constraint import (
+    MalinoisActivityCellType,
     MalinoisActivityConfig,
     malinois_activity_constraint,
     malinois_activity_score,
@@ -34,6 +35,7 @@ from proto_language.optimizer.constraint_compiler.base import (
     EffectiveWeight,
     GradientProvider,
     GradientProviderOutput,
+    parse_constraint_config,
     raise_for_failed_tool_output,
 )
 
@@ -76,25 +78,22 @@ class MalinoisGradientProvider(GradientProvider):
                 raise RuntimeError(f"{self.label} proposal {proposal_idx}: target input is missing logits.")
             target_logits.append(target_seq.logits)
 
-        loss_terms = [
-            _gradient_loss_term(compiled.constraint, effective_weight(compiled.constraint, step))
-            for compiled in self.constraints
-        ]
-        if all(term.weight == 0.0 for term in loss_terms):
+        term_configs = [_config_or_raise(compiled.constraint) for compiled in self.constraints]
+        weights = [effective_weight(compiled.constraint, step) for compiled in self.constraints]
+        if all(weight == 0.0 for weight in weights):
             return GradientProviderOutput(
                 label=self.label,
                 gradients=[np.zeros_like(logits, dtype=np.float64) for logits in target_logits],
                 losses=[0.0] * num_proposals,
             )
 
+        cell_types = _ordered_unique([term_config.cell_type for term_config in term_configs])
         output = run_malinois_gradient(
-            MalinoisGradientInput(logits=[logits.tolist() for logits in target_logits], temperature=temperature),
+            MalinoisGradientInput(inputs=[logits.tolist() for logits in target_logits], temperature=temperature),
             MalinoisGradientConfig(
-                loss_terms=loss_terms,
+                gradient_terms=[MalinoisActivityTerm(cell_type=cell_type) for cell_type in cell_types],
                 seq_length=self.config.seq_length,
                 artifact_path=self.config.artifact_path,
-                artifact_url=self.config.artifact_url,
-                artifact_md5=self.config.artifact_md5,
                 malinois_dir=self.config.malinois_dir,
                 soft=soft,
                 hard=hard,
@@ -103,31 +102,57 @@ class MalinoisGradientProvider(GradientProvider):
             ),
         )
         raise_for_failed_tool_output(output, "Malinois gradient")
-        if output.gradient is None:
-            raise RuntimeError("Malinois compute_gradient=True must populate output.gradient.")
-
-        gradients = [np.array(gradient, dtype=np.float64) for gradient in output.gradient]
-        if len(gradients) != num_proposals:
-            raise RuntimeError(f"Malinois gradient returned {len(gradients)} gradients for {num_proposals} proposals.")
-
-        losses = output.metrics.get("losses", [])
-        if len(losses) != num_proposals:
-            raise RuntimeError(f"Malinois gradient returned {len(losses)} losses for {num_proposals} proposals.")
-
-        loss_terms_by_proposal = output.metrics.get("loss_terms", [])
-        if len(loss_terms_by_proposal) != num_proposals:
+        if len(output.results) != num_proposals:
             raise RuntimeError(
-                f"Malinois gradient returned {len(loss_terms_by_proposal)} term-metric groups "
-                f"for {num_proposals} proposals."
+                f"Malinois gradient returned {len(output.results)} results for {num_proposals} proposals."
             )
 
-        for proposal_idx, term_metrics in enumerate(loss_terms_by_proposal):
-            for compiled, term_metric in zip(self.constraints, term_metrics, strict=True):
-                score = float(term_metric["score"])
-                metadata = _metadata_from_term(term_metric, group_score=float(losses[proposal_idx]))
-                compiled.constraint._write_constraint_metadata(proposal_idx, score, metadata)
+        gradients: list[np.ndarray] = []
+        losses: list[float] = []
+        for proposal_idx, result in enumerate(output.results):
+            answers = {answer.term.cell_type: answer for answer in result.terms}
+            gradient = np.zeros_like(target_logits[proposal_idx], dtype=np.float64)
+            group_score = 0.0
+            term_metadata: list[tuple[CompiledConstraint, float, dict[str, Any]]] = []
+            for compiled, term_config, weight in zip(self.constraints, term_configs, weights, strict=True):
+                answer = answers[term_config.cell_type]
+                if answer.gradient is None:
+                    raise RuntimeError("Malinois compute_gradient=True must populate every term's gradient.")
+                # The same cell may back several constraints, so each composes its own goal and they are summed.
+                goal = SigmoidGoal(
+                    direction="maximize" if term_config.direction == "max" else "minimize",
+                    center=term_config.sigmoid_center,
+                    scale=term_config.sigmoid_scale,
+                )
+                objective = compose_terms([answer], goals=[goal], weights=[weight])
+                gradient += np.asarray(objective.gradient, dtype=np.float64)
+                group_score += objective.objective_loss
+                score, scaled_score, sigmoid_value = malinois_activity_score(answer.term_value, term_config)
+                term_metadata.append(
+                    (
+                        compiled,
+                        score,
+                        {
+                            "cell_type": term_config.cell_type,
+                            "direction": term_config.direction,
+                            "raw_score": answer.term_value,
+                            "scaled_score": scaled_score,
+                            "sigmoid_value": sigmoid_value,
+                            "score": score,
+                            "weighted_score": weight * score,
+                            "sigmoid_center": term_config.sigmoid_center,
+                            "sigmoid_scale": term_config.sigmoid_scale,
+                        },
+                    )
+                )
+            for compiled, score, metadata in term_metadata:
+                compiled.constraint._write_constraint_metadata(
+                    proposal_idx, score, _metadata_from_term(metadata, group_score=group_score)
+                )
+            gradients.append(gradient)
+            losses.append(group_score)
 
-        return GradientProviderOutput(label=self.label, gradients=gradients, losses=[float(loss) for loss in losses])
+        return GradientProviderOutput(label=self.label, gradients=gradients, losses=losses)
 
 
 def objective_key_for_constraint(constraint: Constraint) -> str | None:
@@ -137,23 +162,9 @@ def objective_key_for_constraint(constraint: Constraint) -> str | None:
     return None
 
 
-def config_for_constraint(
-    constraint: Constraint,
-    *,
-    strict: bool = False,
-) -> MalinoisActivityConfig | None:
-    """Parse a constraint's Malinois config into the canonical config model."""
-    config = constraint.function_config
-    if isinstance(config, MalinoisActivityConfig):
-        return config
-    if isinstance(config, dict):
-        try:
-            return MalinoisActivityConfig(**config)
-        except (TypeError, ValidationError):
-            if strict:
-                raise
-            return None
-    return None
+def config_for_constraint(constraint: Constraint, *, strict: bool = False) -> MalinoisActivityConfig | None:
+    """Parse a constraint's Malinois config (``parse_constraint_config``); ``strict`` re-raises parse errors."""
+    return parse_constraint_config(constraint, MalinoisActivityConfig, strict=strict)
 
 
 def missing_config_message(constraint: Constraint) -> str:
@@ -239,7 +250,7 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
             raise ValueError(missing_config_message(compiled.constraint))
         term_configs.append(term_config)
 
-    requested_cell_types: list[str] = [term_config.cell_type for term_config in term_configs]
+    requested_cell_types: list[MalinoisActivityCellType] = [term_config.cell_type for term_config in term_configs]
     cell_types = _ordered_unique(requested_cell_types)
     output = run_malinois_score(
         MalinoisScoreInput(sequences=[segment.proposal_sequences[idx].sequence for idx in proposal_indices]),
@@ -247,8 +258,6 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
             cell_types=cell_types,
             seq_length=config.seq_length,
             artifact_path=config.artifact_path,
-            artifact_url=config.artifact_url,
-            artifact_md5=config.artifact_md5,
             malinois_dir=config.malinois_dir,
             batch_size=config.batch_size,
             device=config.device,
@@ -293,18 +302,12 @@ def evaluate_scoring_group(compiled_constraints: list[CompiledConstraint], mask:
     return scores
 
 
-def _gradient_loss_term(constraint: Constraint, weight: float) -> MalinoisGradientLossTerm:
-    """Build one tool-layer loss term from a public Malinois constraint."""
+def _config_or_raise(constraint: Constraint) -> MalinoisActivityConfig:
+    """Parse one public Malinois constraint's config, raising if it is missing."""
     config = config_for_constraint(constraint, strict=True)
     if config is None:
         raise ValueError(missing_config_message(constraint))
-    return MalinoisGradientLossTerm(
-        cell_type=config.cell_type,
-        direction=config.direction,
-        weight=weight,
-        sigmoid_center=config.sigmoid_center,
-        sigmoid_scale=config.sigmoid_scale,
-    )
+    return config
 
 
 def _metadata_from_term(term: dict[str, Any], *, group_score: float) -> dict[str, Any]:
@@ -323,8 +326,8 @@ def _metadata_from_term(term: dict[str, Any], *, group_score: float) -> dict[str
     }
 
 
-def _ordered_unique(values: list[str]) -> list[str]:
-    """Return unique strings in first-seen order."""
+def _ordered_unique[T](values: list[T]) -> list[T]:
+    """Return unique values in first-seen order."""
     return list(dict.fromkeys(values))
 
 

@@ -122,15 +122,21 @@ class DNAPhosphateContactConfig(StructureBasedConstraintConfig):
         phosphate_atoms (list[str]): DNA backbone phosphate atom names treated as eligible
             phosphate H-bond acceptors (default the two non-bridging oxygens OP1/OP2 plus
             their legacy O1P/O2P aliases).
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): Structure-prediction tool; must be DNA-capable (default alphafold3).
-        esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): Structure-prediction tool; must be DNA-capable (default alphafold3).
+        esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
-        chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
+        chai1_config (Chai1Config): Inherited; unused (the Chai-1 wrapper does not fold DNA).
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
-        alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
+        mol1_config (Mol1Config): Mol-1 config (used when structure_tool="mol1").
+        opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        opendde_v2_config (OpenDDEV2Config): OpenDDE-v2 config (used when structure_tool="opendde_v2").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
     contact_cutoff: float = ConfigField(
@@ -150,12 +156,12 @@ class DNAPhosphateContactConfig(StructureBasedConstraintConfig):
         default=["OP1", "OP2", "O1P", "O2P"],
         description="DNA backbone phosphate atom names treated as eligible H-bond acceptors (OP1/OP2 + legacy O1P/O2P).",
     )
-    structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2", "alphafold2_binder"
-    ] = ConfigField(
-        title="Structure Prediction Tool",
-        default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix).",
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "mol1", "opendde", "opendde_v2", "rf3"] = (
+        ConfigField(
+            title="Structure Prediction Tool",
+            default="alphafold3",
+            description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
+        )
     )
 
 
@@ -263,7 +269,16 @@ def _analyze_phosphate_contacts(
         "relaxation."
     ),
     uses_gpu=True,
-    tools_called=["alphafold3-prediction"],
+    tools_called=[
+        "esmfold2-prediction",
+        "alphafold3-prediction",
+        "boltz2-prediction",
+        "protenix-prediction",
+        "mol1-prediction",
+        "opendde-prediction",
+        "opendde-v2-prediction",
+        "rf3-prediction",
+    ],
     category="protein_structure",
     supported_sequence_types=["protein", "dna"],
     input_labels=None,

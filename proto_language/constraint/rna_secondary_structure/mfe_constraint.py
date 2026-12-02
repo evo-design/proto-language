@@ -8,6 +8,16 @@ sequence toward more-negative MFE, ``direction="max"`` toward less-negative.
 
 MFE is length-dependent, so ``sigmoid_center`` should be chosen for the sequence length under
 optimization (during an optimizer run the segment length is fixed).
+
+Examples:
+    >>> from proto_language.core import Constraint, Segment
+    >>> seg = Segment(sequence="GGGAAACCC" * 4, sequence_type="rna")
+    >>> c = Constraint(
+    ...     inputs=[seg],
+    ...     function=mfe_constraint,
+    ...     function_config={"direction": "min", "sigmoid_center": -10.0},
+    ... )
+    >>> scores = c.evaluate()  # list[float] in [0, 1]; lower = more-negative MFE
 """
 
 import math

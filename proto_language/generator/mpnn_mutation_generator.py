@@ -7,6 +7,7 @@ from typing import Any, Literal, final
 import numpy as np
 from proto_tools import (
     InverseFoldingStructureInput,
+    LigandMPNNImplementation,
     LigandMPNNScoringConfig,
     LigandMPNNScoringInput,
     ProteinMPNNScoringConfig,
@@ -30,7 +31,7 @@ from proto_language.utils.base import BaseConfig, ConfigField
 from proto_language.utils.serialization import make_json_safe
 
 MPNNMutationModel = Literal["ligandmpnn", "proteinmpnn"]
-LigandMPNNModelType = Literal["ligand_mpnn", "original"]
+LIGANDMPNN_DEFAULT_CHECKPOINT: str = LigandMPNNScoringConfig.model_fields["model_checkpoint"].default
 MPNNMutationStructureSource = Literal["configured_structure_inputs", "proposal_structure"]
 ReplacementStrategy = Literal["sample", "argmax"]
 MutationRNGMode = Literal["derived_seed", "global"]
@@ -70,9 +71,11 @@ class MPNNMutationGeneratorConfig(BaseConfig):
         proteinmpnn_model_choice (ProteinMPNNModelChoice): ProteinMPNN checkpoint when model is proteinmpnn.
         use_side_chain_context (bool): Whether LigandMPNN uses fixed-residue sidechain context.
         cutoff_for_score (float): Ligand-residue cutoff for LigandMPNN scoring.
-        ligand_mpnn_model_type (LigandMPNNModelType): LigandMPNN implementation
-            used for LigandMPNN scoring.
-        ligand_mpnn_checkpoint_path (str | None): Optional explicit LigandMPNN checkpoint path.
+        ligand_mpnn_implementation (LigandMPNNImplementation): Which LigandMPNN code runs:
+            ``"foundry"`` (default) or ``"original"``, the upstream code, which packs side chains when sampling.
+        ligand_mpnn_model_checkpoint (str): LigandMPNN weights, which work with either implementation:
+            ``"ligandmpnn_v_32_010_25"`` (default), ``"ligandmpnn_v_32_020_25"``, or a path to your own ``.pt``
+            checkpoint.
         ligand_mpnn_tool_seed (int | None): Optional seed passed directly to LigandMPNN scoring.
         rng_mode (MutationRNGMode): Random source for mutation-position and replacement sampling.
         rng_seed (int | None): Optional seed for rng_mode="global".
@@ -146,15 +149,16 @@ class MPNNMutationGeneratorConfig(BaseConfig):
         title="LigandMPNN Ligand Cutoff",
         description="Ligand-residue distance cutoff (Å) used by LigandMPNN scoring.",
     )
-    ligand_mpnn_model_type: LigandMPNNModelType = ConfigField(
-        default="ligand_mpnn",
-        title="LigandMPNN Model Type",
-        description="LigandMPNN implementation used for scoring: Foundry-backed ligand_mpnn or original LigandMPNN.",
+    ligand_mpnn_implementation: LigandMPNNImplementation = ConfigField(
+        default="foundry",
+        title="LigandMPNN Implementation",
+        description="LigandMPNN code used for scoring: 'foundry' (default) or 'original', the upstream code.",
     )
-    ligand_mpnn_checkpoint_path: str | None = ConfigField(
-        default=None,
-        title="LigandMPNN Checkpoint Path",
-        description="Optional explicit LigandMPNN checkpoint path.",
+    ligand_mpnn_model_checkpoint: str = ConfigField(
+        default=LIGANDMPNN_DEFAULT_CHECKPOINT,
+        min_length=1,
+        title="LigandMPNN Model Checkpoint",
+        description="LigandMPNN weights: 'ligandmpnn_v_32_010_25', 'ligandmpnn_v_32_020_25', or a .pt path.",
     )
     ligand_mpnn_tool_seed: int | None = ConfigField(
         default=None,
@@ -208,7 +212,7 @@ class MPNNMutationGeneratorConfig(BaseConfig):
             if isinstance(item, InverseFoldingStructureInput):
                 result.append(item)
             elif isinstance(item, (str, Structure)):
-                result.append(InverseFoldingStructureInput(structure=item))
+                result.append(InverseFoldingStructureInput(structure=Structure.model_validate(item)))
             elif isinstance(item, dict):
                 result.append(InverseFoldingStructureInput(**item))
             else:
@@ -234,7 +238,8 @@ class MPNNMutationGeneratorConfig(BaseConfig):
     config=MPNNMutationGeneratorConfig,
     description="LigandMPNN/ProteinMPNN-guided mutation of an existing protein sequence",
     uses_gpu=True,
-    tools_called=["ligandmpnn-score", "proteinmpnn-score"],
+    # fampnn-pack / ligandmpnn-sample run in post_mutation_structure_preparation.
+    tools_called=["ligandmpnn-score", "proteinmpnn-score", "fampnn-pack", "ligandmpnn-sample"],
     supported_sequence_types=["protein"],
 )
 @final
@@ -259,8 +264,8 @@ class MPNNMutationGenerator(Generator):
         self.proteinmpnn_model_choice = config.proteinmpnn_model_choice
         self.use_side_chain_context = config.use_side_chain_context
         self.cutoff_for_score = config.cutoff_for_score
-        self.ligand_mpnn_model_type = config.ligand_mpnn_model_type
-        self.ligand_mpnn_checkpoint_path = config.ligand_mpnn_checkpoint_path
+        self.ligand_mpnn_implementation = config.ligand_mpnn_implementation
+        self.ligand_mpnn_model_checkpoint = config.ligand_mpnn_model_checkpoint
         self.ligand_mpnn_tool_seed = config.ligand_mpnn_tool_seed
         self.rng_mode = config.rng_mode
         self.rng_seed = config.rng_seed
@@ -274,6 +279,15 @@ class MPNNMutationGenerator(Generator):
         """Reset derived and optional global RNG streams at optimizer run boundaries."""
         super()._set_program_seed(seed)
         self._global_rng_seeded = False
+
+    @property
+    def _mid_stage_checkpoint_refusal(self) -> str | None:
+        """Refuse mid-stage checkpoints in ``rng_mode='global'``, whose NumPy global RNG it does not own."""
+        if self.rng_mode == "global":
+            return (
+                "MPNNMutationGenerator rng_mode='global' draws from NumPy's global RNG, which a resume cannot restore"
+            )
+        return None
 
     def _sample(self, structure_inputs: list[InverseFoldingStructureInput] | None = None) -> None:
         """Mutate proposal sequences in-place using MPNN score logits."""
@@ -405,10 +419,11 @@ class MPNNMutationGenerator(Generator):
     ) -> list[InverseFoldingStructureInput | None]:
         if structure_inputs is None:
             return [None] * num_proposals
+        templates: list[InverseFoldingStructureInput | None] = list(structure_inputs)
         if len(structure_inputs) == 1:
-            return structure_inputs * num_proposals
+            return templates * num_proposals
         if len(structure_inputs) == num_proposals:
-            return structure_inputs
+            return templates
         raise ValueError(
             f"Number of structure_inputs ({len(structure_inputs)}) must either be 1 "
             f"or match num_proposals ({num_proposals})."
@@ -510,7 +525,7 @@ class MPNNMutationGenerator(Generator):
         pair = SequenceStructurePair(
             sequence=full_sequence,
             structure=self._structure_for_scoring(struct_input.structure),
-            fixed_positions=fixed_positions,
+            excluded_positions=fixed_positions,
         )
         if self.model == "ligandmpnn":
             scoring_config: dict[str, Any] = {
@@ -519,16 +534,11 @@ class MPNNMutationGenerator(Generator):
                 "seed": self.ligand_mpnn_tool_seed if self.ligand_mpnn_tool_seed is not None else seed,
                 "device": self.device,
                 "verbose": self.verbose,
+                "use_side_chain_context": self.use_side_chain_context,
+                "cutoff_for_score": self.cutoff_for_score,
+                "implementation": self.ligand_mpnn_implementation,
+                "model_checkpoint": self.ligand_mpnn_model_checkpoint,
             }
-            supported_fields = getattr(LigandMPNNScoringConfig, "model_fields", {})
-            if "model_type" in supported_fields:
-                scoring_config["model_type"] = self.ligand_mpnn_model_type
-            if "use_side_chain_context" in supported_fields:
-                scoring_config["use_side_chain_context"] = self.use_side_chain_context
-            if "cutoff_for_score" in supported_fields:
-                scoring_config["cutoff_for_score"] = self.cutoff_for_score
-            if "checkpoint_path" in supported_fields:
-                scoring_config["checkpoint_path"] = self.ligand_mpnn_checkpoint_path
             result = run_ligandmpnn_score(
                 inputs=LigandMPNNScoringInput(sequence_structure_pairs=[pair]),
                 config=LigandMPNNScoringConfig(**scoring_config),

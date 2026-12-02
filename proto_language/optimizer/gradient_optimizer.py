@@ -51,65 +51,19 @@ from proto_language.optimizer.constraint_compiler import (
     compile_gradient_providers,
     constraint_supports_compiled_gradient,
 )
+from proto_language.optimizer.constraint_compiler.esmfold_provider import pin_auto_structure_tool
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils import softmax
-from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
+from proto_language.utils.base import BaseConfig, ConfigField
 from proto_language.utils.gradients import MERGERS, GradientMergerName, align_norms, normalize_gradient
 from proto_language.utils.ml_optimizers import ML_OPTIMIZERS, AdamConfig, MLOptimizerType
-from proto_language.utils.scheduling import SCHEDULES, Schedule, Scheduler
+from proto_language.utils.scheduling import SCHEDULES, ConstraintWeightSchedule, Scheduler, WeightScheduleConfig
 from proto_language.utils.sequence_matrices import SequenceLogitBiasConfig, build_sequence_logit_bias_matrix
 
 logger = logging.getLogger(__name__)
 
 
-class ConstraintWeightSchedule(BaseConfig):
-    """Per-step weight schedule keyed by ``Constraint.label``; overrides the static weight.
-
-    Note:
-        ``schedule="exponential"`` requires both ``start_weight`` and ``end_weight`` to be ``> 0``.
-        ``schedule="constant"`` uses ``start_weight`` only — ``end_weight`` is ignored.
-        Ramps use ``progress = step / num_steps`` with ``step`` starting at 1, so step 1 evaluates
-        to ``start + (end - start) / num_steps`` (not exactly ``start``); step ``num_steps`` is
-        exactly ``end``.
-
-    Attributes:
-        constraint_label (str): Label of the target constraint.
-        start_weight (float): Weight at step 1.
-        end_weight (float): Weight at final step (ignored when ``schedule="constant"``).
-        schedule (Scheduler): Interpolation between start and end.
-    """
-
-    constraint_label: str = ConfigField(
-        min_length=1,
-        title="Constraint Label",
-        description="Label of the constraint whose weight this schedule overrides.",
-    )
-    start_weight: float = ConfigField(
-        title="Start Weight",
-        ge=0.0,
-        description="Target weight near the first step; interpolating schedules reach this exactly only at step zero.",
-    )
-    end_weight: float = ConfigField(
-        title="End Weight",
-        ge=0.0,
-        description="Weight reached exactly at the final step. Ignored when the schedule is 'constant'.",
-    )
-    schedule: Scheduler = ConfigField(
-        default="linear",
-        title="Schedule",
-        description="Interpolation schedule between start_weight and end_weight.",
-    )
-
-    @model_validator(mode="after")
-    def _check_schedule_endpoints(self) -> "ConstraintWeightSchedule":
-        if self.schedule == "exponential" and min(self.start_weight, self.end_weight) <= 0.0:
-            raise ValueError("schedule='exponential' requires start_weight > 0 and end_weight > 0.")
-        if self.schedule == "hinge" and self.start_weight >= self.end_weight:
-            raise ValueError("schedule='hinge' requires start_weight < end_weight.")
-        return self
-
-
-class GradientOptimizerConfig(BaseOptimizerConfig):
+class GradientOptimizerConfig(WeightScheduleConfig):
     """Configuration for gradient-based sequence optimization.
 
     Each GradientOptimizer runs one mode (fixed or ramping soft, with optional
@@ -146,7 +100,11 @@ class GradientOptimizerConfig(BaseOptimizerConfig):
         min_lr_scale (float): Floor for effective LR scale.
         tracking_interval (int): Steps between progress snapshots.
         track_proposals (bool): Record per-proposal results in history.
-        save_best (bool): Return the lowest-loss result instead of the last iteration.
+        checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.
+        plateau_patience (int | None): Non-improving iterations before stopping (the first sets the baseline); None disables it.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts as improvement.
+        save_best (bool): Return the lowest-loss result instead of the last iteration; costs one extra
+            gradient evaluation per stage (the final update is scored through the gradient providers).
         constraint_weight_schedules (list[ConstraintWeightSchedule] | None): Per-label
             weight schedules that override ``Constraint.weight`` each step.
         gumbel_logit_init (bool): If True, add Gumbel(0,1) noise to default-init logits so
@@ -293,12 +251,7 @@ class GradientOptimizerConfig(BaseOptimizerConfig):
     save_best: bool = ConfigField(
         default=True,
         title="Save Best",
-        description="Return the lowest-loss result instead of the last iteration.",
-    )
-    constraint_weight_schedules: list[ConstraintWeightSchedule] | None = ConfigField(
-        default=None,
-        title="Constraint Weight Schedules",
-        description="Per-constraint weight schedules that override the constraint's static weight at each step.",
+        description="Return the lowest-loss result, not the last step; costs one extra gradient evaluation per stage.",
     )
     gumbel_logit_init: bool = ConfigField(
         default=False,
@@ -407,6 +360,15 @@ class GradientOptimizerConfig(BaseOptimizerConfig):
     label="Gradient Optimizer",
     config=GradientOptimizerConfig,
     description="Continuous, differentiable optimization: represents the sequence as per-position residue logits and descends them with SGD or Adam using gradients backpropagated through differentiable constraints, annealing from a soft probabilistic sequence to a hard discrete one.",
+    # Backward passes of the compiled ESMFold, AF2 binder/hallucination/fixbb and Malinois providers.
+    tools_called=[
+        "esmfold-gradient",
+        "alphafold2-binder-gradient",
+        "alphafold2-binder-redesign-gradient",
+        "alphafold2-hallucination-gradient",
+        "alphafold2-fixbb-gradient",
+        "malinois-gradient",
+    ],
     compatible_generators=["position-weight"],
     required_constraint_mode="gradient",
     targets_single_segment=True,
@@ -440,8 +402,7 @@ class GradientOptimizer(Optimizer):
     last step) the generator decodes logits, proposals sync to results, and a snapshot is saved.
 
     Per-constraint weights can ramp over steps via ``constraint_weight_schedules`` (a
-    ``ConstraintWeightSchedule`` keyed by ``Constraint.label``); unknown labels warn and are
-    ignored. With ``save_best=True`` (default) the lowest-loss logits per trajectory are restored
+    ``ConstraintWeightSchedule`` keyed by ``Constraint.label``); an unknown label raises. With ``save_best=True`` (default) the lowest-loss logits per trajectory are restored
     and re-decoded at the end instead of returning the final step. Constraints: single target
     segment only; exactly one ``PositionWeightGenerator``; every constraint must support gradient
     evaluation. Chain stages in a ``Program`` for multi-phase pipelines (logit-relaxation phase
@@ -493,6 +454,8 @@ class GradientOptimizer(Optimizer):
     # Class attribute required by OptimizerRegistry
     config_class = GradientOptimizerConfig
     config: GradientOptimizerConfig
+    _mid_stage_checkpoint_refusal = "its learning-rate optimizer state and save_best buffers are not serialized"
+    _supports_early_stop = True
 
     def __init__(
         self,
@@ -558,21 +521,22 @@ class GradientOptimizer(Optimizer):
         self._softmax_schedule = SCHEDULES[config.softmax_schedule](config.temperature_start, config.temperature_end)
         self._lr_schedule = SCHEDULES[config.lr_schedule](config.temperature_start, config.temperature_end)
 
-        # Missing labels warn (not error) so presets remain portable across constraint sets.
-        known = {c.label for c in self._gradient_constraints}
-        self._weight_schedules: dict[str, Schedule] = {}
-        for e in config.constraint_weight_schedules or []:
-            if e.constraint_label in known:
-                self._weight_schedules[e.constraint_label] = SCHEDULES[e.schedule](e.start_weight, e.end_weight)
-            else:
-                logger.warning("Unknown weight-schedule label %r; ignored.", e.constraint_label)
-        self._gradient_providers: list[GradientProvider] = compile_gradient_providers(
-            self._gradient_constraints, self.target_segment
-        )
+        with pin_auto_structure_tool(self._gradient_constraints):
+            self._gradient_providers: list[GradientProvider] = compile_gradient_providers(
+                self._gradient_constraints, self.target_segment
+            )
 
         self._sequence_bias_matrix: np.ndarray | None = build_sequence_logit_bias_matrix(
             config.sequence_bias, self.target_segment
         )
+
+    def _seeded_logits_segments(self) -> list[Segment]:
+        """Gradient steps write logits onto the target segment's proposals.
+
+        Returns:
+            list[Segment]: The target segment.
+        """
+        return [self.target_segment]
 
     def _validate_optimizer(self) -> None:
         """Extend base validation with gradient-specific checks against the target segment."""
@@ -601,51 +565,6 @@ class GradientOptimizer(Optimizer):
             if out_of_bounds:
                 raise ValueError(f"softmax_init_positions {out_of_bounds} out of bounds for segment length {seq_len}.")
 
-    def _validate_component_compatibility(self) -> None:
-        """Validate dependencies while allowing compiler-backed gradient constraints."""
-        from proto_language.constraint.constraint_registry import ConstraintRegistry
-        from proto_language.generator.generator_registry import GeneratorRegistry
-        from proto_language.optimizer.optimizer_registry import OptimizerRegistry
-
-        opt_key = OptimizerRegistry.find_key(self)
-        opt = OptimizerRegistry.get(opt_key) if opt_key else None
-        opt_label = opt.label if opt else self.__class__.__name__
-        gen_keys = {k for gen in self.generators if (k := GeneratorRegistry.find_key(gen)) is not None}
-
-        if opt and opt.compatible_generators is not None:
-            for key in gen_keys:
-                if key not in opt.compatible_generators:
-                    raise ValueError(
-                        f"Generator '{key}' is not compatible with {opt_label}. "
-                        f"Compatible generators: {', '.join(opt.compatible_generators)}"
-                    )
-
-        if opt and opt.required_constraint_mode is not None:
-            required = opt.required_constraint_mode
-            ok_modes = {"gradient": ("gradient", "dual"), "discrete": ("discrete", "dual")}[required]
-            for con in self.constraints:
-                con_key = ConstraintRegistry.find_key(con)
-                if con_key and ConstraintRegistry.get(con_key).mode in ok_modes:
-                    continue
-                ok, reason = constraint_supports_compiled_gradient(con, self.target_segment)
-                if ok:
-                    continue
-                detail = f": {reason}" if reason else ""
-                raise ValueError(
-                    f"Constraint '{con.label}' does not support {required} evaluation, required by {opt_label}{detail}"
-                )
-
-        for con in self.constraints:
-            con_key = ConstraintRegistry.find_key(con)
-            spec = ConstraintRegistry.get(con_key) if con_key else None
-            if not spec or not spec.requires_generators:
-                continue
-            missing = [r for r in spec.requires_generators if r not in gen_keys]
-            if missing:
-                raise ValueError(
-                    f"Constraint '{con.label}' requires a {', '.join(missing)} generator in the same optimization stage"
-                )
-
     def run(self) -> None:
         """Execute gradient optimization.
 
@@ -657,6 +576,11 @@ class GradientOptimizer(Optimizer):
         5. Update ``seq.logits`` via the configured ML optimizer
         6. At tracked steps: discretize via generator, save snapshot
         """
+        with pin_auto_structure_tool(self._gradient_constraints):
+            self._run_steps()
+
+    def _run_steps(self) -> None:
+        """Run the optimization loop documented in ``run``."""
         self._prepare_run()
         self._ml_optimizer.reset()
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
@@ -766,7 +690,8 @@ class GradientOptimizer(Optimizer):
                         best_proposals[k] = pre_update_proposals[k]
 
             # 6. At tracked steps: discretize, sync proposals→results, snapshot
-            if step % self.tracking_interval == 0 or step == self.config.num_steps:
+            stop = step < self.config.num_steps and self._should_stop()  # The last step is a full finish
+            if step % self.tracking_interval == 0 or step == self.config.num_steps or stop:
                 self.generator.sample()
                 self._sync_proposals_to_results()
                 self._save_progress_snapshot(
@@ -786,8 +711,27 @@ class GradientOptimizer(Optimizer):
                 self._log_progress(step, temp, lr)
 
             self._clear_tool_cache()
+            if stop:
+                break
 
         if self.config.save_best:
+            # Energies are pre-update, so the last completed update was never scored; score it once.
+            final_outputs = [
+                provider.compute(
+                    temperature=temp,
+                    soft=soft,
+                    hard=hard,
+                    step=step,
+                    effective_weight=self._effective_weight,
+                )
+                for provider in self._gradient_providers
+            ]
+            self._clear_tool_cache()
+            for k in range(self.num_results):
+                final_energy = sum(output.losses[k] for output in final_outputs)
+                if final_energy < best_energies[k]:
+                    best_energies[k] = final_energy
+                    best_proposals[k] = copy.deepcopy(self.target_segment.proposal_sequences[k])
             for k in range(self.num_results):
                 self.target_segment.proposal_sequences[k] = best_proposals[k]
             self.energy_scores = best_energies
@@ -865,11 +809,6 @@ class GradientOptimizer(Optimizer):
             lr_scale = max(lr_scale, self.config.min_lr_scale)
             lr *= lr_scale
         return lr
-
-    def _effective_weight(self, constraint: Constraint, step: int) -> float:
-        """Return the weight for *constraint* at *step*, using any configured schedule."""
-        schedule = self._weight_schedules.get(constraint.label)
-        return schedule(step, self.config.num_steps) if schedule else constraint.weight
 
     def _sync_proposals_to_results(self) -> None:
         """1:1 copy proposals → results across all segments so snapshots aren't stale."""

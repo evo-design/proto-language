@@ -2,14 +2,16 @@
 
 Accepts three segments (left_flank, intron_core, right_flank), concatenates
 them, windows the result to the fixed SpliceTransformer target length centred
-on the donor/acceptor sites, and scores donor/acceptor splice sites.
+on the donor/acceptor sites, and scores donor/acceptor splice sites. The backward
+mode differentiates the same windowed objective through ``splice-transformer-gradient``.
 """
 
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from proto_tools import CONTEXT_LENGTH as SPLICE_TRANSFORMER_CONTEXT_LENGTH
+from proto_tools import TARGET_LENGTH as SPLICE_TRANSFORMER_TARGET_LENGTH
 from proto_tools import (
     SpliceTransformerConfig,
     SpliceTransformerInput,
@@ -18,13 +20,16 @@ from proto_tools import (
 )
 from pydantic import field_validator
 
-from proto_language.constraint.constraint_registry import constraint
+from proto_language.constraint.constraint_registry import InputSlot, constraint
+from proto_language.constraint.rna_splicing.splice_positions import as_position_list, peak_windows
 from proto_language.constraint.rna_splicing.splice_transformer_target import (
     apply_target_window,
     remap_positions,
     splice_target_window_start,
+    splice_transformer_window_backward,
 )
 from proto_language.core import ConstraintOutput, Sequence
+from proto_language.core.constraint import GradientConstraintOutput
 from proto_language.utils.base import BaseConfig, ConfigField
 
 logger = logging.getLogger(__name__)
@@ -57,7 +62,9 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
             end of an intron (exon-intron boundary), typically at a "GT" dinucleotide.
             SpliceTransformer scores the donor probability at the "GT" position.
             Can be a single integer (automatically converted to list) or list of
-            integers for multiple donors.
+            integers for multiple donors; at least one is required. Negative positions count from the end of
+            the target (``-1`` is its last base) and are only accepted when the
+            target is exactly 1000 bp (no windowing); positions outside it raise.
 
         acceptor_pos (list[int]): Zero-indexed position(s) of expected
             acceptor splice site(s) within the concatenated target sequence
@@ -65,12 +72,15 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
             marks the 3' end of an intron (intron-exon boundary), typically at an
             "AG" dinucleotide. SpliceTransformer scores the acceptor probability at
             the "AG" position. Can be a single integer (automatically converted to
-            list) or list of integers for multiple acceptors.
+            list) or list of integers for multiple acceptors; at least one is required. Indexed like ``donor_pos``.
 
         reduction (Literal['mean', 'min']): Combine donor/acceptor probabilities by
             'mean' (average) or 'min' (the weaker site must be strong).
         peak_search_radius (int): Max-probability search window (+/- positions) around
             each donor/acceptor; 0 scores exactly at the requested index.
+
+        temperature (float): Fallback softmax temperature for direct backward calls;
+            optimizer-scheduled temperatures take precedence. Ignored by the forward mode.
 
         splice_transformer_config (SpliceTransformerConfig): Advanced SpliceTransformer
             configuration including context length, device settings, and model
@@ -102,20 +112,16 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
     )
     donor_pos: list[int] = ConfigField(
         title="Donor Position(s)",
+        min_length=1,
         description="0-indexed position(s) into the concatenated target sequence of expected donor",
     )
     acceptor_pos: list[int] = ConfigField(
         title="Acceptor Position(s)",
+        min_length=1,
         description="0-indexed position(s) into the concatenated target sequence of expected acceptor",
     )
 
-    @field_validator("donor_pos", "acceptor_pos", mode="before")
-    @classmethod
-    def convert_pos_to_list(cls, v: int | list[int]) -> list[int]:
-        """Convert single int to list of ints."""
-        if isinstance(v, int):
-            return [v]
-        return v
+    convert_pos_to_list = field_validator("donor_pos", "acceptor_pos", mode="before")(as_position_list)
 
     reduction: Literal["mean", "min"] = ConfigField(
         title="Donor/Acceptor Reduction",
@@ -129,6 +135,14 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
         description="Max donor/acceptor probability within +/- this many positions of the index; 0 = exact index.",
     )
 
+    temperature: float = ConfigField(
+        title="Gradient Temperature",
+        default=1.0,
+        gt=0.0,
+        allow_inf_nan=False,
+        description="Fallback softmax temperature for direct backward calls; optimizer schedules win.",
+    )
+
     # Optional parameter
     splice_transformer_config: SpliceTransformerConfig = ConfigField(
         title="SpliceTransformer Config",
@@ -137,16 +151,83 @@ class SpliceTransformerIntronBoundaryConfig(BaseConfig):
     )
 
 
+def splice_transformer_intron_boundary_gradient_backward(
+    input_sequences: list[tuple[Sequence, ...]],
+    *,
+    config: SpliceTransformerIntronBoundaryConfig,
+    temperature: float | None = None,
+    soft: float = 1.0,
+    hard: float = 0.0,
+    **kwargs: Any,  # noqa: ARG001
+) -> list[GradientConstraintOutput]:
+    """Gradient of the intron-boundary score w.r.t. the three segments' logits.
+
+    The loss is the forward score ``1 - combined``. Peak search (``max`` over each site's
+    window) and ``reduction="min"`` are piecewise linear, so the gradient flows through the
+    active row and the active site group (a subgradient); the loss stays exact. With
+    ``peak_search_radius > 0`` a forward-only pass first finds the peak rows, so only those
+    are differentiated. ``metrics`` mirror the forward ``metadata`` keys.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One ``(left_flank, intron_core,
+            right_flank)`` tuple per proposal. The intron core carries ``(L, 4)`` logits; a flank
+            without logits is treated as fixed (needs ``soft=1`` or ``hard=1``) and gets a zero gradient.
+        config (SpliceTransformerIntronBoundaryConfig): Validated constraint configuration.
+        temperature (float | None): Optimizer-scheduled temperature; defaults to ``config.temperature``.
+        soft (float): Optimizer-scheduled soft-sequence mixing coefficient.
+        hard (float): Optimizer-scheduled straight-through hard-forward coefficient.
+        kwargs (Any): Ignored; absorbs extra backward keyword arguments.
+
+    Returns:
+        list[GradientConstraintOutput]: One result per proposal; ``gradient`` is a three-tuple
+            aligned with the segments and ``loss`` equals the forward score.
+    """
+    outputs = splice_transformer_window_backward(
+        input_sequences,
+        left_context=config.left_context,
+        right_context=config.right_context,
+        site_groups=[("DONOR", config.donor_pos), ("ACCEPTOR", config.acceptor_pos)],
+        peak_search_radius=config.peak_search_radius,
+        reduction=config.reduction,
+        direction="max",
+        temperature=config.temperature if temperature is None else temperature,
+        soft=soft,
+        hard=hard,
+        device=config.splice_transformer_config.device,
+    )
+    results = []
+    for output in outputs:
+        donor_prob, acceptor_prob = output.group_probabilities
+        metrics = {
+            "donor_pos": config.donor_pos,
+            "acceptor_pos": config.acceptor_pos,
+            "windowed_donor_pos": remap_positions(config.donor_pos, output.window_start),
+            "windowed_acceptor_pos": remap_positions(config.acceptor_pos, output.window_start),
+            "target_window_start": output.window_start,
+            "reduction": config.reduction,
+            "donor_score": 1.0 - donor_prob,
+            "acceptor_score": 1.0 - acceptor_prob,
+            "total_splice_score": output.loss,
+        }
+        results.append(GradientConstraintOutput(gradient=output.gradient, loss=output.loss, metrics=metrics))
+    return results
+
+
 @constraint(
     key="splice-transformer-intron-boundary",
     label="SpliceTransformer intron boundary score",
     config=SpliceTransformerIntronBoundaryConfig,
     description="Score intron-boundary prediction with SpliceTransformer on three segments concatenated into one 1-kb target.",
     uses_gpu=True,
-    tools_called=["splice-transformer-prediction"],
+    tools_called=["splice-transformer-prediction", "splice-transformer-gradient"],
     category="rna_splicing",
     supported_sequence_types=["dna"],
-    input_labels=["Left Flank", "Intron Core", "Right Flank"],
+    input_labels=[
+        "Left Flank",
+        InputSlot(label="Intron Core", requires_logits=True),
+        "Right Flank",
+    ],
+    backward=splice_transformer_intron_boundary_gradient_backward,
 )
 def splice_transformer_intron_boundary(
     input_sequences: list[tuple[Sequence, ...]],
@@ -194,6 +275,10 @@ def splice_transformer_intron_boundary(
     target_seqs = apply_target_window(target_seqs, window_start)
     donor_pos = remap_positions(config.donor_pos, window_start)
     acceptor_pos = remap_positions(config.acceptor_pos, window_start)
+    donor_windows = peak_windows(donor_pos, config.peak_search_radius, SPLICE_TRANSFORMER_TARGET_LENGTH)
+    acceptor_windows = peak_windows(acceptor_pos, config.peak_search_radius, SPLICE_TRANSFORMER_TARGET_LENGTH)
+    donor_channel = SpliceTransformerType.DONOR.value
+    acceptor_channel = SpliceTransformerType.ACCEPTOR.value
 
     splice_transformer_input = SpliceTransformerInput(
         target_seqs=target_seqs,
@@ -220,27 +305,10 @@ def splice_transformer_intron_boundary(
                 f"SpliceTransformer output length mismatch: {output.shape[1]} != {len(target_seqs[batch_idx])}."
             )
 
-        radius = config.peak_search_radius
-        seq_len = output.shape[1]
-
-        def _peak_prob(
-            positions: list[int], channel: int, radius: int = radius, seq_len: int = seq_len, batch_idx: int = batch_idx
-        ) -> float:
-            # Score each requested site as the max probability within +/- radius
-            # (robust to the SpliceAI donor off-by-one), then average across sites.
-            # radius/seq_len/batch_idx are bound as defaults so the closure captures
-            # this iteration's values (avoids late-binding of the loop variables).
-            site_probs = []
-            for pos in positions:
-                # Support Python-style negative indexing (e.g. -1 = last position).
-                abs_pos = pos if pos >= 0 else seq_len + pos
-                lo = max(0, abs_pos - radius)
-                hi = max(lo + 1, min(seq_len, abs_pos + radius + 1))  # always a non-empty window
-                site_probs.append(float(output[batch_idx, lo:hi, channel].max()))
-            return sum(site_probs) / len(site_probs)
-
-        donor_prob = _peak_prob(donor_pos, SpliceTransformerType.DONOR.value)
-        acceptor_prob = _peak_prob(acceptor_pos, SpliceTransformerType.ACCEPTOR.value)
+        # Max probability within +/- peak_search_radius per site (robust to the SpliceAI
+        # donor off-by-one), averaged across sites.
+        donor_prob = float(np.mean([output[batch_idx, w, donor_channel].max() for w in donor_windows]))
+        acceptor_prob = float(np.mean([output[batch_idx, w, acceptor_channel].max() for w in acceptor_windows]))
         if config.reduction == "min":
             # Reward the weaker of the two sites so a strong acceptor cannot mask a dead donor.
             combined_prob = min(donor_prob, acceptor_prob)

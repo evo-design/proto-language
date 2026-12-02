@@ -65,6 +65,7 @@ class Metal3DProbabilityConfig(BaseConfig):
     description="Reward protein sequences whose prepared structures contain high-probability Metal3D metal-ion sites.",
     uses_gpu=True,
     tools_called=["fampnn-pack", "ligandmpnn-sample", "metal3d-prediction"],
+    attaches_structures=True,  # Metal3D's annotated structure, packed onto a scaffold in the scaffold modes
     category="protein_structure",
     supported_sequence_types=["protein"],
     input_labels=None,

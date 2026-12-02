@@ -14,6 +14,8 @@ repo instructions, notes, tests, and CI.
   - `notes/batching.md`: batching across pools, generators, constraints, scorers, backends.
   - `notes/error-handling.md`: raise vs. worst-score contracts in evaluate/sample/run.
   - `notes/filesystem.md`: where files live and where runtime artifacts are written.
+  - `notes/seeding.md`: how program seeds reach components, what they reproduce, and resume.
+  - `notes/execution.md`: local tool pool, warm workers and their restarts, and `run(device="modal")`.
   - `notes/testing.md`: markers, fixtures, placement, mocks, and component coverage.
   - `notes/biological-design-loop.md`, `notes/planning-quick-reference.md`,
     `notes/component-planning-example.md`: design-planning guidance and a worked example.
@@ -21,11 +23,28 @@ repo instructions, notes, tests, and CI.
 
 ## Development Setup
 
-Use the `proto-language` conda environment setup from `README.md`. 
+Use the `proto-language` conda environment setup from `README.md`.
 Project configurations live in `pyproject.toml`.
+
+At the start of a session, and after switching branch or worktree, confirm the
+environment imports the checkout you are editing:
+
+```bash
+python -c "import proto_language, proto_tools; print(proto_language.__file__, proto_tools.__file__)"
+```
+
+A shared environment imports whichever checkout was last installed into it. See
+`notes/dev.md` (Which Checkout the Environment Imports) for the symptoms and the fix.
 
 See `notes/dev.md` for setup, submodules, export validation, and CI. See
 `notes/testing.md` for markers, fixtures, placement, and mocks.
+
+Before finishing a change, run what CI runs, not only the touched test folder:
+`pytest --cpu-only --no-envs` (or the folder plus `tests/test_codebase_consistency.py`,
+`tests/test_schema_metadata.py` and `tests/test_docstring_consistency.py`, which
+check field titles/descriptions and docstrings repo-wide), `ruff check`,
+`ruff format --check`, `mypy proto_language/`, and
+`python .github/scripts/validate_exports.py`.
 
 ## Repository Map
 
@@ -65,7 +84,8 @@ See `notes/dev.md` for setup, submodules, export validation, and CI. See
 - Framework helpers raise by default. Per-proposal failures inside a scoring
   batch may soft-fail only when the local contract allows it. See
   `notes/error-handling.md`.
-- Program-level seeds own run determinism and derive downstream seeds.
+- Program-level seeds own run determinism and derive downstream seeds. See
+  `notes/seeding.md`.
 - Multi-stage programs reuse the same construct objects by identity across
   optimizers.
 

@@ -6,19 +6,23 @@ the target structure, an auto-built contig that keeps the target chains fixed an
 appends a binder of the segment's length, and optional epitope hotspots — then
 (2) designs each backbone's binder-chain sequence with the selected inverse-folding
 model (``inverse_folding``) while holding the target chains fixed as context.
+Set ``backbone_model="rfd4"`` to diffuse backbones with RFD4-Proteina instead; the
+contig, hotspots, and inverse-folding step are shared, and RFD4 is also told the target's
+backbone geometry and sequence (an RFD4 contig alone only places the target residues).
 
-The inverse-folding model is configurable: ``"proteinmpnn"`` (the default) sees only
-the protein backbone, so it conditions on protein targets but is blind to non-protein
-atoms; ``"ligandmpnn"`` additionally conditions on ligand, nucleotide (DNA/RNA), and
-metal atoms in the target, so it can design binders against protein, DNA, or RNA targets
-(and condition on any ligand/metal cofactors present in the structure). A small-molecule
-*target* still needs RFdiffusion3's ``ligand`` field — see ``_build_contig``.
-Each tool's knobs live in a nested ``RFdiffusion3Config`` and the inverse-folding
-config selected by ``inverse_folding`` (``proteinmpnn_config`` or ``ligandmpnn_config``);
-the inputs, seed, and backbone-count fields the generator owns are injected at sample
-time.
+The inverse-folding model is configurable, with the same four models as the monomer
+generators (``proto_language/generator/rfdiffusion_inverse_folding.py``): ``"proteinmpnn"``
+(the default), ``"esm-if1"`` and ``"caliby"`` see only protein chains, so they condition on
+protein targets but ignore non-protein atoms; ``"ligandmpnn"`` additionally conditions on
+ligand, nucleotide (DNA/RNA), and metal atoms in the target, so it is the one to use for a
+DNA, RNA or cofactor-bearing target. A small-molecule *target* still needs RFdiffusion3's
+``ligand`` field — see ``_build_contig``.
+Each tool's knobs live in a nested ``RFdiffusion3Config`` (or ``rfd4_config`` for RFD4) and the
+inverse-folding config selected by ``inverse_folding`` (``proteinmpnn_config``, ``ligandmpnn_config``,
+``esm_if1_config`` or ``caliby_config``); the inputs, seed, and backbone-count fields the generator
+owns are injected at sample time.
 
-The binder sequence is written to each proposal and the RFdiffusion3 target+binder
+The binder sequence is written to each proposal and the backbone model's target+binder
 complex to ``proposal.structure``. Because the binder is created from a length-only
 segment, this is a de-novo generator: it declares ``input_type = STARTING_SEQUENCE``
 with ``allows_empty_starting_sequence = True`` (its registry category is therefore
@@ -42,37 +46,42 @@ from math import ceil
 from typing import Any, Literal, final
 
 from proto_tools import (
-    InverseFoldingInput,
     InverseFoldingStructureInput,
-    LigandMPNNSampleConfig,
-    ProteinMPNNSampleConfig,
+    RFD4DesignConfig,
+    RFD4DesignSpec,
+    RFD4Input,
     RFdiffusion3Config,
     RFdiffusion3DesignSpec,
     RFdiffusion3Input,
     Structure,
-    run_ligandmpnn_sample,
-    run_proteinmpnn_sample,
+    run_rfd4_design,
     run_rfdiffusion3,
 )
+from proto_tools.entities.structures import ChainSelection
 from pydantic import field_validator, model_validator
 
 from proto_language.core import Generator, GeneratorInputType
 from proto_language.generator.generator_registry import generator
-from proto_language.utils.base import BaseConfig, ConfigField
+from proto_language.generator.rfdiffusion_inverse_folding import (
+    InverseFoldingChoiceConfig,
+    InverseFoldingToolConfig,
+    run_inverse_folding,
+)
+from proto_language.utils.base import ConfigField
 
 _HOTSPOT_PATTERN = re.compile(r"^[A-Za-z]\d+$")
 
-InverseFoldingModel = Literal["proteinmpnn", "ligandmpnn"]
+BackboneModel = Literal["rfdiffusion3", "rfd4"]
 
 
-class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
+class RFdiffusionMPNNBinderGeneratorConfig(InverseFoldingChoiceConfig):
     """Configuration object for RFdiffusionMPNNBinderGenerator.
 
     Top-level fields describe *what* binder to design (the target, its chains, the
     epitope hotspots, and which inverse-folding model designs the sequence); the
     per-tool knobs live in nested ``rfdiffusion3_config`` and an inverse-folding config
-    (``proteinmpnn_config`` or ``ligandmpnn_config``), matching how constraints nest
-    tool configs (e.g. ``esmfold_config``). Only the config matching ``inverse_folding``
+    (``proteinmpnn_config``, ``ligandmpnn_config``, ``esm_if1_config`` or ``caliby_config``),
+    matching how constraints nest tool configs (e.g. ``esmfold_config``). Only the config matching ``inverse_folding``
     is used; it defaults to its tool default when omitted. The binder length is taken
     from the assigned segment's length, not from this config.
 
@@ -91,12 +100,22 @@ class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
         hotspots (list[str] | None): Target epitope residues the binder should contact,
             as ``"<chain><resnum>"`` tokens (e.g. ``["A37", "A39"]``). ``None`` leaves the
             interface unrestricted. Each hotspot's chain must appear in ``target_chains``.
-            When given, RFdiffusion3's generation origin is centered on them.
+            With ``rfdiffusion3`` the generation origin is also centered on them; ``rfd4`` keeps
+            its default origin.
+        backbone_model (BackboneModel): Which model diffuses binder backbones:
+            ``"rfdiffusion3"`` (default) or ``"rfd4"`` (RFD4-Proteina; its co-designed
+            sequence is discarded and redesigned by the inverse-folding model). ``"rfd4"``
+            is given the target backbone as one rigid group and the target sequence, upstream's
+            binder default: the target keeps its shape and sequence but not its input pose,
+            and its sidechains are rebuilt. It needs protein target chains.
         inverse_folding (InverseFoldingModel): Which model designs the binder sequence.
-            ``"proteinmpnn"`` (default) is protein-backbone only; ``"ligandmpnn"`` also
-            conditions on ligand/nucleotide/metal atoms in the target.
+            ``"proteinmpnn"`` (default), ``"esm-if1"`` (ProteinDPO weights by default) and
+            ``"caliby"`` see protein chains only; ``"ligandmpnn"`` also conditions on
+            ligand/nucleotide/metal atoms in the target.
         rfdiffusion3_config (RFdiffusion3Config): Advanced RFdiffusion3 backbone-generation
             settings (``n_batches`` and ``seed`` are managed by the generator).
+        rfd4_config (RFD4DesignConfig | None): Advanced RFD4 settings; used when
+            ``backbone_model="rfd4"`` (``num_replicates`` and ``seed`` are managed by the generator).
         proteinmpnn_config (ProteinMPNNSampleConfig | None): Advanced ProteinMPNN
             sequence-design settings; used when ``inverse_folding="proteinmpnn"``.
             ``num_sequences_per_structure`` is the per-backbone count and ``seed`` is
@@ -105,6 +124,10 @@ class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
             sequence-design settings; used when ``inverse_folding="ligandmpnn"``.
             ``num_sequences_per_structure`` is the per-backbone count and ``seed`` is
             managed by the generator.
+        esm_if1_config (ESMIF1SampleConfig | None): Advanced ESM-IF1 settings, including
+            ``weights_variant``; used when ``inverse_folding="esm-if1"``.
+        caliby_config (CalibySampleConfig | None): Advanced Caliby settings; used when
+            ``inverse_folding="caliby"``.
     """
 
     target_structure: Structure | str = ConfigField(
@@ -121,25 +144,20 @@ class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
         title="Hotspots",
         description="Target hotspot residues as '<chain><resnum>' (e.g. ['A37', 'A39']).",
     )
-    inverse_folding: InverseFoldingModel = ConfigField(
-        default="proteinmpnn",
-        title="Inverse Folding Model",
-        description="Sequence-design model: 'proteinmpnn' (protein only) or 'ligandmpnn' (ligand/DNA/RNA/metal-aware).",
+    backbone_model: BackboneModel = ConfigField(
+        default="rfdiffusion3",
+        title="Backbone Model",
+        description="Backbone-generation model: 'rfdiffusion3' or 'rfd4' (RFD4-Proteina).",
     )
     rfdiffusion3_config: RFdiffusion3Config = ConfigField(
         default_factory=RFdiffusion3Config,
         title="RFdiffusion3 Config",
         description="Advanced RFdiffusion3 backbone-generation configuration.",
     )
-    proteinmpnn_config: ProteinMPNNSampleConfig | None = ConfigField(
+    rfd4_config: RFD4DesignConfig | None = ConfigField(
         default=None,
-        title="ProteinMPNN Config",
-        description="Advanced ProteinMPNN settings; used when inverse_folding='proteinmpnn'.",
-    )
-    ligandmpnn_config: LigandMPNNSampleConfig | None = ConfigField(
-        default=None,
-        title="LigandMPNN Config",
-        description="Advanced LigandMPNN settings; used when inverse_folding='ligandmpnn'.",
+        title="RFD4 Config",
+        description="Advanced RFD4-Proteina settings; used when backbone_model='rfd4'.",
     )
 
     @field_validator("hotspots", mode="after")
@@ -163,22 +181,27 @@ class RFdiffusionMPNNBinderGeneratorConfig(BaseConfig):
         return self
 
     @model_validator(mode="after")
-    def _default_inverse_folding_config(self) -> "RFdiffusionMPNNBinderGeneratorConfig":
-        """Default the inverse-folding config matching ``inverse_folding`` when omitted."""
-        if self.inverse_folding == "proteinmpnn" and self.proteinmpnn_config is None:
-            self.proteinmpnn_config = ProteinMPNNSampleConfig()
-        elif self.inverse_folding == "ligandmpnn" and self.ligandmpnn_config is None:
-            self.ligandmpnn_config = LigandMPNNSampleConfig()
+    def _default_tool_configs(self) -> "RFdiffusionMPNNBinderGeneratorConfig":
+        """Default the RFD4 config when ``backbone_model="rfd4"`` (the inverse-folding one defaults in the base)."""
+        if self.backbone_model == "rfd4" and self.rfd4_config is None:
+            self.rfd4_config = RFD4DesignConfig()
         return self
 
 
 @generator(
     key="rfdiffusion-mpnn-binder",
-    label="RFdiffusion3 + MPNN Binder Design",
+    label="RFdiffusion3 + Inverse Folding Binder Design",
     config=RFdiffusionMPNNBinderGeneratorConfig,
-    description="De novo binder design: RFdiffusion3 backbones + ProteinMPNN/LigandMPNN sequences",
+    description="De novo binders: RFdiffusion3/RFD4 backbones + ProteinMPNN/LigandMPNN/ESM-IF1/Caliby sequences",
     uses_gpu=True,
-    tools_called=["rfdiffusion3-design", "proteinmpnn-sample", "ligandmpnn-sample"],
+    tools_called=[
+        "rfdiffusion3-design",
+        "rfd4-design",
+        "proteinmpnn-sample",
+        "ligandmpnn-sample",
+        "esm-if1-sample",
+        "caliby-sample",
+    ],
     supported_sequence_types=["protein"],
 )
 @final
@@ -248,11 +271,11 @@ class RFdiffusionMPNNBinderGenerator(Generator):
         self.target_chains = config.target_chains
         self.hotspots = config.hotspots
         self.inverse_folding = config.inverse_folding
+        self.backbone_model = config.backbone_model
         self.rfdiffusion3_config = config.rfdiffusion3_config
+        self.rfd4_config = config.rfd4_config
         # The active inverse-folding config; the validator guarantees the selected one is set.
-        if_config = config.ligandmpnn_config if config.inverse_folding == "ligandmpnn" else config.proteinmpnn_config
-        assert if_config is not None  # noqa: S101 -- guaranteed by _default_inverse_folding_config
-        self.if_config: ProteinMPNNSampleConfig | LigandMPNNSampleConfig = if_config
+        self.if_config: InverseFoldingToolConfig = config.inverse_folding_config
 
     def _preserve_structure_after_sample(self) -> bool:
         """Keep the RFdiffusion3 target+binder complex written onto each proposal."""
@@ -284,7 +307,7 @@ class RFdiffusionMPNNBinderGenerator(Generator):
         # STARTING_SEQUENCE validator passes; the real sequence is designed below.
         if not any(seq.sequence for seq in segment.proposal_sequences):
             for seq in segment.proposal_sequences:
-                seq.sequence = "X" * binder_len
+                seq.set_placeholder(binder_len)
         self._validate_generator()
 
         contig = self._build_contig(binder_len, target_structure)
@@ -293,6 +316,64 @@ class RFdiffusionMPNNBinderGenerator(Generator):
         # n_batches fans out enough backbones within diffusion_batch_size.
         seqs_per_backbone = self.if_config.num_sequences_per_structure
         num_backbones = ceil(num_proposals / seqs_per_backbone)
+        backbones = self._generate_backbones(target_structure, contig, num_backbones)
+        if not backbones:
+            raise RuntimeError(f"{self.backbone_model} produced no binder backbones for contig {contig!r}.")
+
+        # _build_contig always emits the binder last, and the backbone model relabels output
+        # chains by emission order, so the binder is the last output chain.
+        structure_inputs = [
+            InverseFoldingStructureInput(
+                structure=backbone.structure,
+                chains_to_redesign=ChainSelection.model_validate([backbone.structure.get_chain_ids()[-1]]),
+            )
+            for backbone in backbones
+        ]
+
+        design_sets = run_inverse_folding(
+            self.if_config.model_copy(update={"seed": self._next_seed()}), structure_inputs
+        )
+
+        records = self._collect_designs(backbones, structure_inputs, design_sets)
+        if len(records) < num_proposals:
+            raise RuntimeError(
+                f"Binder design produced {len(records)} sequences, fewer than the {num_proposals} "
+                f"requested. Raise {self.inverse_folding.replace('-', '_')}_config.num_sequences_per_structure or check "
+                "the RFdiffusion3 output."
+            )
+        records = records[:num_proposals]
+
+        key = self._spec.key
+        for proposal, record in zip(segment.proposal_sequences, records, strict=True):
+            proposal.sequence = record["binder_sequence"]
+            proposal.structure = record["structure"]
+            proposal._generator_metadata[key] = {
+                "perplexity": record["perplexity"],
+                "sequence_recovery": record["sequence_recovery"],
+                "ligand_interface_sequence_recovery": record["ligand_interface_sequence_recovery"],
+                "contig": contig,
+                "full_complex_sequence": record["full_complex_sequence"],
+            }
+
+    def _generate_backbones(self, target_structure: Structure, contig: str, num_backbones: int) -> list[Any]:
+        """Diffuse target+binder backbones with the selected backbone model.
+
+        Args:
+            target_structure (Structure): Materialized target structure.
+            contig (str): Contig from ``_build_contig`` (binder emitted last).
+            num_backbones (int): Maximum number of backbones to return.
+
+        Returns:
+            list[Any]: Designs exposing ``.structure``, one per backbone.
+        """
+        if self.backbone_model == "rfd4":
+            assert self.rfd4_config is not None  # noqa: S101 -- guaranteed by _default_tool_configs
+            rfd4_output = run_rfd4_design(
+                inputs=RFD4Input(design_specs=[self._rfd4_spec(target_structure, contig)]),
+                config=self.rfd4_config.model_copy(update={"num_replicates": num_backbones, "seed": self._next_seed()}),
+            )
+            return list(rfd4_output.designed_structures[0])[:num_backbones]
+
         n_batches = ceil(num_backbones / self.rfdiffusion3_config.diffusion_batch_size)
 
         rfd_config = self.rfdiffusion3_config.model_copy(update={"n_batches": n_batches, "seed": self._next_seed()})
@@ -312,47 +393,51 @@ class RFdiffusionMPNNBinderGenerator(Generator):
             config=rfd_config,
         )
         # RFdiffusion3 fans out n_batches * diffusion_batch_size designs; keep what we need.
-        backbones = list(rfd_output.designed_structures[0])[:num_backbones]
-        if not backbones:
-            raise RuntimeError(f"RFdiffusion3 produced no binder backbones for contig {contig!r}.")
+        return list(rfd_output.designed_structures[0])[:num_backbones]
 
-        # _build_contig always emits the binder last, and RFdiffusion3 relabels output
-        # chains by emission order, so the binder is the last output chain.
-        structure_inputs = [
-            InverseFoldingStructureInput(
-                structure=backbone.structure,
-                chains_to_redesign=[backbone.structure.get_chain_ids()[-1]],
+    def _rfd4_spec(self, target_structure: Structure, contig: str) -> RFD4DesignSpec:
+        """Build the RFD4 spec that tells the model what it knows about the target.
+
+        An RFD4 contig only places the target residues in the output; without conditions
+        the model generates their coordinates and identities from scratch. This follows
+        upstream RFD4-Proteina's protein-binder default (``binder-in-10-lines.md``,
+        ``condition_spec_ppi.yaml``): the target backbone is one rigid group (its internal
+        geometry is known, its pose relative to the binder is free), the target sequence is
+        known, and hotspots mark the epitope. All target chains share one rigid group so
+        their relative arrangement is kept. Atoms without coordinates (unresolved
+        sidechains) are left out of the group, as upstream does.
+
+        Args:
+            target_structure (Structure): Materialized target structure.
+            contig (str): Contig from ``_build_contig``.
+
+        Returns:
+            RFD4DesignSpec: The target structure, contig, and target conditions.
+
+        Raises:
+            ValueError: If a target chain is not protein; the rigid group selects protein
+                backbone atoms only, so a DNA, RNA, or ligand chain would be left unconditioned.
+        """
+        chain_types = target_structure.get_chain_types()
+        non_protein = {
+            chain: chain_types.get(chain) for chain in self.target_chains if chain_types.get(chain) != "protein"
+        }
+        if non_protein:
+            raise ValueError(
+                f"backbone_model='rfd4' conditions protein target chains only; got {non_protein}. "
+                "Use backbone_model='rfdiffusion3' for DNA, RNA, or ligand targets."
             )
-            for backbone in backbones
-        ]
-
-        if_config = self.if_config.model_copy(update={"seed": self._next_seed()})
-        run_inverse_folding = run_ligandmpnn_sample if self.inverse_folding == "ligandmpnn" else run_proteinmpnn_sample
-        if_output = run_inverse_folding(
-            inputs=InverseFoldingInput(inputs=structure_inputs),
-            config=if_config,
+        # RFD4 hotspots are atomworks selections; select every atom of each residue.
+        hotspots = [f"sel('{h[0]}/*/{h[1:]}')" for h in self.hotspots] if self.hotspots else None
+        return RFD4DesignSpec(
+            input_structure=target_structure,
+            contig=contig,
+            rigid_groups={
+                1: [f"sel('{chain}/*/*/[N,CA,C,O]') and not has_nan_coord()" for chain in self.target_chains]
+            },
+            known_sequence=[f"sel('{chain}')" for chain in self.target_chains],
+            hotspots=hotspots,
         )
-
-        records = self._collect_designs(backbones, structure_inputs, if_output.design_sets)
-        if len(records) < num_proposals:
-            raise RuntimeError(
-                f"Binder design produced {len(records)} sequences, fewer than the {num_proposals} "
-                f"requested. Raise {self.inverse_folding}_config.num_sequences_per_structure or check "
-                "the RFdiffusion3 output."
-            )
-        records = records[:num_proposals]
-
-        key = self._spec.key
-        for proposal, record in zip(segment.proposal_sequences, records, strict=True):
-            proposal.sequence = record["binder_sequence"]
-            proposal.structure = record["structure"]
-            proposal._generator_metadata[key] = {
-                "perplexity": record["perplexity"],
-                "sequence_recovery": record["sequence_recovery"],
-                "ligand_interface_sequence_recovery": record["ligand_interface_sequence_recovery"],
-                "contig": contig,
-                "full_complex_sequence": record["full_complex_sequence"],
-            }
 
     def _build_contig(self, binder_len: int, target_structure: Structure) -> str:
         """Build the RFdiffusion3 binder contig from the target chains and binder length.
@@ -387,10 +472,9 @@ class RFdiffusionMPNNBinderGenerator(Generator):
     ) -> list[dict[str, Any]]:
         """Flatten the backbone x designed-sequence grid into ordered design records.
 
-        Metrics are read model-agnostically via the shared ``Metrics`` mapping access:
-        ``sequence_recovery`` is always present, ``perplexity`` only for ProteinMPNN, and
-        ``ligand_interface_sequence_recovery`` only for LigandMPNN — absent metrics are
-        ``None``.
+        Metrics are read model-agnostically via the shared ``Metrics`` mapping access; a
+        metric the selected model does not report (``perplexity``, ``sequence_recovery``,
+        or LigandMPNN's ``ligand_interface_sequence_recovery``) is ``None``.
 
         Args:
             backbones (list[Any]): RFdiffusion3 backbone structures, one per inverse-folding input.

@@ -20,7 +20,7 @@ class FakeScore(SimpleNamespace):
 
 
 def test_ligandmpnn_mutation_uses_mutable_positions_and_logits(monkeypatch: pytest.MonkeyPatch, temp_pdb_file):
-    """A single mutable position is selected and replaced from MPNN logits."""
+    """A single mutable position is replaced from MPNN logits, scored with the chosen LigandMPNN code and weights."""
     vocab = list(PROTEIN_AMINO_ACIDS)
     logits = np.zeros((5, len(vocab)))
     logits[1, vocab.index("G")] = 1.0
@@ -29,9 +29,10 @@ def test_ligandmpnn_mutation_uses_mutable_positions_and_logits(monkeypatch: pyte
     def fake_run_ligandmpnn_score(*, inputs, config):
         pair = inputs.sequence_structure_pairs[0]
         assert pair.sequence == "AGSVL"
-        assert pair.fixed_positions.chains == {"A": [1, 3, 4, 5]}
+        assert pair.excluded_positions.chains == {"A": [1, 3, 4, 5]}
         assert config.return_logits is True
         assert config.scoring_mode == "single_aa"
+        assert (config.implementation, config.model_checkpoint) == ("original", "ligandmpnn_v_32_020_25")
         return SimpleNamespace(scores=[FakeScore(logits=logits, vocab=vocab, perplexity=2.0)])
 
     module = import_module("proto_language.generator.mpnn_mutation_generator")
@@ -45,6 +46,8 @@ def test_ligandmpnn_mutation_uses_mutable_positions_and_logits(monkeypatch: pyte
             mutable_positions={"A": [2]},
             num_mutations=1,
             replacement_strategy="argmax",
+            ligand_mpnn_implementation="original",
+            ligand_mpnn_model_checkpoint="ligandmpnn_v_32_020_25",
             device="cpu",
         )
     )
@@ -171,3 +174,18 @@ def test_scoring_fixed_positions_are_ordinals_for_offset_numbering(temp_pdb_file
     assert scaffold.get_chain_positions("A") == [101, 102, 103, 104, 105]
     assert generator._scoring_fixed_positions(struct_input, "A").chains == {"A": [1, 3, 5]}
     assert generator._mutable_sequence_indices("A", struct_input) == [1, 3]
+
+
+@pytest.mark.parametrize(("rng_mode", "refused"), [("global", True), ("derived_seed", False)])
+def test_global_rng_mode_refuses_mid_stage_checkpoints(temp_pdb_file, rng_mode: str, refused: bool):
+    """NumPy's global RNG is not the generator's to checkpoint, so a mid-stage resume could not replay it."""
+    generator = MPNNMutationGenerator(
+        MPNNMutationGeneratorConfig(
+            structure_inputs=InverseFoldingStructureInput(structure=temp_pdb_file, chains_to_redesign=["A"]),
+            rng_mode=rng_mode,
+            rng_seed=1 if rng_mode == "global" else None,
+            device="cpu",
+        )
+    )
+    reason = generator._mid_stage_checkpoint_refusal
+    assert (reason is not None and "global RNG" in reason) is refused

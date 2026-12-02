@@ -1,12 +1,16 @@
 """GC content constraint for evaluating sequence GC content properties."""
 
+from typing import Any
+
+import numpy as np
 from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import constraint
-from proto_language.core import ConstraintOutput, Sequence
+from proto_language.core import ConstraintOutput, GradientConstraintOutput, Sequence
 from proto_language.utils import (
     MAX_ENERGY,
     calculate_percentage_range_deviation,
+    relax_logits,
 )
 from proto_language.utils.base import BaseConfig, ConfigField
 
@@ -46,6 +50,64 @@ class GCContentConfig(BaseConfig):
         return self
 
 
+def gc_content_gradient_backward(
+    input_sequences: list[tuple[Sequence, ...]],
+    *,
+    config: GCContentConfig,
+    temperature: float = 1.0,
+    soft: float = 1.0,
+    hard: float = 0.0,
+    **kwargs: Any,  # noqa: ARG001
+) -> list[GradientConstraintOutput]:
+    """Compute the closed-form gradient of the GC content score with respect to logits.
+
+    The relaxed sequence ``M`` comes from ``relax_logits`` (proto-tools' ``relaxed_sequence``):
+    ``P = softmax(logits / T)``, ``U = (1 - soft) * logits + soft * P``,
+    ``M = (1 - hard) * U + hard * one_hot(argmax(P))`` with the straight-through gradient
+    flowing through ``P``. Expected GC content is
+    ``100 * mean(M[:, G] + M[:, C])``, scored by the same range deviation as the forward.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): One single-segment tuple per proposal,
+            each carrying ``(L, V)`` logits.
+        config (GCContentConfig): Constraint configuration.
+        temperature (float): Softmax temperature for the relaxation.
+        soft (float): Blend from the raw logits (0) to softmax probabilities (1).
+        hard (float): Straight-through coefficient; 1 forwards a one-hot.
+        kwargs (Any): Ignored; absorbs extra keyword arguments from the backward
+            calling convention.
+
+    Returns:
+        list[GradientConstraintOutput]: One result per proposal. ``gradient`` is a one-tuple of
+            the ``(L, V)`` logit gradient; ``loss`` is the range deviation of expected GC content.
+    """
+    results = []
+    for (seq,) in input_sequences:
+        assert seq.logits is not None  # noqa: S101 -- compute_gradient guarantees logits
+        logits = np.asarray(seq.logits, dtype=np.float64)
+        if logits.shape[0] == 0:
+            results.append(GradientConstraintOutput(gradient=(logits,), loss=MAX_ENERGY, metrics={"gc_content": 0.0}))
+            continue
+        relaxed, probs, backward = relax_logits(logits, temperature, soft, hard)
+        gc_mask = np.array([nt in "GC" for nt in seq.ordered_vocab()], dtype=np.float64)
+        gc_content = 100.0 * float((relaxed @ gc_mask).mean())
+        deviation = calculate_percentage_range_deviation(gc_content, config.min_gc, config.max_gc)
+        # d(score)/d(gc_content): zero inside the range or once clipped at MAX_ENERGY.
+        slope = 0.0
+        if deviation < MAX_ENERGY:
+            if gc_content < config.min_gc:
+                slope = -1.0 / max(config.min_gc, 1)
+            elif gc_content > config.max_gc:
+                slope = 1.0 / max(100 - config.max_gc, 1)
+        grad = backward(np.broadcast_to(slope * 100.0 / logits.shape[0] * gc_mask, probs.shape))
+        results.append(
+            GradientConstraintOutput(
+                gradient=(grad,), loss=min(MAX_ENERGY, deviation), metrics={"gc_content": gc_content}
+            )
+        )
+    return results
+
+
 @constraint(
     key="gc-content",
     label="GC Content",
@@ -54,6 +116,8 @@ class GCContentConfig(BaseConfig):
     tools_called=[],
     category="sequence_composition",
     supported_sequence_types=["dna", "rna"],
+    backward=gc_content_gradient_backward,
+    backward_config=GCContentConfig,
 )
 def gc_content_constraint(
     input_sequences: list[tuple[Sequence, ...]], config: GCContentConfig

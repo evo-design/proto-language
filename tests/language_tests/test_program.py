@@ -15,9 +15,13 @@ from proto_language.core import (
     Construct,
     Generator,
     GeneratorInputType,
+    Optimizer,
     Program,
     Segment,
+    Sequence,
+    StagePromotionConfig,
 )
+from proto_language.core.program import _select_promoted
 from proto_language.generator import (
     ESM2Generator,
     ESM2GeneratorConfig,
@@ -886,6 +890,117 @@ class TestProgramGeneratorInputs:
                 num_results=2,
             )
 
+    def test_structure_proposal_source_without_structures_raises(self):
+        """A first-stage proposal-structure generator has no structures to design on."""
+        seg = Segment(length=10, sequence_type="protein", label="binder")
+        gen = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        gen.assign(seg)
+        with pytest.raises(ValueError, match="segment 'binder' has no structure at this stage"):
+            Program(optimizers=[_rejection(Construct([seg]), [gen], [_protein_constraint(seg)])], num_results=2)
+
+    def test_structure_proposal_source_after_structure_stage_ok(self, sample_pdb_content):
+        """An earlier stage writing the segment (here an inverse folder attaching its backbone) satisfies it."""
+        seg = Segment(length=5, sequence_type="protein")
+        construct = Construct([seg])
+        stage_1 = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_inputs=sample_pdb_content))
+        stage_1.assign(seg)
+        stage_2 = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        stage_2.assign(seg)
+        Program(
+            optimizers=[
+                _rejection(construct, [stage_1], [_protein_constraint(seg)]),
+                _rejection(construct, [stage_2], [_protein_constraint(seg)]),
+            ],
+            num_results=2,
+        )
+
+    @pytest.mark.parametrize("predicts_structure", [False, True], ids=["length-only", "structure-plddt"])
+    def test_structure_proposal_source_needs_an_earlier_stage_that_leaves_structures(self, predicts_structure):
+        """A random generator clears proposal structures, so only a structure-predicting constraint leaves one."""
+        from proto_language.constraint import (
+            StructureBasedConstraintConfig,
+            protein_length_constraint,
+            structure_plddt_constraint,
+        )
+        from proto_language.constraint.protein_quality.protein_length_constraint import ProteinLengthConfig
+
+        seg = Segment(length=10, sequence_type="protein", label="binder")
+        construct = Construct([seg])
+        stage_1 = RandomProteinGenerator(RandomProteinGeneratorConfig())
+        stage_1.assign(seg)
+        if predicts_structure:
+            scorer = Constraint(
+                inputs=[seg],
+                function=structure_plddt_constraint,
+                function_config=StructureBasedConstraintConfig(structure_tool="esmfold"),
+            )
+        else:
+            scorer = Constraint(
+                inputs=[seg],
+                function=protein_length_constraint,
+                function_config=ProteinLengthConfig(min_length=1, max_length=20),
+            )
+        stage_2 = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        stage_2.assign(seg)
+        optimizers = [
+            _rejection(construct, [stage_1], [scorer]),
+            _rejection(construct, [stage_2], [_protein_constraint(seg)]),
+        ]
+        if predicts_structure:
+            Program(optimizers=optimizers, num_results=2)
+        else:
+            with pytest.raises(ValueError, match="segment 'binder' has no structure at this stage"):
+                Program(optimizers=optimizers, num_results=2)
+
+    @pytest.mark.parametrize("attaches", [True, False], ids=["flagged", "flag-off-control"])
+    def test_structure_proposal_source_accepts_a_constraint_registered_as_attaching_structures(
+        self, attaches, monkeypatch
+    ):
+        """metal3d-probability calls no structure_prediction tool but attaches a packed structure."""
+        from tests.helpers.mock_structure import MOCK_PDB
+
+        spec = ConstraintRegistry.get("metal3d-probability")
+        assert spec.attaches_structures, "metal3d-probability is registered with attaches_structures=True"
+        monkeypatch.setattr(spec, "attaches_structures", attaches)
+        seg = Segment(length=10, sequence_type="protein", label="binder")
+        construct = Construct([seg])
+        stage_1 = RandomProteinGenerator(RandomProteinGeneratorConfig())
+        stage_1.assign(seg)
+        metal3d = ConstraintRegistry.create(
+            key="metal3d-probability",
+            segments=[seg],
+            config_dict={
+                "structure_preparation": {"mode": "fampnn_pack_from_scaffold", "scaffold_structure": MOCK_PDB}
+            },
+        )
+        stage_2 = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        stage_2.assign(seg)
+        optimizers = [
+            _rejection(construct, [stage_1], [metal3d]),
+            _rejection(construct, [stage_2], [_protein_constraint(seg)]),
+        ]
+        if attaches:
+            Program(optimizers=optimizers, num_results=2)
+        else:
+            with pytest.raises(ValueError, match="segment 'binder' has no structure at this stage"):
+                Program(optimizers=optimizers, num_results=2)
+
+    def test_structure_proposal_source_under_cycling_raises(self):
+        """CyclingOptimizer passes its own structure inputs, which proposal structures would contradict."""
+        seg = Segment(length=10, sequence_type="protein")
+        seg.original_sequence.structure = MockStructure()
+        gen = ProteinMPNNGenerator(ProteinMPNNGeneratorConfig(structure_source="proposal_structure"))
+        gen.assign(seg)
+        opt = CyclingOptimizer(
+            target_segment=seg,
+            constructs=[Construct([seg])],
+            generators=[gen],
+            constraints=[_protein_constraint(seg, threshold=1.0)],
+            config=CyclingOptimizerConfig(num_steps=1, num_results=2, pipeline="protein-hunter"),
+        )
+        with pytest.raises(ValueError, match="a CyclingOptimizer passes its own structure inputs"):
+            Program(optimizers=[opt], num_results=2)
+
     def test_structure_under_protein_hunter_pipeline_ok(self):
         """Cycling pipeline supplies structures dynamically; no config.structure_inputs required."""
         seg = Segment(length=10, sequence_type="protein")
@@ -968,6 +1083,64 @@ class TestProgramGeneratorInputs:
         opt2 = _mcmc(construct, [sg], [_protein_constraint(seg)])
 
         Program(optimizers=[opt1, opt2], num_results=2)
+
+    def test_logits_seeded_by_non_gradient_optimizer_ok(self):
+        """Any optimizer overriding ``_seeded_logits_segments`` satisfies a logits-reading generator."""
+        seg = Segment(sequence="MKKLLLAA", sequence_type="protein")
+        construct = Construct([seg])
+        sg = SemigreedyMutationGenerator(SemigreedyMutationGeneratorConfig())
+        sg.assign(seg)
+        with pytest.raises(ValueError, match="reads logits, but segment"):
+            Program(optimizers=[_mcmc(construct, [sg], [_protein_constraint(seg)])], num_results=2)
+
+        class _LogitsMCMC(MCMCOptimizer):
+            def _seeded_logits_segments(self):
+                return [seg]
+
+        opt = _LogitsMCMC(
+            constructs=[construct],
+            generators=[sg],
+            constraints=[_protein_constraint(seg)],
+            config=MCMCOptimizerConfig(num_results=2, num_steps=2),
+        )
+        Program(optimizers=[opt], num_results=2)
+
+    def test_logits_after_mutation_stage_raises(self):
+        """A mutation stage clears logits, so a later logits-reading generator has none."""
+        seg = Segment(sequence="MKKLLLAA", sequence_type="protein")
+        construct = Construct([seg])
+        rp = RandomProteinGenerator(RandomProteinGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1)))
+        rp.assign(seg)
+        sg = SemigreedyMutationGenerator(SemigreedyMutationGeneratorConfig())
+        sg.assign(seg)
+        with pytest.raises(ValueError, match="reads logits, but segment"):
+            Program(
+                optimizers=[
+                    _mcmc(construct, [rp], [_protein_constraint(seg)]),
+                    _mcmc(construct, [sg], [_protein_constraint(seg)]),
+                ],
+                num_results=2,
+            )
+
+    def test_logits_cleared_in_same_stage_raises(self):
+        """A logits-reading generator cannot share a stage with one that clears logits on its segment."""
+        seg = Segment(sequence="MKKLLLAA", sequence_type="protein")
+        construct = Construct([seg])
+        pw = PositionWeightGenerator(PositionWeightGeneratorConfig())
+        pw.assign(seg)
+        opt1 = GradientOptimizer(
+            target_segment=seg,
+            constructs=[construct],
+            generators=[pw],
+            constraints=[_grad_constraint(seg)],
+            config=GradientOptimizerConfig(num_results=2, num_steps=1, lr=0.1),
+        )
+        rp = RandomProteinGenerator(RandomProteinGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1)))
+        rp.assign(seg)
+        sg = SemigreedyMutationGenerator(SemigreedyMutationGeneratorConfig())
+        sg.assign(seg)
+        with pytest.raises(ValueError, match="clear them"):
+            Program(optimizers=[opt1, _mcmc(construct, [rp, sg], [_protein_constraint(seg)])], num_results=2)
 
 
 class TestCaptureRestoreFidelity:
@@ -1349,3 +1522,65 @@ class TestProgramCompute:
         with pytest.raises(RuntimeError, match="boom"):
             program.run()
         mock_pool.__exit__.assert_called_once()
+
+
+class TestStagePromotion:
+    """Tests for optional candidate-pool pruning between stages."""
+
+    @staticmethod
+    def _staged_program(seqs, energies, promotion):
+        program = _create_simple_program(num_stages=2)
+        program.promotion = promotion
+        segment = program.constructs[0].segments[0]
+        segment.result_sequences = [Sequence(sequence=s, sequence_type="dna") for s in seqs]
+        program.optimizers[0].energy_scores = energies
+        return program, segment
+
+    def test_top_k_pruning_between_stages(self):
+        seqs = ["AAAAAAAAAA", "CCCCCCCCCC", "GGGGGGGGGG", "TTTTTTTTTT"]
+        promotion = StagePromotionConfig(max_candidates=2)
+        program, segment = self._staged_program(seqs, [3.0, 1.0, 2.0, 0.5], promotion)
+        program._promote_candidates(0)
+        assert [str(s) for s in segment.result_sequences] == ["TTTTTTTTTT", "CCCCCCCCCC"]
+
+    def test_hamming_ignores_fixed_flank_and_survives_rerun(self):
+        flank = Segment(sequence="A" * 100, sequence_type="dna", label="flank")
+        var = Segment(sequence="AAAA", sequence_type="dna", label="var")
+        construct = Construct([flank, var])
+        optimizers = []
+        for num_results in (3, 2):
+            generator = RandomNucleotideGenerator(
+                RandomNucleotideGeneratorConfig(masking_strategy=MaskingStrategy(num_mutations=1))
+            )
+            generator.assign(var)
+            constraint = ConstraintRegistry.create(
+                key="gc-content", segments=[var], config_dict={"min_gc": 0, "max_gc": 100}
+            )
+            config = RejectionSamplingOptimizerConfig(num_samples=3, num_results=num_results)
+            optimizers.append(RejectionSamplingOptimizer([construct], [generator], [constraint], config=config))
+        promotion = StagePromotionConfig(max_candidates=2, min_hamming=0.3)
+        program = Program(optimizers=optimizers, num_results=2, compute=nullcontext(), seed=0, promotion=promotion)
+
+        def stage0_run():
+            flank.result_sequences = [Sequence(sequence="A" * 100, sequence_type="dna") for _ in range(3)]
+            var.result_sequences = [Sequence(sequence=s, sequence_type="dna") for s in ("AAAA", "AAAC", "GGGG")]
+            optimizers[0].energy_scores = [0.0, 0.1, 0.2]
+
+        with patch.object(optimizers[0], "run", side_effect=stage0_run):
+            program.run_stage(0)
+        program.run_stage(1)
+        promoted = [s["sequence"] for s in optimizers[1]._initial_state["segments"][1]["result"]]
+        assert promoted == ["AAAA", "GGGG"]
+        program.run_stage(1)
+        assert [s["sequence"] for s in optimizers[1]._initial_state["segments"][1]["result"]] == promoted
+
+    def test_hamming_compares_each_varying_segment(self):
+        """("AC", "G") and ("A", "CG") join to the same string, but segment by segment they differ at 3 of 4."""
+        pools = [
+            [Sequence(sequence=s, sequence_type="dna") for s in ("AC", "A")],
+            [Sequence(sequence=s, sequence_type="dna") for s in ("G", "CG")],
+        ]
+        keys = Optimizer._varying_keys(pools)
+        assert _select_promoted(keys, [0.0, 0.1], StagePromotionConfig(min_hamming=0.7)) == [0, 1]
+        # Control: a threshold above that distance drops the second candidate.
+        assert _select_promoted(keys, [0.0, 0.1], StagePromotionConfig(min_hamming=0.8)) == [0]

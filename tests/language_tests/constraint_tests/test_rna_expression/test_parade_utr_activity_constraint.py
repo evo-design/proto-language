@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from proto_tools import ParadeGradientSampleMetrics
+from proto_tools import ParadeGradientOutput
 
 from proto_language import (
     ParadeUTRActivityConfig,
@@ -31,10 +31,20 @@ def _activity_output(cell_scores: dict[str, float]) -> SimpleNamespace:
     return SimpleNamespace(results=[SimpleNamespace(scores=cell_scores)])
 
 
-def _gradient_output(gradient: list, loss: float = 0.5, metrics: dict | None = None) -> SimpleNamespace:
-    """Mock a ParadeGradientOutput (gradient is B x L x 4)."""
-    sample_metrics = [{"loss": loss, **(metrics or {})} for _ in gradient]
-    return SimpleNamespace(gradient=gradient, loss=loss * len(gradient), sample_metrics=sample_metrics, metrics={})
+def _gradient_output(gradient: list, activities: list[float], cell: str = "c2") -> ParadeGradientOutput:
+    """Build a ParadeGradientOutput with one raw activity term per sample (gradient is B x L x 4)."""
+    payload = {
+        "terms": [{"cell_type": cell, "values": activities, "gradients": gradient}],
+        "metrics": {"batch_size": len(gradient)},
+        "vocab": ["A", "C", "G", "T"],
+    }
+    matrices = [np.zeros((len(item), 4)).tolist() for item in gradient]
+    return ParadeGradientOutput.from_batch(payload, matrices=matrices, temperature=1.0)
+
+
+def _max_loss(activity: float) -> float:
+    """Default-config ``direction="max"`` loss: ``1 - sigmoid((activity - 2) / 1)``."""
+    return 1.0 - sigmoid_score(activity, 2.0, slope=1.0)
 
 
 class TestForward:
@@ -122,7 +132,7 @@ class TestBackward:
     def test_gradient_shape_and_single_loss_term(self) -> None:
         grad_LxC = [[0.1, 0.2, 0.3, 0.4]] * 5
         with patch(f"{_MODULE}.run_parade_gradient") as mock_run:
-            mock_run.return_value = _gradient_output(gradient=[grad_LxC], loss=0.7, metrics={"c2": 3.0})
+            mock_run.return_value = _gradient_output(gradient=[grad_LxC], activities=[3.0])
             (result,) = parade_utr_activity_gradient_backward(
                 [(_seq("ACGTA", np.ones((5, 4)) / 4.0),)],
                 config=ParadeUTRActivityConfig(
@@ -130,15 +140,17 @@ class TestBackward:
                 ),
             )
         tool_input, tool_config = mock_run.call_args[0]
-        # logits wrapped as B x L x 4
-        assert len(tool_input.logits) == 1 and len(tool_input.logits[0]) == 5 and len(tool_input.logits[0][0]) == 4
+        # one relaxed (L, 4) state per proposal
+        assert len(tool_input.inputs) == 1 and len(tool_input.inputs[0]) == 5 and len(tool_input.inputs[0][0]) == 4
         assert tool_input.temperature == 0.7
         assert tool_config.compute_gradient is True and tool_config.construct_type == "utr5"
-        assert len(tool_config.loss_terms) == 1
-        assert tool_config.loss_terms[0].cell_type == "c2" and tool_config.loss_terms[0].direction == "max"
-        # gradient is a one-tuple matching the segment's (L, 4) logits
+        assert [term.cell_type for term in tool_config.gradient_terms] == ["c2"]
+        # gradient is a one-tuple matching the segment's (L, 4) logits: the raw activity gradient
+        # scaled by d(1 - sigmoid)/d(activity) = -p (1 - p) / scale
+        p = sigmoid_score(3.0, 2.0, slope=1.0)
         assert len(result.gradient) == 1 and result.gradient[0].shape == (5, 4)
-        assert result.loss == 0.7
+        np.testing.assert_allclose(result.gradient[0], -p * (1.0 - p) * np.asarray(grad_LxC))
+        assert result.loss == pytest.approx(_max_loss(3.0))
         assert result.metrics["cell_type"] == "c2" and result.metrics["activity"] == 3.0
 
     def test_optimizer_relaxation_and_batching_are_forwarded(self) -> None:
@@ -149,18 +161,8 @@ class TestBackward:
         ]
         with patch(f"{_MODULE}.run_parade_gradient") as mock_run:
             mock_run.side_effect = [
-                SimpleNamespace(
-                    gradient=[gradients[0], gradients[2]],
-                    loss=0.4,
-                    sample_metrics=[{"loss": 0.1, "c2": 1.0}, {"loss": 0.3, "c2": 3.0}],
-                    metrics={},
-                ),
-                SimpleNamespace(
-                    gradient=[gradients[1]],
-                    loss=0.2,
-                    sample_metrics=[{"loss": 0.2, "c2": 2.0}],
-                    metrics={},
-                ),
+                _gradient_output(gradient=[gradients[0], gradients[2]], activities=[1.0, 3.0]),
+                _gradient_output(gradient=[gradients[1]], activities=[2.0]),
             ]
             results = parade_utr_activity_gradient_backward(
                 [
@@ -176,48 +178,39 @@ class TestBackward:
         assert mock_run.call_count == 2
         first_input, first_config = mock_run.call_args_list[0].args
         second_input, second_config = mock_run.call_args_list[1].args
-        assert [len(logits) for logits in first_input.logits] == [4, 4]
-        assert [len(logits) for logits in second_input.logits] == [5]
+        assert [len(logits) for logits in first_input.inputs] == [4, 4]
+        assert [len(logits) for logits in second_input.inputs] == [5]
         assert first_input.temperature == second_input.temperature == 0.4
         assert first_config.soft == second_config.soft == 0.3
         assert first_config.hard == second_config.hard == 0.8
-        assert [result.loss for result in results] == [0.1, 0.2, 0.3]
+        assert [result.loss for result in results] == pytest.approx([_max_loss(1.0), _max_loss(2.0), _max_loss(3.0)])
         assert [result.metrics["activity"] for result in results] == [1.0, 2.0, 3.0]
         assert [result.gradient[0].shape for result in results] == [(4, 4), (5, 4), (4, 4)]
 
-    def test_preserves_declared_loss_term_metadata(self) -> None:
-        sample_metrics = ParadeGradientSampleMetrics(
-            loss=0.4,
-            c2=2.5,
-            loss_terms=[{"cell_type": "c2", "direction": "max", "weighted_score": 0.4}],
-        )
+    def test_reports_loss_term_metadata(self) -> None:
         with patch(f"{_MODULE}.run_parade_gradient") as mock_run:
-            mock_run.return_value = SimpleNamespace(
-                gradient=[[[0.0, 0.0, 0.0, 0.0]] * 4],
-                loss=0.4,
-                sample_metrics=[sample_metrics],
-                metrics={},
-            )
+            mock_run.return_value = _gradient_output(gradient=[[[0.0, 0.0, 0.0, 0.0]] * 4], activities=[2.5])
             (result,) = parade_utr_activity_gradient_backward(
                 [(_seq("ACGT", np.zeros((4, 4))),)], config=ParadeUTRActivityConfig(device="cpu")
             )
-        assert result.metrics["loss_terms"] == sample_metrics.loss_terms
-        assert result.metrics["activity"] == 2.5
+        (term,) = result.metrics["loss_terms"]
+        assert term["cell_type"] == "c2" and term["direction"] == "max" and term["weight"] == 1.0
+        assert term["raw_score"] == 2.5 and term["scaled_score"] == pytest.approx(0.5)
+        assert term["weighted_score"] == pytest.approx(result.loss) == pytest.approx(_max_loss(2.5))
+        assert result.metrics["loss"] == result.metrics["parade_loss"] == result.loss
+        assert result.metrics["c2"] == result.metrics["activity"] == 2.5
 
     @pytest.mark.parametrize(
-        ("gradient_value", "loss", "message"),
+        ("gradient_value", "activity", "message"),
         [
-            (0.0, float("nan"), "non-finite activity loss"),
-            (float("inf"), 0.5, "non-finite activity gradient"),
+            (0.0, float("nan"), "non-finite gradient activity"),
+            (float("inf"), 2.0, "non-finite activity gradient"),
         ],
     )
-    def test_rejects_nonfinite_gradient_outputs(self, gradient_value: float, loss: float, message: str) -> None:
+    def test_rejects_nonfinite_gradient_outputs(self, gradient_value: float, activity: float, message: str) -> None:
         with patch(f"{_MODULE}.run_parade_gradient") as mock_run:
-            mock_run.return_value = SimpleNamespace(
-                gradient=[[[gradient_value, 0.0, 0.0, 0.0]] * 4],
-                loss=loss,
-                sample_metrics=[{"loss": loss}],
-                metrics={},
+            mock_run.return_value = _gradient_output(
+                gradient=[[[gradient_value, 0.0, 0.0, 0.0]] * 4], activities=[activity]
             )
             with pytest.raises(ValueError, match=message):
                 parade_utr_activity_gradient_backward(
@@ -238,22 +231,17 @@ class TestBackward:
 
     def test_rejects_gradient_shape_mismatch(self) -> None:
         with patch(f"{_MODULE}.run_parade_gradient") as mock_run:
-            mock_run.return_value = _gradient_output(
-                gradient=[[[0.0, 0.0, 0.0, 0.0]] * 3], loss=0.5, metrics={"c2": 2.0}
-            )
+            mock_run.return_value = _gradient_output(gradient=[[[0.0, 0.0, 0.0, 0.0]] * 3], activities=[2.0])
             with pytest.raises(ValueError, match=r"activity gradient with shape \(3, 4\).+expected \(4, 4\)"):
                 parade_utr_activity_gradient_backward(
                     [(_seq("ACGT", np.zeros((4, 4))),)], config=ParadeUTRActivityConfig(device="cpu")
                 )
 
-    @pytest.mark.parametrize(("gradient_count", "metrics_count"), [(0, 1), (1, 0)])
-    def test_rejects_gradient_output_cardinality_mismatch(self, gradient_count: int, metrics_count: int) -> None:
+    @pytest.mark.parametrize("result_count", [0, 2])
+    def test_rejects_gradient_output_cardinality_mismatch(self, result_count: int) -> None:
         with patch(f"{_MODULE}.run_parade_gradient") as mock_run:
-            mock_run.return_value = SimpleNamespace(
-                gradient=[[[0.0] * 4] * 4] * gradient_count,
-                loss=0.5,
-                sample_metrics=[{"loss": 0.5, "c2": 2.0}] * metrics_count,
-                metrics={},
+            mock_run.return_value = _gradient_output(
+                gradient=[[[0.0] * 4] * 4] * result_count, activities=[2.0] * result_count
             )
             with pytest.raises(ValueError, match="gradient output cardinality mismatch"):
                 parade_utr_activity_gradient_backward(
@@ -264,13 +252,11 @@ class TestBackward:
         sequence = Sequence("ACGU", "rna")
         sequence.logits = np.zeros((4, 4))
         with patch(f"{_MODULE}.run_parade_gradient") as mock_run:
-            mock_run.return_value = _gradient_output(
-                gradient=[[[0.0, 0.0, 0.0, 0.0]] * 4], loss=0.5, metrics={"c2": 2.0}
-            )
+            mock_run.return_value = _gradient_output(gradient=[[[0.0, 0.0, 0.0, 0.0]] * 4], activities=[2.0])
             (result,) = parade_utr_activity_gradient_backward(
                 [(sequence,)], config=ParadeUTRActivityConfig(device="cpu")
             )
-        assert mock_run.call_args.args[0].logits == [np.zeros((4, 4)).tolist()]
+        assert [matrix.root for matrix in mock_run.call_args.args[0].inputs] == [np.zeros((4, 4)).tolist()]
         assert result.gradient[0].shape == (4, 4)
 
     def test_rejects_subnormal_scheduled_temperature(self) -> None:

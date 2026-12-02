@@ -4,13 +4,23 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from proto_tools import Structure, StructurePredictionOutput
+from proto_tools import Mol1Config, OpenDDEConfig, OpenDDEV2Config, Structure, StructurePredictionOutput
 from proto_tools.entities.msa import MSA
+from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
 from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSAs
+from proto_tools.tools.tool_registry import ToolRegistry
+from pydantic import ValidationError
 
 from proto_language import AlphaFold2BinderStructureConfig, structure_contact_constraint
+from proto_language.constraint import (
+    structure_beta_strand_constraint,
+    structure_helix_constraint,
+    structure_radius_gyration_constraint,
+    structure_termini_distance_constraint,
+)
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
-    PAE_MAXIMUM,
+    _PAE_ON_REQUEST_TOOLS,
+    COMPOSITE_SUPPORTED_TOOLS,
     TOOL_AVAILABLE_METRICS,
     StructureBasedConstraintConfig,
     _predict_confidence_records,
@@ -22,14 +32,31 @@ from proto_language.constraint.protein_structure.structure_confidence_constraint
     structure_plddt_constraint,
     structure_ptm_constraint,
 )
+from proto_language.constraint.protein_structure.structure_constraint_config import PAE_MAXIMUM
 from proto_language.core import Sequence
 from proto_language.utils.alphafold2_binder import (
     AF2_BINDER_CONFIDENCE_LOSS_BY_METRIC,
     AF2_BINDER_PAE_MAXIMUM,
-    AF2_BINDER_TOOL_LOSS_ALIASES,
     af2_binder_confidence_loss_weights,
 )
 from tests.helpers.mock_structure import PDL1_PDB, MockStructure
+
+
+def _af2_binder_config(**update: object) -> StructureBasedConstraintConfig:
+    """De novo AF2 binder config against the PD-L1 fixture."""
+    fields = {"target_pdb": PDL1_PDB.read_text(), "binder_chain": None, "target_chains": ["A"], **update}
+    return StructureBasedConstraintConfig(
+        structure_tool="alphafold2_binder",
+        alphafold2_binder_config=AlphaFold2BinderStructureConfig(**fields),
+    )
+
+
+def _af2_binder_output(term_values: list[float], metrics: dict[str, float]) -> SimpleNamespace:
+    """Mock alphafold2-binder-gradient output with one forward-only result."""
+    structure = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb")
+    terms = [SimpleNamespace(term_value=value, gradient=None) for value in term_values]
+    return SimpleNamespace(results=[SimpleNamespace(terms=terms, metrics=metrics, structure=structure)])
+
 
 # ============================================================================
 # Fixtures
@@ -252,7 +279,9 @@ class TestScoreCalculations:
 class TestToolDispatching:
     """Test that constraints correctly dispatch to different tools."""
 
-    @pytest.mark.parametrize("tool_name", ["esmfold", "alphafold3", "boltz2", "chai1"])
+    @pytest.mark.parametrize(
+        "tool_name", ["esmfold", "alphafold3", "boltz2", "chai1", "mol1", "opendde", "opendde_v2", "rf3"]
+    )
     def test_plddt_dispatches_to_correct_tool(self, protein_sequence, tool_name):
         """Test that pLDDT constraint dispatches to the specified tool."""
         proposals = [(protein_sequence,)]
@@ -277,18 +306,94 @@ class TestToolDispatching:
             assert call_args[1] == tool_name
 
     @pytest.mark.parametrize(
-        "constraint_fn,expected_loss,expected_tool_loss,tool_metrics",
+        ("tool", "config_class"), [("opendde", OpenDDEConfig), ("opendde_v2", OpenDDEV2Config), ("mol1", Mol1Config)]
+    )
+    @pytest.mark.parametrize(
+        ("constraint_fn", "expect_pae"),
+        [(structure_pae_constraint, True), (structure_composite_constraint, True), (structure_plddt_constraint, False)],
+    )
+    def test_pae_on_request_tools_request_pae_matrix_only_when_needed(
+        self, protein_sequence, tool, config_class, constraint_fn, expect_pae
+    ):
+        """OpenDDE, OpenDDE-v2 and Mol-1 emit avg_pae only with include_pae_matrix, so PAE consumers turn it on."""
+        config = StructureBasedConstraintConfig(structure_tool=tool)
+        with patch(
+            "proto_language.constraint.protein_structure.structure_confidence_constraint.predict_structures"
+        ) as mock_predict:
+            mock_predict.return_value = make_mock_output(
+                [make_mock_structure(avg_plddt=0.9, ptm=0.8, iptm=0.7, avg_pae=5.0)]
+            )
+            constraint_fn([(protein_sequence,)], config)
+        tool_name, tool_config = mock_predict.call_args[0][1:3]
+        assert tool_name == tool
+        assert type(tool_config) is config_class
+        assert tool_config.include_pae_matrix is expect_pae
+        assert not config.config_for_tool(tool).include_pae_matrix, "the constraint config itself is not mutated"
+
+    @pytest.mark.parametrize(
+        ("tool", "field", "config_class"),
+        [("mol1", "mol1_config", Mol1Config), ("opendde_v2", "opendde_v2_config", OpenDDEV2Config)],
+    )
+    def test_new_predictor_config_maps_to_its_proto_tools_class(self, tool, field, config_class):
+        """``structure_tool`` selects its own config field, which is the class ``predict_structures`` expects."""
+        config = StructureBasedConstraintConfig(structure_tool=tool, **{field: {"num_samples": 2, "seed": 3}})
+        assert config.tool_config is getattr(config, field)
+        assert type(config.tool_config) is config_class is SP_TOOL_MAP[tool]["config"]
+        assert (config.tool_config.num_samples, config.tool_config.seed) == (2, 3)
+
+    @pytest.mark.parametrize(
+        ("field", "wrong_config"),
         [
-            (
-                structure_plddt_constraint,
-                "plddt",
-                "plddt",
-                {"avg_plddt": 0.75, "plddt": 0.25, "iptm": 0.8},
-            ),
-            (structure_iplddt_constraint, "iplddt", AF2_BINDER_TOOL_LOSS_ALIASES["iplddt"], None),
-            (structure_ipae_constraint, "ipae", AF2_BINDER_TOOL_LOSS_ALIASES["ipae"], None),
-            (structure_iptm_constraint, "iptm", AF2_BINDER_TOOL_LOSS_ALIASES["iptm"], None),
-            (structure_contact_constraint, "con", "con", None),
+            ("mol1_config", OpenDDEV2Config()),
+            ("opendde_v2_config", Mol1Config()),
+            ("opendde_v2_config", OpenDDEConfig()),
+        ],
+    )
+    def test_new_predictor_config_rejects_another_tools_config(self, field, wrong_config):
+        """A config built for a different predictor is refused when the constraint config is built."""
+        with pytest.raises(ValidationError, match=field):
+            StructureBasedConstraintConfig(structure_tool=field.removesuffix("_config"), **{field: wrong_config})
+
+    def test_rf3_composite_reads_its_metrics_without_a_pae_matrix(self, protein_sequence, protein_sequence_b):
+        """RF3 always reports avg_pae and rejects include_pae_matrix, so its config passes through unchanged."""
+        from proto_tools import RF3Metrics
+
+        metrics = RF3Metrics(
+            avg_plddt=0.9,
+            ptm=0.8,
+            iptm=0.7,
+            avg_pae=6.35,
+            pde=3.0,
+            ranking_score=0.72,
+            chain_ptm=[0.9, 0.9],
+            chain_pair_pae=[],
+            chain_pair_pae_min=[],
+            chain_pair_pde=[],
+            chain_pair_pde_min=[],
+            has_clash=False,
+        )
+        config = StructureBasedConstraintConfig(structure_tool="rf3")
+        with patch(
+            "proto_language.constraint.protein_structure.structure_confidence_constraint.predict_structures"
+        ) as mock_predict:
+            mock_predict.return_value = make_mock_output([make_mock_structure(**dict(metrics.items()))])
+            [result] = structure_composite_constraint([(protein_sequence, protein_sequence_b)], config)
+        assert mock_predict.call_args[0][1] == "rf3"
+        assert mock_predict.call_args[0][2] is config.rf3_config
+        assert not config.rf3_config.include_pae_matrix
+        assert result.score == pytest.approx(((1 - 0.9) + (1 - 0.7) + (1 - 0.8) + 6.35 / PAE_MAXIMUM) / 4)
+
+    @pytest.mark.parametrize(
+        "constraint_fn,expected_loss,tool_term,term_value,tool_metrics",
+        [
+            (structure_plddt_constraint, "plddt", "plddt", 0.75, {"avg_plddt": 0.75, "iptm": 0.8}),
+            (structure_ipae_constraint, "ipae", "i_pae", 0.5, {}),
+            (structure_iptm_constraint, "iptm", "i_ptm", 0.5, {}),
+            (structure_contact_constraint, "con", "con", 0.5, {}),
+            (structure_radius_gyration_constraint, "rg", "rg", 0.5, {}),
+            (structure_helix_constraint, "helix", "helix", 0.5, {}),
+            (structure_beta_strand_constraint, "beta_strand", "beta_strand", 0.5, {}),
+            (structure_termini_distance_constraint, "NC", "NC", 0.5, {}),
         ],
     )
     def test_first_class_af2_terms(
@@ -296,66 +401,68 @@ class TestToolDispatching:
         protein_sequence,
         constraint_fn,
         expected_loss,
-        expected_tool_loss,
+        tool_term,
+        term_value,
         tool_metrics,
     ):
-        """First-class AF2 structure terms expose canonical names and adapt tool-layer keys."""
+        """First-class AF2 structure terms expose canonical names and ColabDesign-convention losses."""
         binder = Sequence("EVQLVESG", "protein")
-        config = StructureBasedConstraintConfig(
-            structure_tool="alphafold2_binder",
-            alphafold2_binder_config=AlphaFold2BinderStructureConfig(
-                target_pdb=PDL1_PDB.read_text(),
-                binder_chain="B",
-                target_chains=["A"],
-            ),
-        )
-        structure = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb")
-        output = SimpleNamespace(
-            loss=0.5,
-            metrics=tool_metrics or {expected_tool_loss: 0.5},
-            structure=structure,
-        )
+        config = _af2_binder_config()
+        output = _af2_binder_output([term_value], tool_metrics)
 
-        with patch("proto_language.utils.alphafold2_binder.run_alphafold2_gradient") as mock_af2:
+        with patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as mock_af2:
             mock_af2.return_value = output
             (result,) = constraint_fn([(binder, protein_sequence)], config)
 
         if expected_loss == "plddt":
             assert result.score == 0.25
             assert result.metadata["avg_plddt"] == 0.75
-            assert result.metadata["loss_plddt"] == 0.25
         elif expected_loss == "ipae":
             expected_score = (0.5 * AF2_BINDER_PAE_MAXIMUM) / PAE_MAXIMUM
             assert result.score == pytest.approx(expected_score)
             assert result.metadata[expected_loss] == pytest.approx(0.5 * AF2_BINDER_PAE_MAXIMUM)
         else:
             assert result.score == 0.5
-            if expected_loss in result.metadata:
-                assert result.metadata[expected_loss] == 0.5
         tool_input, tool_config = mock_af2.call_args[0]
-        assert tool_input.binder_chain == "B"
-        assert tool_input.target_chain == "A"
+        assert tool_input.inputs[0].target_chain == "A"
         assert tool_config.compute_gradient is False
+        assert [term.id for term in tool_config.gradient_terms] == [tool_term]
         assert result.metadata["af2_loss_key"] == expected_loss
-        assert result.metadata[f"loss_{expected_loss}"] == (0.25 if expected_loss == "plddt" else 0.5)
-        assert tool_config.loss_weights == {expected_tool_loss: 1.0}
+        # ipae's loss is rescaled from ColabDesign's 31 A to PAE_MAXIMUM, so it equals the score.
+        expected_term_loss = {"plddt": 0.25, "ipae": 0.5 * AF2_BINDER_PAE_MAXIMUM / PAE_MAXIMUM}.get(expected_loss, 0.5)
+        assert result.metadata[f"loss_{expected_loss}"] == pytest.approx(expected_term_loss)
         assert len(result.structures) == 2
+
+    def test_af2_iplddt_needs_design_positions(self, protein_sequence):
+        """Interface pLDDT is pLDDT over the designed positions, so it needs them."""
+        with (
+            patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as mock_af2,
+            pytest.raises(ValueError, match="set design_positions"),
+        ):
+            structure_iplddt_constraint([(Sequence("EVQLVESG", "protein"), protein_sequence)], _af2_binder_config())
+        mock_af2.assert_not_called()
+
+    def test_af2_redesign_iplddt_is_plddt_over_design_positions(self, protein_sequence):
+        """Under redesign the score comes from the redesign tool's pLDDT restricted to the CDRs."""
+        config = _af2_binder_config(binder_chain="B", design_positions=[2, 3, 4])
+        with (
+            patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as de_novo,
+            patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_redesign_gradient") as mock_af2,
+        ):
+            mock_af2.return_value = _af2_binder_output([0.8], {})
+            (result,) = structure_iplddt_constraint([(Sequence("EVQLVESG", "protein"), protein_sequence)], config)
+        de_novo.assert_not_called()
+        tool_input, tool_config = mock_af2.call_args[0]
+        assert tool_input.inputs[0].binder_chain == "B"
+        (term,) = tool_config.gradient_terms
+        assert (term.id, term.positions) == ("plddt", [3, 4, 5])
+        assert result.score == pytest.approx(0.2)
 
     def test_af2_ptm_forward_scores_metric(self, protein_sequence):
         """AF2 pTM is available for forward scoring even though it is not compiler-backed."""
-        config = StructureBasedConstraintConfig(
-            structure_tool="alphafold2_binder",
-            alphafold2_binder_config=AlphaFold2BinderStructureConfig(
-                target_pdb=PDL1_PDB.read_text(),
-                binder_chain="B",
-                target_chains=["A"],
-            ),
-        )
-        structure = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb")
-        output = SimpleNamespace(loss=0.0, metrics={"ptm": 0.8}, structure=structure)
-
-        with patch("proto_language.utils.alphafold2_binder.run_alphafold2_gradient") as mock_af2:
-            mock_af2.return_value = output
+        config = _af2_binder_config()
+        with patch("proto_language.utils.alphafold2_binder.run_alphafold2_binder_gradient") as mock_af2:
+            mock_af2.return_value = _af2_binder_output([0.9], {"ptm": 0.8})
             (result,) = structure_ptm_constraint([(protein_sequence, Sequence("A" * 10, "protein"))], config)
 
         assert result.score == pytest.approx(0.2)
@@ -363,7 +470,6 @@ class TestToolDispatching:
         assert "af2_loss_key" not in result.metadata
         assert AF2_BINDER_CONFIDENCE_LOSS_BY_METRIC["ptm"] is None
         assert af2_binder_confidence_loss_weights("ptm") == {}
-        assert mock_af2.call_args[0][1].loss_weights == {}
 
     @pytest.mark.parametrize("tool_name", ["alphafold3", "boltz2", "chai1"])
     def test_iptm_dispatches_to_correct_tool(self, protein_sequence, protein_sequence_b, tool_name):
@@ -517,6 +623,8 @@ class TestMetricAvailability:
         assert TOOL_AVAILABLE_METRICS["boltz2"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
         assert TOOL_AVAILABLE_METRICS["chai1"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
         assert TOOL_AVAILABLE_METRICS["alphafold2"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
+        assert TOOL_AVAILABLE_METRICS["mol1"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
+        assert TOOL_AVAILABLE_METRICS["opendde_v2"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
         assert TOOL_AVAILABLE_METRICS["alphafold2_binder"] == {
             "avg_plddt",
             "ptm",
@@ -525,6 +633,28 @@ class TestMetricAvailability:
             "iplddt",
             "ipae",
         }
+
+    @pytest.mark.parametrize("tool", ["mol1", "opendde", "opendde_v2"])
+    def test_metric_table_matches_proto_tools_metric_spec(self, tool):
+        """pLDDT, pTM and ipTM are always reported; avg_pae only with include_pae_matrix (proto-tools metric_spec)."""
+        spec = ToolRegistry.get(f"{tool.replace('_', '-')}-prediction").metrics_model.metric_spec
+        assert TOOL_AVAILABLE_METRICS[tool] <= set(spec)
+        assert {spec[metric]["availability"] for metric in ("avg_plddt", "ptm", "iptm")} == {"always"}
+        assert spec["avg_pae"]["availability"] == "when include_pae_matrix=True"
+        assert tool in COMPOSITE_SUPPORTED_TOOLS
+
+    def test_pae_on_request_tools_are_exactly_those_with_optional_avg_pae(self):
+        """Only predictors whose avg_pae needs include_pae_matrix get it turned on; the rest report it always."""
+        optional = {
+            tool
+            for tool in TOOL_AVAILABLE_METRICS
+            if tool in SP_TOOL_MAP
+            and ToolRegistry.get(f"{tool.replace('_', '-')}-prediction").metrics_model.metric_spec["avg_pae"][
+                "availability"
+            ]
+            == "when include_pae_matrix=True"
+        }
+        assert optional == _PAE_ON_REQUEST_TOOLS
 
 
 # ============================================================================
@@ -943,20 +1073,49 @@ class TestErrorHandling:
 class TestConfigurationDefaults:
     """Test default configuration values."""
 
-    def test_default_tool_is_esmfold(self):
-        """Test that default structure_tool is 'esmfold'."""
+    def test_default_tool_is_auto(self):
+        """Test that default structure_tool is 'auto'."""
         config = StructureBasedConstraintConfig()
-        assert config.structure_tool == "esmfold"
+        assert config.structure_tool == "auto"
 
-    def test_default_tool_config_is_esmfold(self):
-        """Test that default tool_config returns a default ESMFoldConfig."""
+    def test_default_tool_config_is_esmfold2(self):
+        """Test that the default (auto) tool_config is the ESMFold2 config used for proteins and nucleic acids."""
         config = StructureBasedConstraintConfig()
-        from proto_tools import ESMFoldConfig
+        from proto_tools import ESMFold2Config, ESMFoldConfig
 
-        assert isinstance(config.tool_config, ESMFoldConfig)
+        assert isinstance(config.tool_config, ESMFold2Config)
         assert isinstance(config.esmfold_config, ESMFoldConfig)
         assert config.esmfold_config.device == "cuda"
         assert not config.esmfold_config.verbose
+
+    def test_auto_resolves_from_chain_types(self):
+        """Test that auto picks Boltz2 for ligand complexes and ESMFold2 otherwise; explicit tools win."""
+        from proto_tools import Complex
+
+        from proto_language.constraint.protein_structure.structure_constraint_config import resolve_structure_tool
+
+        protein = Complex(chains=[{"sequence": "MKTAYIAK", "entity_type": "protein"}])
+        dna = Complex(
+            chains=[{"sequence": "MKTAYIAK", "entity_type": "protein"}, {"sequence": "ACGT", "entity_type": "dna"}]
+        )
+        ligand = Complex(
+            chains=[{"sequence": "MKTAYIAK", "entity_type": "protein"}, {"sequence": "CCO", "entity_type": "ligand"}]
+        )
+        assert resolve_structure_tool("auto", [protein]) == "esmfold2"
+        assert resolve_structure_tool("auto", [protein, dna]) == "esmfold2"
+        assert resolve_structure_tool("auto", [protein, ligand]) == "boltz2"
+        assert resolve_structure_tool("esmfold", [ligand]) == "esmfold"
+
+    def test_auto_prediction_uses_resolved_tool_and_records_it(self, protein_sequence):
+        """Test that an auto constraint predicts with the resolved tool and reports it in metadata."""
+        config = StructureBasedConstraintConfig()
+        with patch(
+            "proto_language.constraint.protein_structure.structure_confidence_constraint.predict_structures"
+        ) as mock_predict:
+            mock_predict.return_value = make_mock_output([make_mock_structure(avg_plddt=0.9, ptm=0.8)])
+            result = structure_plddt_constraint([(protein_sequence,)], config)
+        assert mock_predict.call_args.args[1] == "esmfold2"
+        assert result[0].metadata["structure_tool"] == "esmfold2"
 
     def test_tool_name_strict(self, protein_sequence):
         """Test that tool names must be exact (case-sensitive, no whitespace)."""
@@ -1270,3 +1429,154 @@ class TestESMFold2:
             [result] = structure_composite_constraint([(protein_sequence, protein_sequence_b)], config)
             assert result.score == pytest.approx(0.175)
             assert mock_predict.call_args[0][1] == "alphafold2"
+
+
+_AF2_BINDER_ONLY_KEYS = [
+    "structure-contact",
+    "structure-interface-contact",
+    "structure-radius-gyration",
+    "structure-helix",
+    "structure-beta-strand",
+    "structure-distogram-cce",
+    "structure-termini-distance",
+    "structure-iplddt",
+    "structure-ipae",
+]
+
+
+@pytest.mark.parametrize("key", _AF2_BINDER_ONLY_KEYS)
+@pytest.mark.parametrize("structure_tool", ["auto", "esmfold2", "boltz2", "alphafold2"])
+def test_af2_binder_only_constraints_refuse_other_tools_at_config_time(key: str, structure_tool: str):
+    """Only the AF2 backends compute these losses and interface metrics, so predictors fail on construction."""
+    from pydantic import ValidationError
+
+    from proto_language.constraint import ConstraintRegistry
+
+    with pytest.raises(ValidationError, match=r"only the AF2 (binder backend|design backends)"):
+        ConstraintRegistry.get(key).config_model(structure_tool=structure_tool)
+
+
+@pytest.mark.parametrize("key", _AF2_BINDER_ONLY_KEYS)
+def test_af2_binder_only_constraints_default_to_the_binder_backend(key: str):
+    """The default is the one backend that works; without a target PDB the error names what is missing."""
+    from pydantic import ValidationError
+
+    from proto_language.constraint import ConstraintRegistry
+
+    config_model = ConstraintRegistry.get(key).config_model
+    with pytest.raises(ValidationError, match="target_pdb must be a non-empty PDB string"):
+        config_model()
+    config = config_model(alphafold2_binder_config=AlphaFold2BinderStructureConfig(target_pdb=PDL1_PDB.read_text()))
+    assert config.structure_tool == "alphafold2_binder"
+
+
+@pytest.mark.parametrize(
+    ("key", "structure_tool", "reason"),
+    [
+        ("structure-iptm", "esmfold", "reports no ipTM"),
+        ("structure-composite", "esmfold", "reports no ipTM"),
+        ("structure-composite", "alphafold2_binder", "differentiable objective"),
+    ],
+)
+def test_ipTM_constraints_refuse_tools_without_forward_iptm_at_config_time(key: str, structure_tool: str, reason: str):
+    """Predictors without a forward ipTM are refused on construction, with the reason."""
+    from pydantic import ValidationError
+
+    from proto_language.constraint import ConstraintRegistry
+
+    with pytest.raises(ValidationError, match=reason):
+        ConstraintRegistry.get(key).config_model(structure_tool=structure_tool)
+
+
+@pytest.mark.parametrize("key", ["structure-iptm", "structure-composite"])
+@pytest.mark.parametrize("structure_tool", ["auto", "esmfold2", "boltz2", "rf3"])
+def test_ipTM_constraints_accept_predictors_that_report_iptm(key: str, structure_tool: str):
+    """Narrowing must not drop a predictor that reports ipTM (control for the refusals above)."""
+    from proto_language.constraint import ConstraintRegistry
+
+    assert ConstraintRegistry.get(key).config_model(structure_tool=structure_tool).structure_tool == structure_tool
+
+
+@pytest.mark.parametrize(
+    ("key", "structure_tool", "reason"),
+    [
+        ("structure-radius-gyration", "alphafold2_fixbb", "reference backbone already fixes it"),
+        ("structure-termini-distance", "alphafold2_fixbb", "reference backbone already fixes it"),
+        ("structure-beta-strand", "alphafold2_fixbb", "reference backbone already fixes it"),
+        ("structure-distogram-cce", "alphafold2_hallucination", "has no reference structure"),
+        ("structure-ipae", "alphafold2_hallucination", "no interface to score"),
+        ("structure-interface-contact", "alphafold2_fixbb", "no interface to score"),
+        ("structure-iptm", "alphafold2_hallucination", "designs a single chain"),
+        ("structure-rmsd", "alphafold2_fixbb", "design backend"),
+    ],
+)
+def test_af2_design_backends_are_refused_where_their_protocol_lacks_the_quantity(
+    key: str, structure_tool: str, reason: str
+):
+    """A design backend whose protocol lacks a constraint's quantity is refused on construction, with the reason."""
+    from pydantic import ValidationError
+
+    from proto_language.constraint import ConstraintRegistry
+
+    with pytest.raises(ValidationError, match=reason):
+        ConstraintRegistry.get(key).config_model(structure_tool=structure_tool)
+
+
+@pytest.mark.parametrize(
+    ("key", "structure_tool"),
+    [
+        ("structure-plddt", "alphafold2_hallucination"),
+        ("structure-ptm", "alphafold2_fixbb"),
+        ("structure-contact", "alphafold2_fixbb"),
+        ("structure-helix", "alphafold2_hallucination"),
+        ("structure-radius-gyration", "alphafold2_hallucination"),
+        ("structure-distogram-cce", "alphafold2_fixbb"),
+    ],
+)
+def test_af2_design_backends_are_accepted_where_their_protocol_has_the_quantity(key: str, structure_tool: str):
+    """Control for the refusals above: each backend is offered wherever its tool computes the quantity."""
+    from proto_language.constraint import ConstraintRegistry
+
+    fixbb = {"reference_pdb": PDL1_PDB.read_text(), "reference_chain": "B"}
+    config = ConstraintRegistry.get(key).config_model(structure_tool=structure_tool, alphafold2_fixbb_config=fixbb)
+    assert config.structure_tool == structure_tool
+
+
+def test_af2_fixbb_needs_a_reference_with_its_chain_at_config_time():
+    """A fixbb config without a reference, or naming a chain the reference lacks, fails on construction."""
+    from pydantic import ValidationError
+
+    from proto_language import StructureBasedConstraintConfig
+
+    with pytest.raises(ValidationError, match="reference_pdb must be a non-empty"):
+        StructureBasedConstraintConfig(structure_tool="alphafold2_fixbb")
+    with pytest.raises(ValidationError, match=r"reference_chain='Z' is not a chain"):
+        StructureBasedConstraintConfig(
+            structure_tool="alphafold2_fixbb",
+            alphafold2_fixbb_config={"reference_pdb": PDL1_PDB.read_text(), "reference_chain": "Z"},
+        )
+
+
+def test_structure_ptm_scores_af2_hallucination_from_a_forward_call():
+    """structure-ptm reads the design tool's pTM metric from a metric-only (pLDDT) call."""
+    from proto_language import StructureBasedConstraintConfig
+
+    structure = Structure(structure=PDL1_PDB.read_text(), structure_format="pdb")
+    output = SimpleNamespace(
+        results=[
+            SimpleNamespace(
+                terms=[SimpleNamespace(term_value=0.9, gradient=None)], metrics={"ptm": 0.6}, structure=structure
+            )
+        ]
+    )
+    with patch("proto_language.utils.alphafold2_design.run_alphafold2_hallucination_gradient") as tool:
+        tool.return_value = output
+        [result] = structure_ptm_constraint(
+            [(Sequence(sequence="MKTAYIAKQR", sequence_type="protein"),)],
+            StructureBasedConstraintConfig(structure_tool="alphafold2_hallucination"),
+        )
+    _tool_input, tool_config = tool.call_args.args
+    assert [term.id for term in tool_config.gradient_terms] == ["plddt"]
+    assert tool_config.compute_gradient is False
+    assert result.score == pytest.approx(0.4)
+    assert result.metadata["structure_tool"] == "alphafold2_hallucination"

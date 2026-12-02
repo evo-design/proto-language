@@ -1,20 +1,34 @@
 """tests/language_tests/constraint_tests/test_protein_structure/test_dna_motif_specificity_constraint.py."""
 
 from itertools import pairwise
+from unittest.mock import patch
 
 import numpy as np
 import pytest
+from proto_tools.tools.sequence_scoring.deeppbs_specificity.deeppbs_specificity import (
+    DeepPBSSpecificityOutput,
+    DeepPBSSpecificityResult,
+)
+from proto_tools.tools.sequence_scoring.na_mpnn_specificity.na_mpnn_specificity import (
+    NAMPNNSpecificityOutput,
+    NAMPNNSpecificityResult,
+)
 from pydantic import ValidationError
 
+from proto_language.constraint.protein_structure import dna_motif_specificity_constraint as dms
 from proto_language.constraint.protein_structure.dna_motif_specificity_constraint import (
     DeepPBSMotifSpecificityConfig,
     NAMPNNMotifSpecificityConfig,
     _normalized_cross_entropy,
     _slide_best_logprob,
     _to_ppm_matrix,
+    deeppbs_motif_specificity_constraint,
+    na_mpnn_motif_specificity_constraint,
     sliding_logprob_advantage,
     sliding_logprob_score,
 )
+from proto_language.core import Sequence
+from proto_language.utils import MAX_ENERGY
 
 
 def _onehot_ppm(motif: str) -> np.ndarray:
@@ -154,3 +168,172 @@ class TestSlidingLogprob:
 
     def test_score_half_at_zero_advantage(self):
         assert sliding_logprob_score(0.0, desired_margin=1.0) == pytest.approx(0.5)
+
+
+class TestToolFailure:
+    """A crashed specificity tool call covers the whole batch, so both constraints raise."""
+
+    @pytest.mark.parametrize(
+        ("constraint_fn", "config_cls", "tool_attr"),
+        [
+            (na_mpnn_motif_specificity_constraint, NAMPNNMotifSpecificityConfig, "run_na_mpnn_specificity"),
+            (deeppbs_motif_specificity_constraint, DeepPBSMotifSpecificityConfig, "run_deeppbs_specificity"),
+        ],
+        ids=["na-mpnn", "deeppbs"],
+    )
+    def test_tool_crash_raises(self, constraint_fn, config_cls, tool_attr):
+        config = config_cls(target_motif="ACGTAC", off_target_motifs=["TGCATG"])
+        candidates = [(Sequence("MKQ", "protein"), Sequence("ACGTAC", "dna"))] * 2
+        with (
+            patch.object(dms, "resolve_structure_paths", return_value=["a.pdb", "b.pdb"]),
+            patch.object(dms, tool_attr, side_effect=RuntimeError("tool env import failure")),
+        ):
+            with pytest.raises(RuntimeError, match="tool env import failure"):
+                constraint_fn(candidates, config)
+
+
+_MODULE = "proto_language.constraint.protein_structure.dna_motif_specificity_constraint"
+
+
+_SITE = "GACGTACT"  # the target ACGTAC at positions 1-6, one flanking base each side
+_SITE_RC = "AGTACGTC"  # its reverse complement
+_FIVE_PRIME_ROWS = (0, len(_SITE))  # each strand's first row
+_TOOLS = pytest.mark.parametrize(
+    ("constraint_fn", "config_cls", "tool_name", "output_cls", "result_cls", "source_method"),
+    [
+        (
+            na_mpnn_motif_specificity_constraint,
+            NAMPNNMotifSpecificityConfig,
+            "run_na_mpnn_specificity",
+            NAMPNNSpecificityOutput,
+            NAMPNNSpecificityResult,
+            "na_mpnn",
+        ),
+        (
+            deeppbs_motif_specificity_constraint,
+            DeepPBSMotifSpecificityConfig,
+            "run_deeppbs_specificity",
+            DeepPBSSpecificityOutput,
+            DeepPBSSpecificityResult,
+            "deeppbs",
+        ),
+    ],
+    ids=["na-mpnn", "deeppbs"],
+)
+
+
+def _duplex_result(result_cls, source_method, labels=(1, 2), drop=_FIVE_PRIME_ROWS, duplex=_SITE + _SITE_RC):
+    """Rows shaped like NA-MPNN's for the duplex, each giving its own base 0.7 and the rest 0.1.
+
+    NA-MPNN returns DNA rows only, labelled by chain order in the complex, so behind one protein
+    chain the strands are 1 and 2. ``drop`` removes rows; by default each strand's 5' row, as
+    NA-MPNN drops them on proto-tools' protein-DNA complex.
+    """
+    keep = [row for row in range(len(duplex)) if row not in drop]
+    true = ["ACGT".index(duplex[row]) for row in keep]
+    return result_cls(
+        input_name="complex_0",
+        source_method=source_method,
+        output_npz_path=None,
+        predicted_ppm=[[0.7 if column == base else 0.1 for column in range(4)] for base in true],
+        true_sequence=true,
+        mask=[1] * len(keep),
+        dna_mask=[1] * len(keep),
+        chain_labels=[labels[0] if row < len(_SITE) else labels[1] for row in keep],
+    )
+
+
+def _score(constraint_fn, tool_name, output_cls, result, config):
+    """Score one protein + duplex candidate on ``result`` (structure and tool mocked)."""
+    proposal = (Sequence("MKTAYIAK", "protein"), Sequence(_SITE, "dna"), Sequence(_SITE_RC, "dna"))
+    with (
+        patch(f"{_MODULE}.resolve_structure_paths", return_value=["complexes/complex_0.pdb"]) as mock_resolve,
+        patch(f"{_MODULE}.{tool_name}", return_value=output_cls(metadata={}, results=[result])) as mock_tool,
+    ):
+        (output,) = constraint_fn([proposal], config)
+    assert mock_resolve.call_args.kwargs["structure_tool"] == "alphafold3"
+    assert mock_tool.call_args.args[0].pdb_paths == ["complexes/complex_0.pdb"]
+    return output
+
+
+@_TOOLS
+class TestRegisteredScoring:
+    """Both registered constraints score the selected strand's rows (structure and tool mocked)."""
+
+    @pytest.mark.parametrize("labels", [(1, 2), (0, 1)], ids=["protein-first", "dna-first"])
+    @pytest.mark.parametrize(
+        ("scoring_mode", "off_target", "expected_advantage"),
+        [
+            # The reverse rows read TACGTC; mixing them in would tie the target.
+            ("sliding_logprob", "TACGTC", 5 / 6 * float(np.log(7.0))),
+            # CGTACT is what rows one position 3' of dna_indices read.
+            ("cross_entropy", "CGTACT", float(np.log(7.0) / np.log(4.0))),
+        ],
+        ids=["sliding_logprob", "cross_entropy"],
+    )
+    def test_scores_the_forward_strand_rows(
+        self,
+        constraint_fn,
+        config_cls,
+        tool_name,
+        output_cls,
+        result_cls,
+        source_method,
+        scoring_mode,
+        off_target,
+        expected_advantage,
+        labels,
+    ):
+        """The first DNA chain's rows are found whether a protein chain precedes them or not."""
+        config = config_cls(
+            target_motif="ACGTAC",
+            off_target_motifs=[off_target],
+            dna_indices=list(range(1, 7)),
+            scoring_mode=scoring_mode,
+        )
+        output = _score(constraint_fn, tool_name, output_cls, _duplex_result(result_cls, source_method, labels), config)
+        assert output.metadata["advantage"] == pytest.approx(expected_advantage)
+        assert output.metadata["source_method"] == source_method
+        assert output.metadata["scoring_mode"] == scoring_mode
+        assert "readout_error" not in output.metadata
+
+    def test_dna_chain_label_one_reads_the_reverse_strand(
+        self, constraint_fn, config_cls, tool_name, output_cls, result_cls, source_method
+    ):
+        """Label 1 is the second DNA chain, whose rows read TACGTC, not NA-MPNN's chain 1."""
+        config = config_cls(target_motif="TACGTC", off_target_motifs=["ACGTAC"], dna_chain_label=1)
+        output = _score(constraint_fn, tool_name, output_cls, _duplex_result(result_cls, source_method), config)
+        assert output.metadata["advantage"] == pytest.approx(5 / 6 * float(np.log(7.0)))
+
+    def test_rows_that_are_not_the_input_strand_score_worst(
+        self, constraint_fn, config_cls, tool_name, output_cls, result_cls, source_method
+    ):
+        """The control: rows that read another site are not located, so not read."""
+        config = config_cls(target_motif="ACGTAC", off_target_motifs=["TACGTC"])
+        result = _duplex_result(result_cls, source_method, duplex="GGGGGGGGCCCCCCCC")
+        output = _score(constraint_fn, tool_name, output_cls, result, config)
+        assert output.score == MAX_ENERGY
+        assert "not one stretch" in output.metadata["readout_error"]
+
+    def test_a_dropped_row_at_the_indices_scores_worst(
+        self, constraint_fn, config_cls, tool_name, output_cls, result_cls, source_method
+    ):
+        """Dropping the forward strand's two 5' rows leaves dna_indices position 1 unread."""
+        config = config_cls(
+            target_motif="ACGTAC",
+            off_target_motifs=["CGTACT"],
+            dna_indices=list(range(1, 7)),
+            scoring_mode="cross_entropy",
+        )
+        result = _duplex_result(result_cls, source_method, drop=(0, 1, len(_SITE)))
+        output = _score(constraint_fn, tool_name, output_cls, result, config)
+        assert output.score == MAX_ENERGY
+        assert "dropped a row" in output.metadata["readout_error"]
+
+    def test_a_dna_chain_label_past_the_dna_chains_raises(
+        self, constraint_fn, config_cls, tool_name, output_cls, result_cls, source_method
+    ):
+        """Label 2 names NA-MPNN's reverse strand but no third DNA chain, so the config is wrong."""
+        config = config_cls(target_motif="ACGTAC", off_target_motifs=["TACGTC"], dna_chain_label=2)
+        with pytest.raises(ValueError, match="2 DNA chains"):
+            _score(constraint_fn, tool_name, output_cls, _duplex_result(result_cls, source_method), config)

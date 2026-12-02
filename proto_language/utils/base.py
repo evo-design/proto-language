@@ -2,7 +2,7 @@
 
 import copy
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Generic, TypeVar
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
@@ -70,8 +70,9 @@ class BaseOptimizerConfig(BaseConfig):
 
     Optimizer instances single-source their effective ``seed`` from this config.
     Program-level seeds overwrite this field with optimizer-specific child
-    seeds during program initialization. Generators and constraints have no
-    ``seed`` field of their own; they inherit this seed at run time.
+    seeds during program initialization. Generators and constraints derive their
+    seeds from it at run time; any ``seed`` field in their own configs is
+    overwritten when a seed is set (see ``notes/seeding.md``).
 
     Attributes:
         seed (int | None): Random seed for reproducible optimization, generator,
@@ -85,6 +86,10 @@ class BaseOptimizerConfig(BaseConfig):
             cost of larger histories.
         verbose (bool): Emit per-step debug information about proposals, scores,
             and acceptance through the logger.
+        checkpoint_interval (int | None): With ``Program.run(checkpoint_dir=...)``,
+            also checkpoint the running stage every N iterations so a resume continues
+            it from there. None checkpoints only completed stages. Optimizers that
+            cannot resume mid-stage refuse it (see ``notes/filesystem.md``, Checkpoints).
     """
 
     seed: int | None = ConfigField(
@@ -109,9 +114,39 @@ class BaseOptimizerConfig(BaseConfig):
         title="Verbose",
         description="Emit per-step debug information about proposals, scores, and acceptance through the logger.",
     )
+    checkpoint_interval: int | None = ConfigField(
+        default=None,
+        ge=1,
+        title="Checkpoint Interval",
+        description="With a checkpoint_dir, checkpoint the running stage every N iterations. None: stage ends only.",
+    )
 
 
-SpecType = TypeVar("SpecType", bound="BaseSpec")
+class PlateauStopConfig(BaseOptimizerConfig):
+    """Optimizer config with an opt-in plateau stop, for iterative optimizers.
+
+    Attributes:
+        plateau_patience (int | None): Stop a stage once this many consecutive
+            completed iterations fail to improve the best (lowest) result energy
+            seen in that stage. The first iteration sets that baseline, so a flat
+            energy stops after ``plateau_patience + 1`` iterations. None disables
+            the plateau stop.
+        plateau_min_delta (float): Minimum decrease of the best energy that counts
+            as an improvement for ``plateau_patience``.
+    """
+
+    plateau_patience: int | None = ConfigField(
+        default=None,
+        ge=1,
+        title="Plateau Patience",
+        description="Stop after N iterations in a row without improving the best energy (first sets it). None disables.",
+    )
+    plateau_min_delta: float = ConfigField(
+        default=0.0,
+        ge=0.0,
+        title="Plateau Min Delta",
+        description="Minimum decrease of the best energy that counts as improvement for plateau_patience.",
+    )
 
 
 class BaseSpec(BaseModel):
@@ -168,7 +203,7 @@ class BaseSpec(BaseModel):
         return inject_field_docs(config_model.model_json_schema(), config_model)
 
 
-class BaseRegistry(ABC, Generic[SpecType]):
+class BaseRegistry[SpecType: BaseSpec](ABC):
     """Base registry for decorator-based component registration.
 
     Provides discovery, schema generation, and factory methods for proto-language

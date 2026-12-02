@@ -33,6 +33,7 @@ from pydantic import field_validator, model_validator
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_constraint_config import (
     StructureBasedConstraintConfig,
+    predictor_config,
 )
 from proto_language.core import ConstraintOutput, Sequence
 from proto_language.utils import MAX_ENERGY
@@ -110,15 +111,21 @@ class AF3OffTargetIPTMSpecificityConfig(StructureBasedConstraintConfig):
         desired_margin (float): Desired ``target_iptm - best_off_target_iptm`` margin.
         include_reverse_complement (bool): Include the reverse-complement DNA
             strand so the operator folds as double-stranded DNA.
-        structure_tool (Literal['esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'alphafold2', 'alphafold2_binder']): DNA-capable structure-prediction tool for the protein-DNA complex (default alphafold3).
-        esmfold_config (ESMFoldConfig): ESMFold config (used when structure_tool="esmfold").
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): DNA-capable structure-prediction tool for the protein-DNA complex (default alphafold3).
+        esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2").
-        chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
+        chai1_config (Chai1Config): Inherited; unused (the Chai-1 wrapper does not fold DNA).
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
-        alphafold2_config (AlphaFold2Config): AlphaFold2 config (used when structure_tool="alphafold2").
-        alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder config (alphafold2_binder).
+        alphafold2_config (AlphaFold2Config): Unused; AlphaFold2 is protein-only.
+        alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
+        alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
+        alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
+        mol1_config (Mol1Config): Mol-1 config (used when structure_tool="mol1").
+        opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        opendde_v2_config (OpenDDEV2Config): OpenDDE-v2 config (used when structure_tool="opendde_v2").
+        rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
     target_dna_sequence: str = ConfigField(
@@ -148,12 +155,12 @@ class AF3OffTargetIPTMSpecificityConfig(StructureBasedConstraintConfig):
         default=True,
         description="Include reverse-complement DNA strand for dsDNA AF3 folding.",
     )
-    structure_tool: Literal[
-        "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "alphafold2", "alphafold2_binder"
-    ] = ConfigField(
-        title="Structure Prediction Tool",
-        default="alphafold3",
-        description="Predictor for the protein-DNA complex; must be DNA-capable (alphafold3/boltz2/protenix).",
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "mol1", "opendde", "opendde_v2", "rf3"] = (
+        ConfigField(
+            title="Structure Prediction Tool",
+            default="alphafold3",
+            description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
+        )
     )
 
     @field_validator("target_dna_sequence", "target_motif", mode="before")
@@ -206,7 +213,7 @@ def _build_complex_chains(proteins: list[Sequence], dna_forward: str, include_re
     chains.append({"sequence": dna_forward, "entity_type": "dna"})
     if include_reverse_complement:
         chains.append({"sequence": _reverse_complement(dna_forward), "entity_type": "dna"})
-    return Complex(chains=chains)
+    return Complex.model_validate({"chains": chains})
 
 
 @constraint(
@@ -216,9 +223,14 @@ def _build_complex_chains(proteins: list[Sequence], dna_forward: str, include_re
     description="Prefer high target ipTM and lower off-target ipTM using AF3",
     uses_gpu=True,
     tools_called=[
+        "esmfold2-prediction",
         "alphafold3-prediction",
         "boltz2-prediction",
         "protenix-prediction",
+        "mol1-prediction",
+        "opendde-prediction",
+        "opendde-v2-prediction",
+        "rf3-prediction",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "dna"],
@@ -294,7 +306,7 @@ def af3_offtarget_iptm_specificity_constraint(
             complexes.append(_build_complex_chains(proteins, off_forward, config.include_reverse_complement))
             mapping.append((cand_idx, off_target_motif))
 
-    output = predict_structures(complexes, config.structure_tool, config.tool_config, msas=None)
+    output = predict_structures(complexes, config.structure_tool, predictor_config(config.tool_config), msas=None)
     if len(output.structures) != len(mapping):
         raise RuntimeError("AF3 off-target specificity: prediction count mismatch.")
 
@@ -337,9 +349,9 @@ def af3_offtarget_iptm_specificity_constraint(
         }
         if iptm_missing[cand_idx]:
             metadata["iptm_error"] = f"iptm missing from {config.structure_tool} output (treated as 0.0)"
-        structure = target_structure.get(cand_idx)
+        cand_structure = target_structure.get(cand_idx)
         n = len(candidate)
-        structures = (structure,) + (None,) * (n - 1) if structure is not None else ()
+        structures = (cand_structure,) + (None,) * (n - 1) if cand_structure is not None else ()
         results.append(ConstraintOutput(score=score, metadata=metadata, structures=structures))
 
     return results

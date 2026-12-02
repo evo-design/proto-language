@@ -166,7 +166,9 @@ def protein_symmetry_ring_constraint(
             results[idx] = ConstraintOutput(score=MAX_ENERGY, metadata=metadata)
             continue
         complexes.append(
-            Complex(chains=[{"sequence": sequence, "entity_type": "protein"} for sequence in chain_sequences])
+            Complex.model_validate(
+                {"chains": [{"sequence": sequence, "entity_type": "protein"} for sequence in chain_sequences]}
+            )
         )
         metadata["esmfolded_sequence"] = ":".join(chain_sequences)
         valid_indices.append(idx)

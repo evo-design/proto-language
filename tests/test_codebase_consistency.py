@@ -1,16 +1,26 @@
-"""consistency."""
+"""Consistency checks for proto-language components and their links to proto-tools.
 
+Tool configs, inputs, and outputs are checked by proto-tools' own suite
+(``tests/style_consistency_tests/test_tool_config_consistency.py`` and
+``test_tool_input_output_consistency.py``), which runs on every proto-tools PR; the submodule
+check pins proto-tools main, so they are not re-checked here.
+"""
+
+import importlib
 import inspect
+import pkgutil
 import re
 import types
 from typing import Union, get_args, get_origin
 
 import pytest
-from proto_tools import BaseToolInput, BaseToolOutput, ToolRegistry
+from proto_tools import ToolRegistry
 from proto_tools.utils import BaseConfig as ToolsBaseConfig
 
 from proto_language.constraint import ConstraintRegistry
+from proto_language.core import GeneratorInputType
 from proto_language.generator import GeneratorRegistry
+from proto_language.generator.structure_source import StructureSourceConfig
 from proto_language.optimizer import OptimizerRegistry
 from proto_language.utils.base import BaseConfig as LanguageBaseConfig
 
@@ -22,14 +32,13 @@ MAX_FIELD_DESCRIPTION_LENGTH = 100
 
 
 def list_of_all_config_models() -> list[type]:
-    """List of all config models of registered components."""
+    """List of all config models of registered proto-language components."""
     return [
         spec.config_model
         for spec in [
             *ConstraintRegistry.list_all(),
             *GeneratorRegistry.list_all(),
             *OptimizerRegistry.list_all(),
-            *ToolRegistry.list_all(),
         ]
     ]
 
@@ -40,10 +49,8 @@ def test_config_consistency(config_model: type):
 
     for consistency across tooling.
     """
-    # Check if config_model is subclass of BaseConfig (language or tools)
-    assert issubclass(config_model, (LanguageBaseConfig, ToolsBaseConfig)), (
-        f"Config model {config_model} is not a subclass of BaseConfig"
-    )
+    # Check if config_model is subclass of the proto-language BaseConfig
+    assert issubclass(config_model, LanguageBaseConfig), f"Config model {config_model} is not a subclass of BaseConfig"
 
     # Pull the docstring for the config model
     docstring = config_model.__doc__
@@ -83,7 +90,9 @@ def test_config_consistency(config_model: type):
 
     # DOCUMENTATION CHECK: Ensure that all fields are mentioned in the docstring
     # Exclude inherited BaseConfig fields (documented once in BaseConfig)
-    # and don't need to be re-documented in every subclass.
+    # and don't need to be re-documented in every subclass. The proto-tools
+    # BaseConfig names (verbose, device, timeout, seed) are excluded too:
+    # several component configs redeclare those field names.
     standard_base_config_fields = frozenset(LanguageBaseConfig.model_fields) | frozenset(ToolsBaseConfig.model_fields)
     missing_fields = _find_missing_fields_in_docstring(docstring, config_model.model_fields.keys())
     missing_fields = [f for f in missing_fields if f not in standard_base_config_fields]
@@ -96,7 +105,7 @@ def test_config_consistency(config_model: type):
 def list_of_all_tools_called() -> list[tuple[str, str]]:
     """List ``(component_key, tool_key)`` for every ``tools_called`` entry."""
     specs = [*ConstraintRegistry.list_all(), *GeneratorRegistry.list_all(), *OptimizerRegistry.list_all()]
-    return [(spec.key, tool_key) for spec in specs for tool_key in getattr(spec, "tools_called", None) or []]
+    return [(spec.key, tool_key) for spec in specs for tool_key in spec.tools_called]
 
 
 @pytest.mark.parametrize("component_key, tool_key", list_of_all_tools_called())
@@ -114,6 +123,111 @@ def test_tools_called_are_registered(component_key: str, tool_key: str):
     )
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [spec for spec in GeneratorRegistry.list_all() if spec.input_type == GeneratorInputType.STRUCTURE],
+    ids=lambda spec: spec.key,
+)
+def test_structure_generators_take_a_structure_source(spec):
+    """Every structure-input generator's config inherits ``StructureSourceConfig``.
+
+    ``resolve_structure_inputs`` and Program validation read ``structure_source`` from it; a
+    config without it would fail only when the generator first samples.
+    """
+    assert issubclass(spec.config_model, StructureSourceConfig), (
+        f"{spec.key}: {spec.config_model.__name__} must inherit StructureSourceConfig"
+    )
+
+
+def test_gradient_optimizer_declares_its_backends_gradient_tools():
+    """The gradient optimizer's ``tools_called`` is exactly the gradient tools its compiled backends call.
+
+    The list is written by hand on the decorator, so this catches a backend added to
+    ``constraint_compiler`` (or ``utils.alphafold2_binder`` / ``utils.alphafold2_design``) without updating it.
+    """
+    import importlib
+    import pkgutil
+
+    import proto_language.optimizer.constraint_compiler as compiler_pkg
+    import proto_language.utils.alphafold2_binder as alphafold2_binder
+    import proto_language.utils.alphafold2_design as alphafold2_design
+
+    modules = [alphafold2_binder, alphafold2_design]
+    modules += [
+        importlib.import_module(f"{compiler_pkg.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(compiler_pkg.__path__)
+    ]
+    tool_key_by_function = {id(spec.function): spec.key for spec in ToolRegistry.list_all()}
+    called = {
+        tool_key_by_function[id(value)]
+        for module in modules
+        for value in vars(module).values()
+        if callable(value) and tool_key_by_function.get(id(value), "").endswith("-gradient")
+    }
+    assert called, "no gradient tools found in the compiled backends"
+    assert set(OptimizerRegistry.get("gradient").tools_called) == called
+
+
+def test_structure_preparation_users_declare_its_tools():
+    """Components that run ``prepare_structures_for_proposals`` list the packers it can call."""
+    from proto_language.constraint.protein_structure import structure_preparation
+
+    users = []
+    for spec in [*ConstraintRegistry.list_all(), *GeneratorRegistry.list_all()]:
+        impl = getattr(spec, "function", None) or getattr(spec, "generator_class", None)
+        module = inspect.getmodule(impl)
+        if (
+            getattr(module, "prepare_structures_for_proposals", None)
+            is structure_preparation.prepare_structures_for_proposals
+        ):
+            users.append(spec.key)
+            assert {"fampnn-pack", "ligandmpnn-sample"} <= set(spec.tools_called), spec.key
+    assert {"metal3d-probability", "mpnn-mutation"} <= set(users)
+
+
+def test_structure_tool_choices_are_in_tools_called():
+    """Every constraint with a ``structure_tool`` lists the tools each offered choice can call.
+
+    Configs narrow ``structure_tool`` to the predictors a constraint can run, so the choices are the
+    contract: ``auto`` can resolve to ESMFold2 or (for ligand chains) Boltz-2, a predictor to its
+    kebab-case ``-prediction`` tool (``opendde_v2`` to ``opendde-v2-prediction``), the AF2 binder backend
+    to its de novo or template-redesign gradient tool, and each AF2 single-chain design backend to its own
+    gradient tool.
+    """
+    from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
+
+    from proto_language.constraint.protein_structure.structure_constraint_config import (
+        AUTO_DEFAULT_TOOL,
+        AUTO_LIGAND_TOOL,
+    )
+
+    af2_binder_tools = {"alphafold2-binder-gradient", "alphafold2-binder-redesign-gradient"}
+    af2_design_tools = {
+        "alphafold2_hallucination": "alphafold2-hallucination-gradient",
+        "alphafold2_fixbb": "alphafold2-fixbb-gradient",
+    }
+    # The distogram loss compares against a binder template, so only the redesign tool can run.
+    only_redesign = {"structure-distogram-cce"}
+    checked, missing = [], {}
+    for spec in ConstraintRegistry.list_all():
+        field = spec.config_model.model_fields.get("structure_tool")
+        if field is None:
+            continue
+        checked.append(spec.key)
+        expected: set[str] = set()
+        for choice in get_args(field.annotation):
+            predictors = [AUTO_DEFAULT_TOOL, AUTO_LIGAND_TOOL] if choice == "auto" else [choice]
+            expected |= {f"{tool.replace('_', '-')}-prediction" for tool in predictors if tool in SP_TOOL_MAP}
+            if choice == "alphafold2_binder":
+                expected |= {"alphafold2-binder-redesign-gradient"} if spec.key in only_redesign else af2_binder_tools
+            if choice in af2_design_tools:
+                expected.add(af2_design_tools[choice])
+        if expected - set(spec.tools_called):
+            missing[spec.key] = sorted(expected - set(spec.tools_called))
+    assert {"protein-dna-ipsae", "structure-rmsd", "structure-plddt", "structure-contact"} <= set(checked)
+    assert not missing, f"tools_called omits tools an offered structure_tool can call: {missing}"
+
+
 def test_constraint_categories_are_snake_case():
     """Registered constraint categories must be snake_case (``^[a-z_]+$``), no whitespace."""
     offenders = [
@@ -124,90 +238,54 @@ def test_constraint_categories_are_snake_case():
     assert not offenders, f"non-snake_case constraint categories: {offenders}"
 
 
-def list_tool_inputs_and_outputs() -> list[tuple[str, str]]:
-    """List of all tool inputs and outputs."""
-    return [(tool.input_model, tool.output_model) for tool in ToolRegistry.list_all()]
+COMPONENT_REGISTRIES = {
+    "constraint": ConstraintRegistry,
+    "generator": GeneratorRegistry,
+    "optimizer": OptimizerRegistry,
+}
 
 
-@pytest.mark.parametrize(
-    "tool_input, tool_output",
-    list_tool_inputs_and_outputs(),
-)
-def test_tool_input_and_output_consistency(tool_input: type, tool_output: type):
-    """Test if tool inputs and outputs are defined consistently throughout the codebase.
+def list_component_submodules() -> list[str]:
+    """List dotted names of the direct children of each component subpackage."""
+    return [
+        f"proto_language.{package}.{info.name}"
+        for package in COMPONENT_REGISTRIES
+        for info in pkgutil.iter_modules(importlib.import_module(f"proto_language.{package}").__path__)
+    ]
 
-    for consistency across tooling.
+
+@pytest.mark.parametrize("module_name", list_component_submodules())
+def test_component_submodules_reachable_by_attribute(module_name: str):
+    """Attribute access from ``proto_language`` must reach every component submodule.
+
+    A top-level name that shadows a subpackage (e.g. re-exporting the ``constraint``
+    decorator as ``proto_language.constraint``) breaks this and
+    ``import proto_language.constraint.<module> as m``.
     """
-    # Ensure tool input inherits from BaseToolInput
-    assert issubclass(tool_input, BaseToolInput), f"Tool input {tool_input} is not a subclass of BaseToolInput"
-    # Ensure tool output inherits from BaseToolOutput
-    assert issubclass(tool_output, BaseToolOutput), f"Tool output {tool_output} is not a subclass of BaseToolOutput"
+    obj = importlib.import_module("proto_language")
+    for part in module_name.split(".")[1:]:
+        obj = getattr(obj, part)
+    assert obj is importlib.import_module(module_name)
 
-    # Ensure docstring exists and is not empty for both tool input and output
-    input_docstring = tool_input.__doc__
-    assert input_docstring is not None, f"Tool input {tool_input.__name__} is missing docstring. "
-    assert len(input_docstring) > 0, f"Tool input {tool_input.__name__} docstring is empty. "
-    output_docstring = tool_output.__doc__
-    assert output_docstring is not None, f"Tool output {tool_output.__name__} is missing docstring. "
-    assert len(output_docstring) > 0, f"Tool output {tool_output.__name__} docstring is empty. "
 
-    # Iterate through input fields and ensure they are defined consistently
-    for field_name, field_info in tool_input.model_fields.items():
-        title = field_info.title
-        assert title is not None, f"Tool input {tool_input.__name__}.{field_name} is missing title."
-        assert len(title) <= MAX_FIELD_TITLE_LENGTH, (
-            f"Tool input {tool_input.__name__}.{field_name} title is too long "
-            f"({len(title)} chars, must be ≤ {MAX_FIELD_TITLE_LENGTH})."
-        )
-        description_error = _field_description_is_valid(field_info.description)
-        assert description_error == "", (
-            f"Tool input {tool_input.__name__} has field {field_name} {description_error}. "
-            "Ensure: Field(..., title='Label', description='Brief explanation')"
-        )
+def test_component_submodules_importable_with_alias():
+    """``import proto_language.<package>.<module> as m`` binds the submodule."""
+    import proto_language.constraint.sequence_composition as constraint_module
+    import proto_language.generator.esm2_generator as generator_module
+    import proto_language.optimizer.mcmc_optimizer as optimizer_module
 
-    # Iterate through output fields and ensure they are defined consistently
-    for field_name, field_info in tool_output.model_fields.items():
-        title = field_info.title
-        assert title is not None, f"Tool output {tool_output.__name__}.{field_name} is missing title."
-        assert len(title) <= MAX_FIELD_TITLE_LENGTH, (
-            f"Tool output {tool_output.__name__}.{field_name} title is too long "
-            f"({len(title)} chars, must be ≤ {MAX_FIELD_TITLE_LENGTH})."
-        )
-        description_error = _field_description_is_valid(field_info.description)
-        assert description_error == "", (
-            f"Tool output {tool_output.__name__} has field {field_name} {description_error}. "
-            "Ensure: Field(..., title='Label', description='Brief explanation')"
-        )
+    assert constraint_module is importlib.import_module("proto_language.constraint.sequence_composition")
+    assert generator_module is importlib.import_module("proto_language.generator.esm2_generator")
+    assert optimizer_module is importlib.import_module("proto_language.optimizer.mcmc_optimizer")
 
-    # DOCUMENTATION CHECK: Ensure that all fields are mentioned in the docstring
-    missing_fields = _find_missing_fields_in_docstring(input_docstring, tool_input.model_fields.keys())
-    assert len(missing_fields) == 0, (
-        f"Tool input {tool_input.__name__} is missing the following fields in the docstring: {missing_fields}. "
-        "Ensure: Field(..., description='Brief explanation')"
-    )
-    missing_fields = _find_missing_fields_in_docstring(output_docstring, tool_output.model_fields.keys())
-    # Remove standardized output fields
-    standard_tool_output_fields = (
-        "tool_id",
-        "execution_time",
-        "timestamp",
-        "success",
-        "warnings",
-        "errors",
-        "metadata",
-    )
-    missing_fields = [field for field in missing_fields if field not in standard_tool_output_fields]
-    assert len(missing_fields) == 0, (
-        f"Tool output {tool_output.__name__} is missing the following fields in the docstring: {missing_fields}. "
-        "Ensure: Field(..., description='Brief explanation')"
-    )
 
-    # Ensure tool output is concrete (all abstract methods implemented)
-    assert not inspect.isabstract(tool_output), (
-        f"Tool output {tool_output.__name__} is abstract. "
-        f"Missing implementations for abstract methods: "
-        f"{sorted(tool_output.__abstractmethods__)}"
-    )
+@pytest.mark.parametrize("package, registry", COMPONENT_REGISTRIES.items())
+def test_registry_decorators_importable_from_subpackages(package: str, registry: type):
+    """The documented decorator import paths resolve to the registry's ``register``."""
+    subpackage = importlib.import_module(f"proto_language.{package}")
+    registry_module = importlib.import_module(f"proto_language.{package}.{package}_registry")
+    assert getattr(subpackage, package) == registry.register
+    assert getattr(registry_module, package) == registry.register
 
 
 def _field_description_is_valid(description: str) -> str:

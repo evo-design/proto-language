@@ -161,6 +161,7 @@ def my_constraint(
 | `supported_sequence_types` | `list[str]` | Yes | Non-empty list from: `"dna"`, `"rna"`, `"protein"`, `"ligand"` |
 | `input_labels` | `list[str \| InputSlot] \| None` | No | Default `["Sequence"]`. Strings for plain labels (`["Query", "Reference"]`), or `InputSlot(label=..., requires_logits=True, requires_structure=True)` for per-slot swap-detection. Use `None` for any number of interchangeable inputs |
 | `requires_generators` | `list[str] \| None` | No | Generator registry keys required in the same optimizer stage. Validated at construction time |
+| `attaches_structures` | `bool` | No | Set when the constraint returns proposal structures without calling a `structure_prediction` tool (e.g. packing onto a scaffold), so `Program` validation lets a later `structure_source="proposal_structure"` generator read them. Default `False` |
 | `backward` | `Callable \| None` | No | Gradient callable: `(input_sequences, *, config, **kwargs) -> list[GradientConstraintOutput]` |
 | `backward_config` | `Type[BaseModel] \| None` | No | Separate config class for backward callable. If `None`, uses `config` |
 
@@ -187,6 +188,8 @@ c.supports_gradient    # True if backward callable is set
 **Optimizer routing** is automatic: `GradientOptimizer` filters on `supports_gradient`; MCMC/Beam/RejSamp call `constraint.evaluate()` which guards on `_function is None`. Dual-mode constraints pass both filters and route to the correct callable per optimizer.
 
 **Standard kwargs forwarded by GradientOptimizer:** `temperature` (softmax temperature), `soft` (soft blending 0-1), `hard` (straight-through estimator blending 0-1). Accept these via `**kwargs` or explicitly in the backward signature.
+
+**Fixed DNA around a relaxed input:** pass fixed flanks through the tool's own context fields (e.g. `context_left`/`context_right` on `cherimoya-gradient` and `puffin-gradient`), which encode them as the forward does and never relax them. Encoding them as logits inside the relaxed input breaks under `soft < 1` (raw logits reach the model) and turns `N` into `A` under `hard > 0`. A fixed segment inside the relaxed input itself (e.g. a flank without logits within SpliceTransformer's 1 kb target) has no context field: encode it with `proto_language.utils.gradients.fixed_dna_logits(seq, soft=soft, hard=hard)`, which raises for those `soft`/`hard` settings instead.
 
 ### Gradient-Only Constraints
 
@@ -252,6 +255,8 @@ def my_forward(
 ```
 
 **Canonical use case: AF2 binder design.** The forward callable scores designed binders via AlphaFold2 + interface contact loss; the backward callable computes gradients through the same AF2 fold (`compute_gradient=True`). Both paths share one config — only `soft`, `hard`, and `compute_gradient` differ between modes. For working dual-mode constraints in the repo, grep for `backward=` under `proto_language/constraint/`; use `ConstraintRegistry.list_all()` and filter on `spec.mode == "dual"` at runtime.
+
+**Consuming proto-tools gradient tools.** Gradient tools take candidates in `inputs=[...]` and return one `results[i]` per candidate, each holding raw per-quantity `terms[j]` (`term_value`, `gradient`) plus `metrics`. No weight, direction or loss shaping is folded in: request the terms you need via the config's `gradient_terms` (with selectors such as AF2 `positions`), then build the constraint's loss with `proto_tools.utils.gradient.objectives.compose_terms` and goals (`SigmoidGoal`, `MinimizeGoal`, ...), or the explicit chain rule, so the reported score and gradient stay consistent. See `utils/alphafold2_binder.py`, `utils/alphafold2_design.py` (hallucination and fixbb) and the PARADE constraints for worked examples.
 
 ## Scoring Convention
 
@@ -330,28 +335,27 @@ from proto_tools import run_{tool}, {Tool}Input, {Tool}Config
 
 @constraint(tools_called=["{tool}"], ...)
 def my_tool_constraint(input_sequences, config):
-    tool_input = ToolInput(sequences=[seq.sequence for (seq,) in input_sequences])
-    tool_config = ToolConfig(param=config.tool_param)
-    result = run_tool(inputs=tool_input, config=tool_config)
+    tool_input = {Tool}Input(sequences=[seq.sequence for (seq,) in input_sequences])
+    tool_config = {Tool}Config(param=config.tool_param)
+    # One call for the whole batch. Let a batch-level failure (crash, OOM, timeout, malformed
+    # output) raise: it invalidates every proposal, and worst scores would read as a real result
+    # (notes/error-handling.md).
+    output = run_{tool}(tool_input, tool_config)
+    if len(output.results) != len(input_sequences):
+        raise ValueError(f"{tool} returned {len(output.results)} results for {len(input_sequences)} inputs.")
 
-    # Handle failure: surface the error via each result's metadata, then propagate.
-    if not result.success:
-        error_msg = result.errors[0] if result.errors else "Unknown error"
-        return [
-            ConstraintOutput(
-                score=MAX_ENERGY,
-                metadata={"tool_error": True, "tool_error_message": error_msg},
-            )
-            for _ in input_sequences
-        ]
-
-    # Success path
     results = []
-    for (seq,), tool_result in zip(input_sequences, result.per_sequence_results):
-        score = _compute_score(tool_result.value, config)
+    for (seq,), item in zip(input_sequences, output.results, strict=True):
+        if item.value is None:
+            # Proposal-local failure only: soft-fail with a named reason, same metadata shape.
+            results.append(ConstraintOutput(
+                score=MAX_ENERGY,
+                metadata={"tool_metric": None, "my_tool_error": "no value returned for this proposal"},
+            ))
+            continue
         results.append(ConstraintOutput(
-            score=score,
-            metadata={"tool_metric": tool_result.value, "tool_error": False},
+            score=_compute_score(item.value, config),
+            metadata={"tool_metric": item.value},
         ))
     return results
 ```
@@ -361,6 +365,13 @@ def my_tool_constraint(input_sequences, config):
 Constraints that call GPU tools should include `batch_size` in their config and pass it
 through to the tool config. The tool layer handles the actual batching loop — constraints
 should NOT implement their own sequence chunking. Default `batch_size = 1` for safety.
+
+### Seeding Note
+
+Constraints have no seed stream. A seeded optimizer overwrites every `seed` field (and sets
+every `seeds` list to `[seed]`) in the constraint's configs, nested proto-tools configs
+included, once per run, so a stochastic tool sees the same seed on every evaluation. See
+`notes/seeding.md` for the per-evaluation `_evaluation_seed_offset` pattern.
 
 ## Export Chain
 
@@ -423,7 +434,8 @@ Copy this and check off as you go:
 - [ ] Edge cases handled (empty sequences, boundary values)
 - [ ] Export chain updated at all 3 levels (category `__init__`, constraint `__init__`, `__all__`)
 - [ ] Tests cover: parametrized scoring, wrong type, invalid config, metadata, edge cases
-- [ ] Tests pass: `pytest tests/language_tests/constraint_tests/ --cpu-only -x`
+- [ ] Tests pass without tool envs: `pytest tests/language_tests/constraint_tests/ --cpu-only --no-envs -x`
+- [ ] Repo-wide checks pass (CI runs them; the component's test folder does not): `pytest tests/test_codebase_consistency.py tests/test_schema_metadata.py tests/test_docstring_consistency.py --cpu-only` and `python .github/scripts/validate_exports.py`
 - [ ] Lint passes: `ruff check proto_language/constraint/`
 - [ ] Type check passes: `mypy proto_language/constraint/`
 

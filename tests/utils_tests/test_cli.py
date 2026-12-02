@@ -6,10 +6,15 @@ In-process via ``cli.main(argv)`` to avoid subprocess overhead per call.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
 from proto_language.cli import main
+from proto_language.constraint import ConstraintRegistry
+
+# structure-plddt lists every predictor it can call; derive the count rather than pin it.
+_PLDDT_TOOLS = len(ConstraintRegistry.get("structure-plddt").tools_called)
 
 
 def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
@@ -148,9 +153,17 @@ def test_docs_default_groups_shared_category(capsys: pytest.CaptureFixture[str])
     """When every tool shares a category the header surfaces it once."""
     code, out, _ = _run(capsys, "constraint", "docs", "structure-plddt")
     assert code == 0
-    assert "### Tools (8, all `structure_prediction`)" in out
+    assert f"### Tools ({_PLDDT_TOOLS}, all `structure_prediction`)" in out
     # Per-tool category brackets are omitted when the shared header already names it.
     assert "[structure_prediction]" not in out
+
+
+def test_optimizer_docs_list_the_tools_it_calls(capsys: pytest.CaptureFixture[str]) -> None:
+    """Optimizers that call tools themselves (cycling folds each cycle) surface them like components."""
+    code, out, _ = _run(capsys, "optimizer", "docs", "cycling")
+    assert code == 0
+    assert "### Tools (3, all `structure_prediction`)" in out
+    assert "boltz2-prediction" in out
 
 
 def test_docs_no_tools_suppresses_section(capsys: pytest.CaptureFixture[str]) -> None:
@@ -172,7 +185,7 @@ def test_docs_with_tools_full_inlines_all(capsys: pytest.CaptureFixture[str]) ->
     """``--with-tools-full`` inlines a README block per tool key."""
     code, out, _ = _run(capsys, "constraint", "docs", "structure-plddt", "--with-tools-full")
     assert code == 0
-    assert out.count("## Tool:") == 8
+    assert out.count("## Tool:") == _PLDDT_TOOLS
 
 
 def test_docs_json_envelope_carries_tool_summaries(capsys: pytest.CaptureFixture[str]) -> None:
@@ -180,7 +193,7 @@ def test_docs_json_envelope_carries_tool_summaries(capsys: pytest.CaptureFixture
     code, out, _ = _run(capsys, "constraint", "docs", "structure-plddt", "--json", "--with-tool=alphafold2-prediction")
     assert code == 0
     payload = json.loads(out)
-    assert len(payload["tool_summaries"]) == 8
+    assert len(payload["tool_summaries"]) == _PLDDT_TOOLS
     assert {s["category"] for s in payload["tool_summaries"]} == {"structure_prediction"}
     assert [t["key"] for t in payload["tool_docs"]] == ["alphafold2-prediction"]
 
@@ -222,6 +235,18 @@ def test_categories_text(capsys: pytest.CaptureFixture[str]) -> None:
     assert out.strip(), "constraint registry should have at least one category"
 
 
+def test_search_json_and_text(capsys: pytest.CaptureFixture[str]) -> None:
+    """``search`` returns scored hits tagged by kind, and says what to do when nothing matches."""
+    code, out, _ = _run(capsys, "search", "genetic algorithm", "--json")
+    assert code == 0
+    top = json.loads(out)[0]
+    assert (top["kind"], top["key"]) == ("optimizer", "genetic-algorithm")
+    assert isinstance(top["score"], int)
+    code, out, _ = _run(capsys, "search", "zzzz", "--kind", "generator")
+    assert code == 0
+    assert "nothing matched" in out
+
+
 # ----------------------------------------------------------------------------
 # types
 # ----------------------------------------------------------------------------
@@ -242,3 +267,48 @@ def test_types_docs_json(capsys: pytest.CaptureFixture[str]) -> None:
     payload = json.loads(out)
     assert payload["name"] == "Sequence"
     assert payload["params"]
+
+
+# ── program validate / run ───────────────────────────────────────────────────
+
+_TOY_JSON = str(Path(__file__).resolve().parents[2] / "examples" / "jsons" / "toy.json")
+
+
+def test_program_validate_summarizes_a_valid_program(capsys: pytest.CaptureFixture[str]) -> None:
+    code, out, _ = _run(capsys, "program", "validate", _TOY_JSON, "--json")
+    assert code == 0
+    summary = json.loads(out)
+    assert summary["stages"] == [
+        {"optimizer": "mcmc", "generators": ["random-nucleotide"], "constraints": ["gc-content", "max-homopolymer"]}
+    ]
+
+
+def test_program_validate_fails_on_an_invalid_config(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    data = json.loads(Path(_TOY_JSON).read_text())
+    data["optimization_stages"][0]["constraints"][0]["config"]["min_gc"] = "forty"
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(data))
+    code, _, err = _run(capsys, "program", "validate", str(bad))
+    assert code == 2
+    assert "gc-content" in err and "min_gc" in err
+
+
+@pytest.mark.parametrize(("content", "message"), [(None, "No such file"), ("{not json", "not valid JSON")])
+def test_program_validate_fails_on_an_unreadable_file(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, content: str | None, message: str
+) -> None:
+    path = tmp_path / "program.json"
+    if content is not None:
+        path.write_text(content)
+    code, _, err = _run(capsys, "program", "validate", str(path))
+    assert code == 2 and message in err
+
+
+def test_program_run_exports_results_and_the_program(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    out_dir = tmp_path / "out"
+    code, out, _ = _run(capsys, "program", "run", _TOY_JSON, "--out", str(out_dir))
+    assert code == 0
+    assert out.strip().endswith(str(out_dir))
+    assert {"sequences.csv", "run_info.json", "program.json"} <= {p.name for p in out_dir.iterdir()}
+    exported = json.loads((out_dir / "program.json").read_text())
+    assert [c["key"] for c in exported["optimization_stages"][0]["constraints"]] == ["gc-content", "max-homopolymer"]

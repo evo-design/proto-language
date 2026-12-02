@@ -20,6 +20,7 @@ from proto_language.utils.docs_api import (
     get_generator_doc,
     get_optimizer_doc,
     resolve_key,
+    search_specs,
 )
 
 # ----------------------------------------------------------------------------
@@ -93,6 +94,19 @@ def test_get_optimizer_doc_shape() -> None:
     assert doc.spec_metadata.required_constraint_mode in {None, "discrete", "gradient"}
 
 
+def test_search_specs_ranks_by_query_and_matches_called_tools() -> None:
+    """A natural-language query puts the matching component first; a model name finds its constraints."""
+    assert search_specs("keep gc content in range", kind="constraint")[0][2].key == "gc-content"
+    _, kind, spec = search_specs("genetic algorithm")[0]
+    assert (kind, spec.key) == ("optimizer", "genetic-algorithm")
+    assert "structure-composite" in {spec.key for _, _, spec in search_specs("protenix", limit=50)}
+    assert {spec.category for _, _, spec in search_specs("mutate", kind="generator")} == {"mutation"}
+    assert search_specs("the of") == []
+    assert {kind for _, kind, _ in search_specs("protein", kind="generator", limit=50)} == {"generator"}
+    with pytest.raises(ValueError, match="limit"):
+        search_specs("gc content", limit=0)
+
+
 # ----------------------------------------------------------------------------
 # Compatibility graph
 # ----------------------------------------------------------------------------
@@ -111,8 +125,8 @@ def test_compatibility_optimizer_filters_by_required_constraint_mode() -> None:
 
 def test_compatibility_constraint_reverses_optimizer_mode_check() -> None:
     """A discrete-only constraint pairs with every optimizer not requiring gradient mode."""
-    report = get_compatibility("constraint", "gc-content")
-    assert report.compatible_optimizers, "gc-content should pair with at least one optimizer"
+    report = get_compatibility("constraint", "max-homopolymer")
+    assert report.compatible_optimizers, "max-homopolymer should pair with at least one optimizer"
     for o_key in report.compatible_optimizers:
         o_doc = get_optimizer_doc(o_key)
         assert isinstance(o_doc.spec_metadata, OptimizerSpecMetadata)

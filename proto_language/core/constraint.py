@@ -401,6 +401,45 @@ class Constraint:
         """Whether this constraint supports gradient computation via ``compute_gradient()``."""
         return self._backward_fn is not None
 
+    def _seed_cursor_configs(self) -> list[Any]:
+        """Configs holding an ``_evaluation_seed_offset`` cursor, in a fixed traversal order."""
+        found: list[Any] = []
+
+        def visit(value: Any) -> None:
+            if isinstance(value, BaseModel):
+                if hasattr(value, "_evaluation_seed_offset"):
+                    found.append(value)
+                for field_name in value.__class__.model_fields:
+                    visit(getattr(value, field_name))
+            elif isinstance(value, dict):
+                for child in value.values():
+                    visit(child)
+            elif isinstance(value, (list, tuple)):
+                for child in value:
+                    visit(child)
+
+        visit(self._function_config)
+        visit(self._backward_config)
+        return found
+
+    def _seed_cursor_state(self) -> list[int]:
+        """Return every ``_evaluation_seed_offset`` (seed advanced per evaluation) for a mid-stage checkpoint."""
+        return [config._evaluation_seed_offset for config in self._seed_cursor_configs()]
+
+    def _restore_seed_cursor_state(self, offsets: list[int]) -> None:
+        """Restore the cursors captured by ``_seed_cursor_state``.
+
+        Raises:
+            ValueError: If the number of cursors differs from the capture.
+        """
+        configs = self._seed_cursor_configs()
+        if len(configs) != len(offsets):
+            raise ValueError(
+                f"Constraint '{self.label}' has {len(configs)} seed cursor(s), checkpoint has {len(offsets)}"
+            )
+        for config, offset in zip(configs, offsets, strict=True):
+            config._evaluation_seed_offset = offset
+
     def _set_program_seed(self, seed: int | None) -> None:
         """Set runtime seeds and reset private seed cursors."""
 
