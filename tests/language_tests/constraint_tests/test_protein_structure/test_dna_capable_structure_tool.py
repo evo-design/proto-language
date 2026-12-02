@@ -4,6 +4,7 @@ from typing import get_args
 
 import pytest
 from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
+from proto_tools.tools.tool_registry import ToolRegistry
 from pydantic import BaseModel, ValidationError
 
 from proto_language.constraint import ConstraintRegistry
@@ -89,15 +90,29 @@ def test_every_offered_predictor_folds_dna(config_class: type[BaseModel]) -> Non
 
 @pytest.mark.parametrize("tool", ["mol1", "opendde_v2"])
 def test_new_predictors_offered_by_every_dna_constraint(tool: str) -> None:
-    """Mol-1 and OpenDDE-v2 inputs accept DNA and RNA, so every nucleic-acid constraint offers them."""
+    """Mol-1 and OpenDDE-v2 inputs accept DNA and RNA, so every nucleic-acid constraint offers them.
+
+    The chain-pair ipTM constraint is the exception for OpenDDE-v2, checked below.
+    """
     assert {"dna", "rna"} <= SP_TOOL_MAP[tool]["input"].SUPPORTED_ENTITY_TYPES
     missing = [
         config.__name__
         for config in _DNA_CONSTRAINT_CONFIGS
-        if config is not AF3ChainPairProtDNAIPTMConfig
+        if not (tool == "opendde_v2" and config is AF3ChainPairProtDNAIPTMConfig)
         and tool not in get_args(config.model_fields["structure_tool"].annotation)
     ]
     assert not missing, f"{tool} is not offered by {missing}"
+
+
+@pytest.mark.parametrize(("tool", "offered"), [("mol1", True), ("opendde_v2", False), ("opendde", False)])
+def test_chain_pair_iptm_offered_only_to_predictors_reporting_the_matrix(tool: str, offered: bool) -> None:
+    """The chain-pair ipTM constraint reads ``chain_pair_iptm``, which Mol1Metrics reports and OpenDDE's do not."""
+    spec = ToolRegistry.get(f"{tool.replace('_', '-')}-prediction").metrics_model.metric_spec
+    assert ("chain_pair_iptm" in spec) is offered
+    assert (tool in get_args(AF3ChainPairProtDNAIPTMConfig.model_fields["structure_tool"].annotation)) is offered
+    if not offered:
+        with pytest.raises(ValidationError):
+            AF3ChainPairProtDNAIPTMConfig(structure_tool=tool)
 
 
 @pytest.mark.parametrize(
