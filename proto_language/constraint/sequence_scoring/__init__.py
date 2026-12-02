@@ -23,6 +23,10 @@ from proto_language.constraint.sequence_scoring.esm2_perplexity_constraint impor
     esm2_perplexity_constraint,
     esm2_perplexity_gradient_backward,
 )
+from proto_language.constraint.sequence_scoring.esm3_perplexity_constraint import (
+    ESM3PerplexityConfig,
+    esm3_perplexity_constraint,
+)
 from proto_language.constraint.sequence_scoring.esm_if1_sequence_probability_constraint import (
     ESMIF1SequenceProbabilityConfig,
     esm_if1_sequence_probability_constraint,
@@ -64,6 +68,7 @@ __all__ = [
     "CodonFMFitnessConstraintConfig",
     "ESM2PerplexityConfig",
     "ESMCPerplexityConfig",
+    "ESM3PerplexityConfig",
     "MpnnPerplexityConfig",
     "EvoPerplexityConfig",
     "GLM2PerplexityConfig",
@@ -79,6 +84,7 @@ __all__ = [
     "esm2_perplexity_gradient_backward",
     "esmc_perplexity_constraint",
     "esmc_perplexity_gradient_backward",
+    "esm3_perplexity_constraint",
     "mpnn_perplexity_constraint",
     "mpnn_perplexity_gradient_backward",
     "evo_perplexity_constraint",

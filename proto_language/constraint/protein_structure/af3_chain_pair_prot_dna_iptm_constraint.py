@@ -8,7 +8,7 @@ by high protein-protein dimer confidence even when the DNA interface is weak.
 The constraint folds each candidate's protein chain(s) (duplicated to
 ``num_protein_copies``) plus its DNA chain(s) (optionally adding the reverse
 complement) into one complex, then reads the per-chain-pair ipTM matrix from the
-predicted ``Structure.metrics`` (``chain_pair_iptm`` for AlphaFold3/Protenix, or
+predicted ``Structure.metrics`` (``chain_pair_iptm`` for AlphaFold3/Protenix/Mol-1, or
 ``pair_chains_iptm`` for Boltz-2) and selects the protein-to-DNA entries. A
 predictor that does not surface the matrix is a hard error: falling back to
 overall ipTM would reintroduce the inflated whole-complex signal this constraint
@@ -63,8 +63,8 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
     ``include_reverse_complement`` is set), then scored against ``desired_iptm``.
 
     Note:
-        The per-chain-pair ipTM matrix (``chain_pair_iptm``) is exposed by both
-        AlphaFold3 and Protenix. Boltz-2 exposes the same matrix under
+        The per-chain-pair ipTM matrix (``chain_pair_iptm``) is exposed by
+        AlphaFold3, Protenix and Mol-1. Boltz-2 exposes the same matrix under
         ``pair_chains_iptm``. A tool that does not surface the matrix raises a
         ``RuntimeError`` — overall ipTM is not a valid substitute.
 
@@ -83,7 +83,7 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
             ``"mean"`` averages across all protein-DNA pairs.
         include_reverse_complement (bool): If True, add the reverse-complement
             DNA strand when the input has only one DNA sequence.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix']): Predictor for the protein-DNA complex; must be DNA-capable. Default "alphafold3".
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1']): Predictor for the protein-DNA complex; must be DNA-capable. Default "alphafold3".
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -94,11 +94,13 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
         alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
+        mol1_config (Mol1Config): Mol-1 config (used when structure_tool="mol1").
         opendde_config (OpenDDEConfig): Inherited; unused (OpenDDE emits no chain_pair_iptm).
+        opendde_v2_config (OpenDDEV2Config): Inherited; unused (OpenDDE-v2 emits no chain_pair_iptm).
         rf3_config (RF3Config): Inherited; unused (RF3 emits no chain_pair_iptm).
     """
 
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix"] = ConfigField(
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "mol1"] = ConfigField(
         title="Structure Prediction Tool",
         default="alphafold3",
         description="Predictor for the protein-DNA complex; needs nucleic acids and per-chain-pair ipTM.",
@@ -257,6 +259,7 @@ def _select_chain_pair_iptm(
         "alphafold3-prediction",
         "boltz2-prediction",
         "protenix-prediction",
+        "mol1-prediction",
     ],
     category="protein_structure",
     supported_sequence_types=["protein", "dna"],
@@ -282,7 +285,7 @@ def af3_chain_pair_prot_dna_iptm_constraint(
     raises ``RuntimeError``: overall ipTM is not a valid substitute.
 
     **Supported tools**: any DNA-capable ``StructureBasedConstraintConfig``
-    predictor; AlphaFold3 and Protenix emit the per-chain-pair ipTM matrix under
+    predictor; AlphaFold3, Protenix and Mol-1 emit the per-chain-pair ipTM matrix under
     ``chain_pair_iptm``, and Boltz-2 emits the same matrix under
     ``pair_chains_iptm``.
 
@@ -332,7 +335,7 @@ def af3_chain_pair_prot_dna_iptm_constraint(
     for cand_idx, (structure_obj, candidate_tuple) in enumerate(zip(output.structures, input_sequences, strict=True)):
         protein_indices, dna_indices = layouts[cand_idx]
 
-        # AlphaFold3 and Protenix surface the per-chain-pair ipTM matrix under
+        # AlphaFold3, Protenix and Mol-1 surface the per-chain-pair ipTM matrix under
         # "chain_pair_iptm"; Boltz-2 exposes the same matrix under
         # "pair_chains_iptm". Matrix availability is predictor-level, so a tool
         # that omits it is a hard error — overall ipTM is not a valid substitute.
@@ -348,7 +351,7 @@ def af3_chain_pair_prot_dna_iptm_constraint(
             raise RuntimeError(
                 f"{config.structure_tool} does not surface the per-chain-pair ipTM matrix "
                 "(chain_pair_iptm/pair_chains_iptm); use a DNA-capable predictor "
-                "(alphafold3/boltz2/protenix)."
+                "(alphafold3/boltz2/protenix/mol1)."
             )
 
         if config.pair_type == "protein-protein":

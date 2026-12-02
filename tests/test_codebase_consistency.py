@@ -190,8 +190,9 @@ def test_structure_tool_choices_are_in_tools_called():
 
     Configs narrow ``structure_tool`` to the predictors a constraint can run, so the choices are the
     contract: ``auto`` can resolve to ESMFold2 or (for ligand chains) Boltz-2, a predictor to its
-    ``-prediction`` tool, the AF2 binder backend to its de novo or template-redesign gradient tool, and
-    each AF2 single-chain design backend to its own gradient tool.
+    kebab-case ``-prediction`` tool (``opendde_v2`` to ``opendde-v2-prediction``), the AF2 binder backend
+    to its de novo or template-redesign gradient tool, and each AF2 single-chain design backend to its own
+    gradient tool.
     """
     from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
 
@@ -216,7 +217,7 @@ def test_structure_tool_choices_are_in_tools_called():
         expected: set[str] = set()
         for choice in get_args(field.annotation):
             predictors = [AUTO_DEFAULT_TOOL, AUTO_LIGAND_TOOL] if choice == "auto" else [choice]
-            expected |= {f"{tool}-prediction" for tool in predictors if tool in SP_TOOL_MAP}
+            expected |= {f"{tool.replace('_', '-')}-prediction" for tool in predictors if tool in SP_TOOL_MAP}
             if choice == "alphafold2_binder":
                 expected |= {"alphafold2-binder-redesign-gradient"} if spec.key in only_redesign else af2_binder_tools
             if choice in af2_design_tools:

@@ -94,9 +94,11 @@ from proto_language.constraint.protein_structure.structure_constraint_config imp
 from proto_language.constraint.protein_structure.structure_developability_constraint import (
     DSSPSecondaryStructureConstraintConfig,
     PDockQ2ConstraintConfig,
+    PyRosettaEnergyConstraintConfig,
     PyRosettaSAPConstraintConfig,
     dssp_secondary_structure_constraint,
     pdockq2_constraint,
+    pyrosetta_energy_constraint,
     pyrosetta_sap_constraint,
 )
 from proto_language.constraint.protein_structure.structure_ensemble_similarity_constraint import (
@@ -119,6 +121,10 @@ from proto_language.constraint.protein_structure.structure_preparation import (
 from proto_language.constraint.protein_structure.structure_similarity_constraint import (
     structure_rmsd_constraint,
     structure_tmscore_constraint,
+)
+from proto_language.constraint.protein_structure.vina_affinity_constraint import (
+    VinaAffinityConfig,
+    vina_affinity_constraint,
 )
 
 __all__ = [
@@ -189,9 +195,13 @@ __all__ = [
     "dssp_secondary_structure_constraint",
     "PyRosettaSAPConstraintConfig",
     "pyrosetta_sap_constraint",
+    "PyRosettaEnergyConstraintConfig",
+    "pyrosetta_energy_constraint",
     "PDockQ2ConstraintConfig",
     "pdockq2_constraint",
     "StructurePreparationConfig",
     "prepare_structures_for_proposals",
     "thread_sequences_onto_structure",
+    "VinaAffinityConfig",
+    "vina_affinity_constraint",
 ]
