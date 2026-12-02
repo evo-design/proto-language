@@ -477,7 +477,6 @@ class Optimizer(ABC):
             return energies
         scheduled = [c for c in self.constraints if c.label in self._weight_schedules]
         shifted = list(energies)
-        updates: list[tuple[dict[str, Any], float]] = []
         for i, energy in enumerate(energies):
             if not math.isfinite(energy):
                 continue
@@ -495,11 +494,9 @@ class Optimizer(ABC):
                     )
                 weight = self._effective_weight(constraint, step)
                 shifted[i] += (weight - float(records[0]["weight"])) * float(records[0]["score"])
-                updates.extend((record, weight) for record in records)
-        # Applied after every shift is computed, so a record shared by two candidates is not shifted twice.
-        for record, weight in updates:
-            record["weight"] = weight
-            record["weighted_score"] = float(record["score"]) * weight
+                for record in records:
+                    record["weight"] = weight
+                    record["weighted_score"] = float(record["score"]) * weight
         return shifted
 
     def _score_distinct_proposals(self, group_size: int | None = None) -> None:

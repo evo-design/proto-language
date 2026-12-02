@@ -229,8 +229,6 @@ class MAPElitesOptimizer(Optimizer):
         Args:
             step (int): Iteration whose weights the fitness should reflect.
         """
-        if not self._weight_schedules or not self.archive:
-            return
         cells = list(self.archive)
         population = [[self.archive[c][0][seg_idx] for c in cells] for seg_idx in range(len(self.segments))]
         fitness = self._reweight_energies(population, [self.archive[c][1] for c in cells], step)
