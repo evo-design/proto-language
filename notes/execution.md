@@ -20,7 +20,7 @@ A tool config's `reload_on_change` fields are the settings its model is loaded w
 
 The tools of one toolkit can also declare different reload fields (ESMFold2 prediction tracks `model_checkpoint`; the inversion configs also track `lm_dropout`). Whether such tools reuse a shared worker when their values match depends on the proto-tools version; `proto-tools/notes/tool-persistence.md` (Auto-restart on config change) has the rule for the pinned version. List-input calls partitioned across the pool use per-tool workers instead, which compete for GPUs as above.
 
-Some standalones swap models in-process instead of marking fields. OpenDDE marks none and rebuilds its runner, reloading weights, when its call settings change (`OpenDDEModel` in `opendde/standalone/inference.py`), so keep OpenDDE settings constant across the components that call it. This is the in-process exception in `proto-tools/notes/tool-persistence.md`.
+Some standalones swap models in-process instead of marking fields. OpenDDE and OpenDDE-v2 mark none and rebuild their runner, reloading weights, when their call settings change (`OpenDDEModel` in `opendde/standalone/inference.py`, `OpenDDEV2Model` in `opendde_v2/standalone/inference.py`), so keep their settings constant across the components that call them. This is the in-process exception in `proto-tools/notes/tool-persistence.md`.
 
 ## Beam Search
 
@@ -43,5 +43,5 @@ A Modal run and a local multi-GPU run of the same seeded program can differ for 
 
 - Match `reload_on_change` values across components that share a toolkit, and prefer one tool family per toolkit in a hot loop.
 - Give the hot loop at least as many GPUs as distinct GPU tools, or pack or offload as above.
-- Keep OpenDDE call settings constant across the components that call it.
+- Keep OpenDDE and OpenDDE-v2 call settings constant across the components that call them.
 - Read the logs: `restarting worker` means a config change, `LRU eviction` means GPU contention. Either one repeating every iteration means every iteration pays a model load.

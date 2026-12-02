@@ -140,7 +140,7 @@ class DNAMotifContactCountConfig(StructureBasedConstraintConfig):
             decide whether a protein residue and a DNA motif position are in contact.
         dna_atom_scope (Literal["base", "any", "backbone"]): Which DNA atoms are eligible for
             motif contacts: base atoms only, any atom, or backbone atoms only.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'opendde', 'rf3']): Structure-prediction tool.
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): Structure-prediction tool.
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -151,7 +151,9 @@ class DNAMotifContactCountConfig(StructureBasedConstraintConfig):
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
         alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
+        mol1_config (Mol1Config): Mol-1 config (used when structure_tool="mol1").
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        opendde_v2_config (OpenDDEV2Config): OpenDDE-v2 config (used when structure_tool="opendde_v2").
         rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
@@ -194,10 +196,12 @@ class DNAMotifContactCountConfig(StructureBasedConstraintConfig):
         default="base",
         description="Which DNA atoms are considered for motif contacts.",
     )
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "opendde", "rf3"] = ConfigField(
-        title="Structure Prediction Tool",
-        default="alphafold3",
-        description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "mol1", "opendde", "opendde_v2", "rf3"] = (
+        ConfigField(
+            title="Structure Prediction Tool",
+            default="alphafold3",
+            description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
+        )
     )
 
     @field_validator("dna_indices")
@@ -422,7 +426,9 @@ def _score_pdb_motif_contacts(pdb_path: str, config: DNAMotifContactCountConfig)
         "alphafold3-prediction",
         "boltz2-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
     ],
     category="protein_structure",
