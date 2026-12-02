@@ -4,9 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from proto_tools import Structure, StructurePredictionOutput
+from proto_tools import Mol1Config, OpenDDEConfig, OpenDDEV2Config, Structure, StructurePredictionOutput
 from proto_tools.entities.msa import MSA
+from proto_tools.tools.structure_prediction.dispatch import SP_TOOL_MAP
 from proto_tools.tools.structure_prediction.shared_data_models import ComplexMSAs
+from proto_tools.tools.tool_registry import ToolRegistry
+from pydantic import ValidationError
 
 from proto_language import AlphaFold2BinderStructureConfig, structure_contact_constraint
 from proto_language.constraint import (
@@ -16,6 +19,8 @@ from proto_language.constraint import (
     structure_termini_distance_constraint,
 )
 from proto_language.constraint.protein_structure.structure_confidence_constraint import (
+    _PAE_ON_REQUEST_TOOLS,
+    COMPOSITE_SUPPORTED_TOOLS,
     TOOL_AVAILABLE_METRICS,
     StructureBasedConstraintConfig,
     _predict_confidence_records,
@@ -274,7 +279,9 @@ class TestScoreCalculations:
 class TestToolDispatching:
     """Test that constraints correctly dispatch to different tools."""
 
-    @pytest.mark.parametrize("tool_name", ["esmfold", "alphafold3", "boltz2", "chai1", "opendde", "rf3"])
+    @pytest.mark.parametrize(
+        "tool_name", ["esmfold", "alphafold3", "boltz2", "chai1", "mol1", "opendde", "opendde_v2", "rf3"]
+    )
     def test_plddt_dispatches_to_correct_tool(self, protein_sequence, tool_name):
         """Test that pLDDT constraint dispatches to the specified tool."""
         proposals = [(protein_sequence,)]
@@ -299,12 +306,17 @@ class TestToolDispatching:
             assert call_args[1] == tool_name
 
     @pytest.mark.parametrize(
+        ("tool", "config_class"), [("opendde", OpenDDEConfig), ("opendde_v2", OpenDDEV2Config), ("mol1", Mol1Config)]
+    )
+    @pytest.mark.parametrize(
         ("constraint_fn", "expect_pae"),
         [(structure_pae_constraint, True), (structure_composite_constraint, True), (structure_plddt_constraint, False)],
     )
-    def test_opendde_requests_pae_matrix_only_when_needed(self, protein_sequence, constraint_fn, expect_pae):
-        """OpenDDE emits avg_pae only with include_pae_matrix, so PAE consumers turn it on."""
-        config = StructureBasedConstraintConfig(structure_tool="opendde")
+    def test_pae_on_request_tools_request_pae_matrix_only_when_needed(
+        self, protein_sequence, tool, config_class, constraint_fn, expect_pae
+    ):
+        """OpenDDE, OpenDDE-v2 and Mol-1 emit avg_pae only with include_pae_matrix, so PAE consumers turn it on."""
+        config = StructureBasedConstraintConfig(structure_tool=tool)
         with patch(
             "proto_language.constraint.protein_structure.structure_confidence_constraint.predict_structures"
         ) as mock_predict:
@@ -312,7 +324,35 @@ class TestToolDispatching:
                 [make_mock_structure(avg_plddt=0.9, ptm=0.8, iptm=0.7, avg_pae=5.0)]
             )
             constraint_fn([(protein_sequence,)], config)
-        assert mock_predict.call_args[0][2].include_pae_matrix is expect_pae
+        tool_name, tool_config = mock_predict.call_args[0][1:3]
+        assert tool_name == tool
+        assert type(tool_config) is config_class
+        assert tool_config.include_pae_matrix is expect_pae
+        assert not config.config_for_tool(tool).include_pae_matrix, "the constraint config itself is not mutated"
+
+    @pytest.mark.parametrize(
+        ("tool", "field", "config_class"),
+        [("mol1", "mol1_config", Mol1Config), ("opendde_v2", "opendde_v2_config", OpenDDEV2Config)],
+    )
+    def test_new_predictor_config_maps_to_its_proto_tools_class(self, tool, field, config_class):
+        """``structure_tool`` selects its own config field, which is the class ``predict_structures`` expects."""
+        config = StructureBasedConstraintConfig(structure_tool=tool, **{field: {"num_samples": 2, "seed": 3}})
+        assert config.tool_config is getattr(config, field)
+        assert type(config.tool_config) is config_class is SP_TOOL_MAP[tool]["config"]
+        assert (config.tool_config.num_samples, config.tool_config.seed) == (2, 3)
+
+    @pytest.mark.parametrize(
+        ("field", "wrong_config"),
+        [
+            ("mol1_config", OpenDDEV2Config()),
+            ("opendde_v2_config", Mol1Config()),
+            ("opendde_v2_config", OpenDDEConfig()),
+        ],
+    )
+    def test_new_predictor_config_rejects_another_tools_config(self, field, wrong_config):
+        """A config built for a different predictor is refused when the constraint config is built."""
+        with pytest.raises(ValidationError, match=field):
+            StructureBasedConstraintConfig(structure_tool=field.removesuffix("_config"), **{field: wrong_config})
 
     def test_rf3_composite_reads_its_metrics_without_a_pae_matrix(self, protein_sequence, protein_sequence_b):
         """RF3 always reports avg_pae and rejects include_pae_matrix, so its config passes through unchanged."""
@@ -583,6 +623,8 @@ class TestMetricAvailability:
         assert TOOL_AVAILABLE_METRICS["boltz2"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
         assert TOOL_AVAILABLE_METRICS["chai1"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
         assert TOOL_AVAILABLE_METRICS["alphafold2"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
+        assert TOOL_AVAILABLE_METRICS["mol1"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
+        assert TOOL_AVAILABLE_METRICS["opendde_v2"] == {"avg_plddt", "ptm", "iptm", "avg_pae"}
         assert TOOL_AVAILABLE_METRICS["alphafold2_binder"] == {
             "avg_plddt",
             "ptm",
@@ -591,6 +633,28 @@ class TestMetricAvailability:
             "iplddt",
             "ipae",
         }
+
+    @pytest.mark.parametrize("tool", ["mol1", "opendde", "opendde_v2"])
+    def test_metric_table_matches_proto_tools_metric_spec(self, tool):
+        """pLDDT, pTM and ipTM are always reported; avg_pae only with include_pae_matrix (proto-tools metric_spec)."""
+        spec = ToolRegistry.get(f"{tool.replace('_', '-')}-prediction").metrics_model.metric_spec
+        assert TOOL_AVAILABLE_METRICS[tool] <= set(spec)
+        assert {spec[metric]["availability"] for metric in ("avg_plddt", "ptm", "iptm")} == {"always"}
+        assert spec["avg_pae"]["availability"] == "when include_pae_matrix=True"
+        assert tool in COMPOSITE_SUPPORTED_TOOLS
+
+    def test_pae_on_request_tools_are_exactly_those_with_optional_avg_pae(self):
+        """Only predictors whose avg_pae needs include_pae_matrix get it turned on; the rest report it always."""
+        optional = {
+            tool
+            for tool in TOOL_AVAILABLE_METRICS
+            if tool in SP_TOOL_MAP
+            and ToolRegistry.get(f"{tool.replace('_', '-')}-prediction").metrics_model.metric_spec["avg_pae"][
+                "availability"
+            ]
+            == "when include_pae_matrix=True"
+        }
+        assert optional == _PAE_ON_REQUEST_TOOLS
 
 
 # ============================================================================
