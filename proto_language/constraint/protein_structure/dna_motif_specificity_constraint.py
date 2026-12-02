@@ -61,7 +61,7 @@ class _BaseDNAMotifSpecificityConfig(StructureBasedConstraintConfig):
             DNA chains exist (forward strand is typically 0).
         scoring_mode (Literal['cross_entropy', 'sliding_logprob']): Motif scoring mode
             (fixed-index cross-entropy or sliding-window log-prob).
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'opendde', 'rf3']): Structure-prediction tool (must be DNA-capable).
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): Structure-prediction tool (must be DNA-capable).
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -105,10 +105,12 @@ class _BaseDNAMotifSpecificityConfig(StructureBasedConstraintConfig):
         default="sliding_logprob",
         description="Motif scoring: fixed-index cross_entropy or sliding-window log-prob.",
     )
-    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "opendde", "rf3"] = ConfigField(
-        title="Structure Prediction Tool",
-        default="alphafold3",
-        description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
+    structure_tool: Literal["esmfold2", "alphafold3", "boltz2", "protenix", "mol1", "opendde", "opendde_v2", "rf3"] = (
+        ConfigField(
+            title="Structure Prediction Tool",
+            default="alphafold3",
+            description="Protein-DNA predictor; must model nucleic acids, e.g. esmfold2/alphafold3/boltz2/opendde.",
+        )
     )
 
     @field_validator("target_motif", mode="before")
@@ -180,7 +182,7 @@ class NAMPNNMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         dna_chain_label (int): Canonical DNA chain label for motif indexing (fwd strand typically 0).
         scoring_mode (Literal['cross_entropy', 'sliding_logprob']): Fixed-index cross-entropy or sliding log-prob.
         na_mpnn_config (NAMPNNSpecificityConfig): Tool config for na-mpnn-specificity predictions.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'opendde', 'rf3']): Structure-prediction tool (must be DNA-capable).
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): Structure-prediction tool (must be DNA-capable).
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -191,7 +193,9 @@ class NAMPNNMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
         alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
+        mol1_config (Mol1Config): Mol-1 config (used when structure_tool="mol1").
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        opendde_v2_config (OpenDDEV2Config): OpenDDE-v2 config (used when structure_tool="opendde_v2").
         rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
@@ -217,7 +221,7 @@ class DeepPBSMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         dna_chain_label (int): Canonical DNA chain label for motif indexing (fwd strand typically 0).
         scoring_mode (Literal['cross_entropy', 'sliding_logprob']): Fixed-index cross-entropy or sliding log-prob.
         deeppbs_config (DeepPBSSpecificityConfig): Tool config for deeppbs-specificity predictions.
-        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'opendde', 'rf3']): Structure-prediction tool (must be DNA-capable).
+        structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): Structure-prediction tool (must be DNA-capable).
         esmfold_config (ESMFoldConfig): Unused; ESMFold is protein-only.
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
@@ -228,7 +232,9 @@ class DeepPBSMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
         alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
+        mol1_config (Mol1Config): Mol-1 config (used when structure_tool="mol1").
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        opendde_v2_config (OpenDDEV2Config): OpenDDE-v2 config (used when structure_tool="opendde_v2").
         rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
     """
 
@@ -446,7 +452,9 @@ def _evaluate_motif_specificity(
         "alphafold3-prediction",
         "boltz2-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
         "na-mpnn-specificity",
     ],
@@ -498,7 +506,9 @@ def na_mpnn_motif_specificity_constraint(
         "alphafold3-prediction",
         "boltz2-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
         "deeppbs-specificity",
     ],

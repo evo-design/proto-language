@@ -2,7 +2,7 @@
 
 This module provides standardized configuration classes for constraints that
 use structure prediction tools (ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1,
-Protenix, OpenDDE, RF3, the general AlphaFold2 multimer predictor, and the
+Protenix, Mol-1, OpenDDE, OpenDDE-v2, RF3, the general AlphaFold2 multimer predictor, and the
 AlphaFold2 binder, hallucination and fixed-backbone design backends).
 """
 
@@ -16,7 +16,9 @@ from proto_tools import (
     Chai1Config,
     ESMFold2Config,
     ESMFoldConfig,
+    Mol1Config,
     OpenDDEConfig,
+    OpenDDEV2Config,
     ProtenixConfig,
     RF3Config,
     Structure,
@@ -66,14 +68,40 @@ AF2_DESIGN_TOOLS: tuple[str, ...] = ("alphafold2_hallucination", "alphafold2_fix
 # Predictors the AF2 binder backend's losses and interface metrics cannot come from.
 _AF2_BINDER_ONLY_REFUSALS: dict[str, str] = {
     **dict.fromkeys(
-        ("auto", "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"),
+        (
+            "auto",
+            "esmfold",
+            "esmfold2",
+            "alphafold3",
+            "boltz2",
+            "chai1",
+            "protenix",
+            "mol1",
+            "opendde",
+            "opendde_v2",
+            "rf3",
+            "alphafold2",
+        ),
         "cannot compute this quantity: only the AF2 binder backend (structure_tool='alphafold2_binder') does",
     ),
     **dict.fromkeys(AF2_DESIGN_TOOLS, "designs a single chain with no target, so it has no interface to score"),
 }
 # AF2 quantities no predictor computes; ``_refused_tool_reasons`` for the configs that also admit design backends.
 _AF2_ONLY_REFUSALS: dict[str, str] = dict.fromkeys(
-    ("auto", "esmfold", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"),
+    (
+        "auto",
+        "esmfold",
+        "esmfold2",
+        "alphafold3",
+        "boltz2",
+        "chai1",
+        "protenix",
+        "mol1",
+        "opendde",
+        "opendde_v2",
+        "rf3",
+        "alphafold2",
+    ),
     "cannot compute this quantity: only the AF2 design backends do",
 )
 # The fixbb catalog omits rg, NC and beta_strand (proto-tools alphafold2 README, "AlphaFold2 FixBB Gradient").
@@ -529,7 +557,9 @@ PredictorConfig = (
     | Boltz2Config
     | Chai1Config
     | ProtenixConfig
+    | Mol1Config
     | OpenDDEConfig
+    | OpenDDEV2Config
     | RF3Config
     | AlphaFold2Config
 )
@@ -566,14 +596,16 @@ class StructureBasedConstraintConfig(BaseConfig):
     the structure_tool field with a narrower Literal type.
 
     Attributes:
-        structure_tool (Literal['auto', 'esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3', 'alphafold2', 'alphafold2_binder', 'alphafold2_hallucination', 'alphafold2_fixbb']): Tool to use for structure prediction. Supported options:
+        structure_tool (Literal['auto', 'esmfold', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3', 'alphafold2', 'alphafold2_binder', 'alphafold2_hallucination', 'alphafold2_fixbb']): Tool to use for structure prediction. Supported options:
             - "esmfold": ESMFold (Meta AI)
             - "esmfold2": ESMFold2 (Biohub) — all-atom, complex-capable
             - "alphafold3": AlphaFold 3 (Google DeepMind)
             - "boltz2": Boltz2 (MIT)
             - "chai1": Chai-1 (Chai Discovery)
             - "protenix": Protenix (ByteDance)
+            - "mol1": Mol-1 (Molence Bio)
             - "opendde": OpenDDE
+            - "opendde_v2": OpenDDE-v2
             - "rf3": RoseTTAFold3 (IPD)
             - "alphafold2": AlphaFold2 general multimer structure predictor (forward-only)
             - "alphafold2_binder": AlphaFold2 binder-design backend (target + binder)
@@ -602,8 +634,14 @@ class StructureBasedConstraintConfig(BaseConfig):
         protenix_config (ProtenixConfig): Configuration for Protenix structure prediction.
             Used when ``structure_tool == "protenix"``.
 
+        mol1_config (Mol1Config): Configuration for Mol-1 structure prediction.
+            Used when ``structure_tool == "mol1"``.
+
         opendde_config (OpenDDEConfig): Configuration for OpenDDE structure prediction.
             Used when ``structure_tool == "opendde"``.
+
+        opendde_v2_config (OpenDDEV2Config): Configuration for OpenDDE-v2 structure prediction.
+            Used when ``structure_tool == "opendde_v2"``.
 
         rf3_config (RF3Config): Configuration for RF3 structure prediction.
             Used when ``structure_tool == "rf3"``.
@@ -635,7 +673,9 @@ class StructureBasedConstraintConfig(BaseConfig):
         "boltz2",
         "chai1",
         "protenix",
+        "mol1",
         "opendde",
+        "opendde_v2",
         "rf3",
         "alphafold2",
         "alphafold2_binder",
@@ -677,10 +717,20 @@ class StructureBasedConstraintConfig(BaseConfig):
         title="Protenix Configuration",
         description="Configuration for Protenix structure prediction.",
     )
+    mol1_config: Mol1Config = ConfigField(
+        default_factory=Mol1Config,
+        title="Mol-1 Configuration",
+        description="Configuration for Mol-1 structure prediction.",
+    )
     opendde_config: OpenDDEConfig = ConfigField(
         default_factory=OpenDDEConfig,
         title="OpenDDE Configuration",
         description="Configuration for OpenDDE structure prediction.",
+    )
+    opendde_v2_config: OpenDDEV2Config = ConfigField(
+        default_factory=OpenDDEV2Config,
+        title="OpenDDE-v2 Configuration",
+        description="Configuration for OpenDDE-v2 structure prediction.",
     )
     rf3_config: RF3Config = ConfigField(
         default_factory=RF3Config,
@@ -746,7 +796,9 @@ class StructureBasedConstraintConfig(BaseConfig):
             "boltz2": self.boltz2_config,
             "chai1": self.chai1_config,
             "protenix": self.protenix_config,
+            "mol1": self.mol1_config,
             "opendde": self.opendde_config,
+            "opendde_v2": self.opendde_v2_config,
             "rf3": self.rf3_config,
             "alphafold2": self.alphafold2_config,
             "alphafold2_binder": self.alphafold2_binder_config,
@@ -782,7 +834,9 @@ class AF2BinderStructureConstraintConfig(StructureBasedConstraintConfig):
         boltz2_config (Boltz2Config): Inherited; unused.
         chai1_config (Chai1Config): Inherited; unused.
         protenix_config (ProtenixConfig): Inherited; unused.
+        mol1_config (Mol1Config): Inherited; unused.
         opendde_config (OpenDDEConfig): Inherited; unused.
+        opendde_v2_config (OpenDDEV2Config): Inherited; unused.
         rf3_config (RF3Config): Inherited; unused.
         alphafold2_config (AlphaFold2Config): Inherited; unused.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder backend configuration
@@ -815,7 +869,9 @@ class AF2StructureConstraintConfig(StructureBasedConstraintConfig):
         boltz2_config (Boltz2Config): Inherited; unused.
         chai1_config (Chai1Config): Inherited; unused.
         protenix_config (ProtenixConfig): Inherited; unused.
+        mol1_config (Mol1Config): Inherited; unused.
         opendde_config (OpenDDEConfig): Inherited; unused.
+        opendde_v2_config (OpenDDEV2Config): Inherited; unused.
         rf3_config (RF3Config): Inherited; unused.
         alphafold2_config (AlphaFold2Config): Inherited; unused.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Binder backend configuration.
@@ -847,7 +903,9 @@ class AF2DeNovoStructureConstraintConfig(StructureBasedConstraintConfig):
         boltz2_config (Boltz2Config): Inherited; unused.
         chai1_config (Chai1Config): Inherited; unused.
         protenix_config (ProtenixConfig): Inherited; unused.
+        mol1_config (Mol1Config): Inherited; unused.
         opendde_config (OpenDDEConfig): Inherited; unused.
+        opendde_v2_config (OpenDDEV2Config): Inherited; unused.
         rf3_config (RF3Config): Inherited; unused.
         alphafold2_config (AlphaFold2Config): Inherited; unused.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Binder backend configuration.
@@ -882,7 +940,9 @@ class AF2ReferenceStructureConstraintConfig(StructureBasedConstraintConfig):
         boltz2_config (Boltz2Config): Inherited; unused.
         chai1_config (Chai1Config): Inherited; unused.
         protenix_config (ProtenixConfig): Inherited; unused.
+        mol1_config (Mol1Config): Inherited; unused.
         opendde_config (OpenDDEConfig): Inherited; unused.
+        opendde_v2_config (OpenDDEV2Config): Inherited; unused.
         rf3_config (RF3Config): Inherited; unused.
         alphafold2_config (AlphaFold2Config): Inherited; unused.
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Binder backend configuration.

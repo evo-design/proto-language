@@ -94,7 +94,9 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Unused; AF2 binder is protein-only.
         alphafold2_hallucination_config (AlphaFold2DesignStructureConfig): Unused; the AF2 design backends are protein-only.
         alphafold2_fixbb_config (AlphaFold2FixBBStructureConfig): Unused; the AF2 design backends are protein-only.
+        mol1_config (Mol1Config): Inherited; unused.
         opendde_config (OpenDDEConfig): Inherited; unused (OpenDDE emits no chain_pair_iptm).
+        opendde_v2_config (OpenDDEV2Config): Inherited; unused (OpenDDE-v2 emits no chain_pair_iptm).
         rf3_config (RF3Config): Inherited; unused (RF3 emits no chain_pair_iptm).
     """
 
