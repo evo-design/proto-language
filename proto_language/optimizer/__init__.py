@@ -14,11 +14,7 @@ from proto_language.optimizer.genetic_algorithm_optimizer import (
 )
 
 # Optimizers
-from proto_language.optimizer.gradient_optimizer import (
-    ConstraintWeightSchedule,
-    GradientOptimizer,
-    GradientOptimizerConfig,
-)
+from proto_language.optimizer.gradient_optimizer import GradientOptimizer, GradientOptimizerConfig
 from proto_language.optimizer.map_elites_optimizer import MAPElitesOptimizer, MAPElitesOptimizerConfig
 from proto_language.optimizer.mcmc_optimizer import MCMCOptimizer, MCMCOptimizerConfig
 from proto_language.optimizer.optimizer_registry import OptimizerRegistry, OptimizerSpec, optimizer
@@ -28,6 +24,7 @@ from proto_language.optimizer.rejection_sampling_optimizer import (
 )
 from proto_language.optimizer.surrogate_optimizer import SurrogateOptimizer, SurrogateOptimizerConfig
 from proto_language.utils.base import BaseOptimizerConfig
+from proto_language.utils.scheduling import ConstraintWeightSchedule
 
 __all__ = [
     # Registry and base
@@ -60,6 +57,7 @@ __all__ = [
     # Gradient Optimizer
     "GradientOptimizer",
     "GradientOptimizerConfig",
+    # Per-constraint weight schedules (gradient, MCMC, genetic algorithm, CMA-ES, MAP-Elites)
     "ConstraintWeightSchedule",
     # CMA-ES Optimizer
     "CMAESOptimizer",

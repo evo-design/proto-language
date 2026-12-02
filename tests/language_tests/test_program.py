@@ -15,11 +15,13 @@ from proto_language.core import (
     Construct,
     Generator,
     GeneratorInputType,
+    Optimizer,
     Program,
     Segment,
     Sequence,
     StagePromotionConfig,
 )
+from proto_language.core.program import _select_promoted
 from proto_language.generator import (
     ESM2Generator,
     ESM2GeneratorConfig,
@@ -1571,3 +1573,14 @@ class TestStagePromotion:
         assert promoted == ["AAAA", "GGGG"]
         program.run_stage(1)
         assert [s["sequence"] for s in optimizers[1]._initial_state["segments"][1]["result"]] == promoted
+
+    def test_hamming_compares_each_varying_segment(self):
+        """("AC", "G") and ("A", "CG") join to the same string, but segment by segment they differ at 3 of 4."""
+        pools = [
+            [Sequence(sequence=s, sequence_type="dna") for s in ("AC", "A")],
+            [Sequence(sequence=s, sequence_type="dna") for s in ("G", "CG")],
+        ]
+        keys = Optimizer._varying_keys(pools)
+        assert _select_promoted(keys, [0.0, 0.1], StagePromotionConfig(min_hamming=0.7)) == [0, 1]
+        # Control: a threshold above that distance drops the second candidate.
+        assert _select_promoted(keys, [0.0, 0.1], StagePromotionConfig(min_hamming=0.8)) == [0]

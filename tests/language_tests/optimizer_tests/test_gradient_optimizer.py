@@ -687,10 +687,10 @@ class TestWeightSchedules:
         assert logits is not None
         assert logits.min() > -50.0
 
-    def test_missing_label_warns_but_runs(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_missing_label_is_refused(self) -> None:
         seg = Segment(sequence="AA", sequence_type="protein")
-        with caplog.at_level("WARNING"):
-            opt = _make_optimizer(
+        with pytest.raises(ValueError, match=r"label 'missing' names no constraint; available: \['actual'\]"):
+            _make_optimizer(
                 seg,
                 _backward,
                 label="actual",
@@ -699,8 +699,6 @@ class TestWeightSchedules:
                     ConstraintWeightSchedule(constraint_label="missing", start_weight=0.0, end_weight=1.0)
                 ],
             )
-        assert any("missing" in r.message for r in caplog.records)
-        opt.run()
 
 
 class TestCompiledConstraints:

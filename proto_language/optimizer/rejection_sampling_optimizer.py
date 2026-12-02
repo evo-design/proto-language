@@ -34,6 +34,7 @@ import math
 from collections.abc import Callable
 from typing import Any, Literal, final
 
+from proto_tools import Mmseqs2ClusteringConfig
 from pydantic import model_validator
 
 from proto_language.core import (
@@ -127,6 +128,11 @@ class RejectionSamplingOptimizerConfig(PlateauStopConfig):
             every segment) in the results. A proposal identical to a retained result does not enter
             the top-k, so fewer than ``num_results`` are returned when too few distinct candidates pass.
 
+        diversity_clustering (Mmseqs2ClusteringConfig | None): Keep the best of each MMseqs2 cluster
+            first, as in ``Optimizer._best_per_cluster``, over the retained results plus each batch's
+            accepted proposals (ranked by energy or NSGA-II rank). One MMseqs2 call per batch, so
+            prefer a large ``proposal_batch_size``. None (default) disables it.
+
         verbose (bool): Print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
@@ -186,6 +192,11 @@ class RejectionSamplingOptimizerConfig(PlateauStopConfig):
         title="Unique Results",
         description="Keep one copy of each candidate (all segments compared) in the results; may return fewer.",
     )
+    diversity_clustering: Mmseqs2ClusteringConfig | None = ConfigField(
+        default=None,
+        title="Diversity Clustering",
+        description="MMseqs2 clustering; results keep the best of each cluster first. None disables it.",
+    )
 
     @model_validator(mode="after")
     def validate_params(self) -> "RejectionSamplingOptimizerConfig":
@@ -204,6 +215,7 @@ class RejectionSamplingOptimizerConfig(PlateauStopConfig):
     label="Rejection Sampling Optimizer",
     config=RejectionSamplingOptimizerConfig,
     description="Draws many independent candidates from the generators, scores each against the constraints, and keeps the lowest-energy designs. Stateless and fully parallel, with no iterative refinement between samples.",
+    tools_called=["mmseqs2-clustering"],
 )
 @final
 class RejectionSamplingOptimizer(Optimizer):
@@ -447,8 +459,13 @@ class RejectionSamplingOptimizer(Optimizer):
         for segment in self.segments:
             segment.result_sequences.pop()
 
-    def _update_results_nsga2(self, batch_size: int) -> None:
-        """Retain the top ``num_results`` of current results plus accepted proposals by NSGA-II rank."""
+    def _update_results_by_batch(self, batch_size: int) -> None:
+        """Retain the top ``num_results`` of current results plus accepted proposals.
+
+        Used by NSGA-II selection and by ``diversity_clustering``; energy selection without
+        clustering keeps its results by sorted insertion instead. With clustering, candidates are
+        ranked by NSGA-II rank or energy and the best of each cluster is kept first.
+        """
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         accepted = [i for i in range(batch_size) if self._proposal_outcomes[i] == "accepted"]
         if self.config.unique_results:
@@ -467,20 +484,33 @@ class RejectionSamplingOptimizer(Optimizer):
             for segment in self.segments
         ]
         energies = [*self._result_energies, *(self.energy_scores[i] for i in accepted)]
-        accepted_population = [[segment.proposal_sequences[i] for i in accepted] for segment in self.segments]
-        objectives = [
-            *self._result_objectives,
-            *extract_objective_vectors(
-                accepted_population, list(self.segments), self.constraints, "RejectionSamplingOptimizer"
-            ),
-        ]
-        survivors = set(nsga2_select_survivors(objectives, self.num_results))
-        ranked = [idx for idx in nsga2_ranked_indices(objectives, energies) if idx in survivors]
+        nsga2 = self.config.survivor_selection == "nsga2"
+        objectives: list[list[float]] = []
+        if nsga2:
+            accepted_population = [[segment.proposal_sequences[i] for i in accepted] for segment in self.segments]
+            objectives = [
+                *self._result_objectives,
+                *extract_objective_vectors(
+                    accepted_population, list(self.segments), self.constraints, "RejectionSamplingOptimizer"
+                ),
+            ]
+        if self.config.diversity_clustering is not None:
+            order = (
+                nsga2_ranked_indices(objectives, energies)
+                if nsga2
+                else sorted(range(len(energies)), key=energies.__getitem__)
+            )
+            ranked = self._best_per_cluster(pools, order, energies, self.num_results, self.config.diversity_clustering)
+        else:
+            assert nsga2  # noqa: S101 -- energy selection without clustering never calls this
+            survivors = set(nsga2_select_survivors(objectives, self.num_results))
+            ranked = [idx for idx in nsga2_ranked_indices(objectives, energies) if idx in survivors]
+        kept = set(ranked)
         for pool_idx, proposal_idx in enumerate(accepted, start=len(self._result_energies)):
-            if pool_idx not in survivors:
+            if pool_idx not in kept:
                 self._proposal_outcomes[proposal_idx] = DID_NOT_ENTER_TOP_K
         self._result_energies = [energies[i] for i in ranked]
-        self._result_objectives = [objectives[i] for i in ranked]
+        self._result_objectives = [objectives[i] for i in ranked] if nsga2 else []
         for segment, pool in zip(self.segments, pools, strict=True):
             segment.result_sequences = [pool[i] for i in ranked]
 
@@ -515,9 +545,9 @@ class RejectionSamplingOptimizer(Optimizer):
         self.score_energy()
 
         # 4. Update the sorted results list and classify outcomes
-        use_energy = self.config.survivor_selection == "energy"
+        use_energy = self.config.survivor_selection == "energy" and self.config.diversity_clustering is None
         if not use_energy:
-            self._update_results_nsga2(batch_size)
+            self._update_results_by_batch(batch_size)
         last_proposal_number = first_proposal_number - 1
         for proposal_idx in range(batch_size):
             proposal_number = first_proposal_number + proposal_idx

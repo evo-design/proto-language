@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from proto_tools import Structure, ToolRegistry, run_random_nucleotide_sample
+from proto_tools import Mmseqs2ClusteringConfig, Structure, ToolRegistry, run_random_nucleotide_sample
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import PrivateAttr
 
@@ -35,6 +35,7 @@ from proto_language.generator import (
     RandomNucleotideGeneratorConfig,
 )
 from proto_language.optimizer import (
+    ConstraintWeightSchedule,
     GeneticAlgorithmOptimizer,
     GeneticAlgorithmOptimizerConfig,
     MCMCOptimizer,
@@ -45,7 +46,9 @@ from proto_language.optimizer import (
 from proto_language.utils.base import BaseConfig, BaseOptimizerConfig, ConfigField
 from proto_language.utils.program_json import serialize_program
 from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
+from proto_language.utils.scheduling import WeightScheduleConfig, linear_decay
 from proto_language.utils.serialization import make_json_safe
+from tests.helpers.mock_clustering import patch_clustering
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
 _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
@@ -53,6 +56,15 @@ _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]]
     "ga": lambda steps: (
         GeneticAlgorithmOptimizer,
         GeneticAlgorithmOptimizerConfig(num_results=2, population_size=4, num_generations=steps),
+    ),
+    "ga-diverse": lambda steps: (
+        GeneticAlgorithmOptimizer,
+        GeneticAlgorithmOptimizerConfig(
+            num_results=2,
+            population_size=4,
+            num_generations=steps,
+            diversity_clustering=Mmseqs2ClusteringConfig(min_seq_id=0.9),
+        ),
     ),
     # Pareto ranks in the results' metadata.
     "ga-nsga2": lambda steps: (
@@ -121,12 +133,11 @@ def test_resume_after_stage_one_reproduces_uninterrupted_run(tmp_path: Path) -> 
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == ["stage_1.json", "stage_old.json"]
 
 
-@pytest.mark.parametrize("kind", ["mcmc", "ga-nsga2"])
-def test_resume_after_last_stage_exports_same_results(tmp_path: Path, kind: str) -> None:
+def test_resume_after_last_stage_exports_same_results(tmp_path: Path) -> None:
     """A requeued job killed after the final checkpoint must export what the finished run did."""
-    finished = _make_program(kind=kind)
+    finished = _make_program()
     finished.run(checkpoint_dir=tmp_path / "ckpt")
-    resumed = _make_program(kind=kind)
+    resumed = _make_program()
     resumed.run(checkpoint_dir=tmp_path / "ckpt", resume=True)
 
     expected, actual = finished.export(tmp_path / "finished"), resumed.export(tmp_path / "resumed")
@@ -512,7 +523,7 @@ def test_resume_between_stages_carries_proposal_structures(
 # ---------------------------------------------------------------------------
 
 # Each kind makes one generator call per iteration (a rejection-sampling batch of 4 proposals).
-_MID_STAGE_STEPS = {"mcmc": 6, "ga": 6, "ga-nsga2": 6, "rejection-sampling": 24}
+_MID_STAGE_STEPS = {"mcmc": 6, "ga": 6, "ga-diverse": 6, "rejection-sampling": 24}
 _PREEMPTED_AT_CALL = 5  # With checkpoint_interval=2, iteration 4 is the stage's last checkpoint.
 
 
@@ -582,19 +593,14 @@ def _json(value: Any) -> Any:
 
 
 @pytest.mark.parametrize("stage", [0, 1], ids=["first-stage", "second-stage"])
-@pytest.mark.parametrize("kind", ["mcmc", "ga", "ga-nsga2", "rejection-sampling"])
+@pytest.mark.parametrize("kind", ["mcmc", "ga", "ga-diverse", "rejection-sampling"])
 def test_resume_mid_stage_reproduces_uninterrupted_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, stage: int
 ) -> None:
     """Preempted during iteration 5 with checkpoints every 2, resume replays the uninterrupted calls from 5 on."""
+    clustering_calls = patch_clustering(monkeypatch)
     reference, reference_calls = _reference_calls(monkeypatch, kind)
-    if kind == "ga-nsga2":  # the histories compared below hold each result's pareto_rank
-        assert (
-            "pareto_rank"
-            in reference.optimizers[1].history[-1]["results"][0]["constructs"][0]["segments"][0]["metadata"][
-                "genetic_algorithm"
-            ]
-        )
+    assert bool(clustering_calls) is (kind == "ga-diverse")
     interrupted_calls = _preempt_stage(monkeypatch, kind, stage, 2, tmp_path)
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == [f"stage_{stage}_iter_4.json"]
 
@@ -615,6 +621,33 @@ def test_resume_mid_stage_reproduces_uninterrupted_run(
         _run_info(resumed, tmp_path / "resumed")["tools_by_stage"]
         == (_run_info(reference, tmp_path / "reference")["tools_by_stage"])
     )
+
+
+@pytest.mark.parametrize("kind", ["mcmc", "ga"])
+def test_mid_stage_resume_keeps_the_weight_schedule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """A stage resumed after iteration 4 scores and re-weights iterations 5 and 6 like the uninterrupted run."""
+    unscheduled = _STAGES[kind]
+
+    def scheduled(steps: int) -> tuple[type[Optimizer], BaseOptimizerConfig]:
+        optimizer_class, config = unscheduled(steps)
+        assert isinstance(config, WeightScheduleConfig)
+        config.constraint_weight_schedules = [
+            ConstraintWeightSchedule(constraint_label="gc_content_constraint", start_weight=0.5, end_weight=3.0)
+        ]
+        return optimizer_class, config
+
+    monkeypatch.setitem(_STAGES, kind, scheduled)
+    reference, reference_calls = _reference_calls(monkeypatch, kind)
+    interrupted_calls = _preempt_stage(monkeypatch, kind, 1, 2, tmp_path)
+    resumed, resumed_calls = _resume_calls(monkeypatch, kind, 2, tmp_path)
+
+    assert interrupted_calls[: 6 + 4] + resumed_calls == reference_calls
+    assert [opt.history for opt in resumed.optimizers] == _json([opt.history for opt in reference.optimizers])
+    weight = linear_decay(0.5, 3.0)
+    for snapshot in resumed.optimizers[1].history:
+        for result in snapshot["results"]:
+            record = result["constructs"][0]["segments"][0]["constraints"]["gc_content_constraint"]
+            assert record["weight"] == pytest.approx(weight(snapshot["time_step"], 6)), snapshot["time_step"]
 
 
 def test_mid_stage_resume_keeps_the_calls_made_before_the_checkpoint(

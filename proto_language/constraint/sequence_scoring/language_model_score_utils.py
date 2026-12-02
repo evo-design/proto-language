@@ -3,7 +3,8 @@
 Language-model constraints score a sequence by mean negative log-likelihood
 (NLL, lower is more natural) and report perplexity ``exp(NLL)``. These helpers
 apply the ``score_mode`` choice, build prefixed metadata, scale gradients for
-perplexity mode, and convert causal-LM scoring metrics into constraint outputs.
+perplexity mode, and convert scoring metrics that carry ``avg_log_likelihood``
+(causal-LM scorers and ``esm3-score``) into constraint outputs.
 
 Examples:
     >>> lm_score(0.0, "ppl")  # 1.0
@@ -126,7 +127,7 @@ def causal_lm_outputs(
     score_mode: ScoreMode,
     model_checkpoint: str,
 ) -> list[ConstraintOutput]:
-    """Convert causal-LM scoring metrics (``avg_log_likelihood`` per sequence) into outputs.
+    """Convert LM scoring metrics (``avg_log_likelihood`` per sequence) into outputs.
 
     Args:
         scores (Iterable[Metrics]): Per-sequence scoring metrics from a proto-tools scorer.

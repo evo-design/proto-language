@@ -59,7 +59,9 @@ TOOL_AVAILABLE_METRICS: dict[str, set[str]] = {
     "boltz2": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "chai1": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "protenix": {"avg_plddt", "ptm", "iptm", "avg_pae"},
+    "mol1": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "opendde": {"avg_plddt", "ptm", "iptm", "avg_pae"},
+    "opendde_v2": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "rf3": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "alphafold2": {"avg_plddt", "ptm", "iptm", "avg_pae"},
     "alphafold2_binder": {"avg_plddt", "ptm", "iptm", "avg_pae", "iplddt", "ipae"},
@@ -70,8 +72,24 @@ TOOL_AVAILABLE_METRICS: dict[str, set[str]] = {
 }
 COMPOSITE_REQUIRED_METRICS: frozenset[str] = frozenset({"avg_plddt", "iptm", "ptm", "avg_pae"})
 COMPOSITE_SUPPORTED_TOOLS: frozenset[str] = frozenset(
-    {"auto", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"}
+    {
+        "auto",
+        "esmfold2",
+        "alphafold3",
+        "boltz2",
+        "chai1",
+        "protenix",
+        "mol1",
+        "opendde",
+        "opendde_v2",
+        "rf3",
+        "alphafold2",
+    }
 )
+
+# Predictors that report ``avg_pae`` only with ``include_pae_matrix=True`` (OpenDDEMetrics, OpenDDEV2Metrics and
+# Mol1Metrics in proto-tools), so the PAE constraints turn it on for them.
+_PAE_ON_REQUEST_TOOLS: frozenset[str] = frozenset({"mol1", "opendde", "opendde_v2"})
 
 _NO_IPTM_REASON = "reports no ipTM: it folds a complex as one chain joined by a linker, and scores pTM only"
 _SINGLE_CHAIN_REASON = "designs a single chain, so it reports no ipTM"
@@ -83,14 +101,16 @@ class StructureIPTMConfig(StructureBasedConstraintConfig):
     ESMFold is refused when the config is built, since it reports no ipTM.
 
     Attributes:
-        structure_tool (Literal['auto', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3', 'alphafold2', 'alphafold2_binder']): Predictor reporting ipTM; "auto" resolves as on the base config.
+        structure_tool (Literal['auto', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3', 'alphafold2', 'alphafold2_binder']): Predictor reporting ipTM; "auto" resolves as on the base config.
         esmfold_config (ESMFoldConfig): Inherited; unused (ESMFold is refused).
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2" or "auto").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2", or "auto" with ligands).
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
+        mol1_config (Mol1Config): Mol-1 config (used when structure_tool="mol1").
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        opendde_v2_config (OpenDDEV2Config): OpenDDE-v2 config (used when structure_tool="opendde_v2").
         rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
         alphafold2_config (AlphaFold2Config): AlphaFold2 multimer config (used when structure_tool="alphafold2").
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): AF2 binder backend config (used when
@@ -111,7 +131,9 @@ class StructureIPTMConfig(StructureBasedConstraintConfig):
         "boltz2",
         "chai1",
         "protenix",
+        "mol1",
         "opendde",
+        "opendde_v2",
         "rf3",
         "alphafold2",
         "alphafold2_binder",
@@ -129,14 +151,16 @@ class StructureCompositeConfig(StructureBasedConstraintConfig):
     this forward confidence metric) are refused when the config is built.
 
     Attributes:
-        structure_tool (Literal['auto', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'opendde', 'rf3', 'alphafold2']): Predictor reporting all four metrics; "auto" resolves as on the base config.
+        structure_tool (Literal['auto', 'esmfold2', 'alphafold3', 'boltz2', 'chai1', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3', 'alphafold2']): Predictor reporting all four metrics; "auto" resolves as on the base config.
         esmfold_config (ESMFoldConfig): Inherited; unused (ESMFold is refused).
         esmfold2_config (ESMFold2Config): ESMFold2 config (used when structure_tool="esmfold2" or "auto").
         alphafold3_config (AlphaFold3Config): AlphaFold3 config (used when structure_tool="alphafold3").
         boltz2_config (Boltz2Config): Boltz2 config (used when structure_tool="boltz2", or "auto" with ligands).
         chai1_config (Chai1Config): Chai1 config (used when structure_tool="chai1").
         protenix_config (ProtenixConfig): Protenix config (used when structure_tool="protenix").
+        mol1_config (Mol1Config): Mol-1 config (used when structure_tool="mol1").
         opendde_config (OpenDDEConfig): OpenDDE config (used when structure_tool="opendde").
+        opendde_v2_config (OpenDDEV2Config): OpenDDE-v2 config (used when structure_tool="opendde_v2").
         rf3_config (RF3Config): RF3 config (used when structure_tool="rf3").
         alphafold2_config (AlphaFold2Config): AlphaFold2 multimer config (used when structure_tool="alphafold2").
         alphafold2_binder_config (AlphaFold2BinderStructureConfig): Inherited; unused (the AF2 binder
@@ -152,7 +176,17 @@ class StructureCompositeConfig(StructureBasedConstraintConfig):
     }
 
     structure_tool: Literal[
-        "auto", "esmfold2", "alphafold3", "boltz2", "chai1", "protenix", "opendde", "rf3", "alphafold2"
+        "auto",
+        "esmfold2",
+        "alphafold3",
+        "boltz2",
+        "chai1",
+        "protenix",
+        "mol1",
+        "opendde",
+        "opendde_v2",
+        "rf3",
+        "alphafold2",
     ] = ConfigField(
         title="Structure Prediction Tool",
         default="auto",
@@ -201,7 +235,8 @@ def _predict_confidence_records(
     ``precomputed_msas`` (one :class:`ComplexMSAs` per proposal) is forwarded to
     ``predict_structures``; chains omitted from a bundle's ``per_chain`` stay
     single-sequence. The AF2 binder path has its own MSA handling and rejects it.
-    ``needs_pae`` turns on OpenDDE's ``include_pae_matrix``, without which it omits ``avg_pae``.
+    ``needs_pae`` turns on ``include_pae_matrix`` for the predictors that omit ``avg_pae`` without it
+    (``_PAE_ON_REQUEST_TOOLS``).
     """
     if config.structure_tool == "alphafold2_binder":
         if precomputed_msas is not None:
@@ -249,7 +284,7 @@ def _predict_confidence_records(
 
     tool = resolve_structure_tool(config.structure_tool, complexes)
     tool_config = predictor_config(config.config_for_tool(tool))
-    if needs_pae and tool == "opendde":
+    if needs_pae and tool in _PAE_ON_REQUEST_TOOLS:
         tool_config = tool_config.model_copy(update={"include_pae_matrix": True})
     output = predict_structures(complexes, tool, tool_config, msas=precomputed_msas)
     return [
@@ -355,7 +390,9 @@ def _assemble_result(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
@@ -437,7 +474,9 @@ def structure_plddt_constraint(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
@@ -512,7 +551,9 @@ def structure_ptm_constraint(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
@@ -604,7 +645,9 @@ def structure_iptm_constraint(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
         "alphafold2-binder-gradient",
@@ -793,7 +836,9 @@ def structure_ipae_constraint(
         "boltz2-prediction",
         "chai1-prediction",
         "protenix-prediction",
+        "mol1-prediction",
         "opendde-prediction",
+        "opendde-v2-prediction",
         "rf3-prediction",
         "alphafold2-prediction",
     ],

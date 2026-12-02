@@ -145,6 +145,8 @@ Within a stage, `unique_results=True` on the rejection-sampling, genetic-algorit
 
 Under `survivor_selection="nsga2"` or `"nsga2-constrained"`, each GA result's `metadata["genetic_algorithm"]` holds `pareto_rank` (1 = non-dominated front of the current population) and `crowding_distance` (null at a front's ends); the export carries them in the `metadata.genetic_algorithm` column.
 
+For near-duplicates rather than exact copies, set `diversity_clustering=Mmseqs2ClusteringConfig(min_seq_id=0.9)` (from `proto_tools`) on the same three configs: wherever the results are selected, `mmseqs2-clustering` groups the candidates over the segments that vary, the best of each cluster is kept first, and remaining slots are filled with the next best only when there are fewer clusters than `num_results`. Promotion prunes those results in energy order, so the next stage receives a subset of the same per-cluster picks; `min_hamming` covers stages whose optimizer has no such option.
+
 ## Multi-Segment: Fixed Flanks + Variable Region
 
 See `examples/scripts/program_intron_design.py`.
@@ -188,6 +190,19 @@ optimizer = MCMCOptimizer(
 )
 program = Program(optimizers=[optimizer], num_results=1)
 program.run()
+```
+
+A constraint's weight can ramp over the steps of MCMC, GA, CMA-ES, MAP-Elites (fitness constraints) and
+gradient stages with `constraint_weight_schedules`, keyed by the constraint's `label` (an unknown label raises).
+Each step scores at its scheduled weight, and candidates kept from earlier steps are re-weighted from their
+recorded scores before they are compared with new proposals. A schedule whose weight changes cannot be combined
+with `plateau_patience`, and the GA needs `survivor_selection="energy"`:
+
+```python
+symmetry = Constraint(..., label="symmetry")
+MCMCOptimizerConfig(num_results=1, num_steps=5000, constraint_weight_schedules=[
+    ConstraintWeightSchedule(constraint_label="symmetry", start_weight=0.1, end_weight=2.0),  # linear ramp
+])
 ```
 
 ## Incremental Stage Execution

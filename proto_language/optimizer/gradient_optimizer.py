@@ -54,63 +54,16 @@ from proto_language.optimizer.constraint_compiler import (
 from proto_language.optimizer.constraint_compiler.esmfold_provider import pin_auto_structure_tool
 from proto_language.optimizer.optimizer_registry import optimizer
 from proto_language.utils import softmax
-from proto_language.utils.base import BaseConfig, ConfigField, PlateauStopConfig
+from proto_language.utils.base import BaseConfig, ConfigField
 from proto_language.utils.gradients import MERGERS, GradientMergerName, align_norms, normalize_gradient
 from proto_language.utils.ml_optimizers import ML_OPTIMIZERS, AdamConfig, MLOptimizerType
-from proto_language.utils.scheduling import SCHEDULES, Schedule, Scheduler
+from proto_language.utils.scheduling import SCHEDULES, ConstraintWeightSchedule, Scheduler, WeightScheduleConfig
 from proto_language.utils.sequence_matrices import SequenceLogitBiasConfig, build_sequence_logit_bias_matrix
 
 logger = logging.getLogger(__name__)
 
 
-class ConstraintWeightSchedule(BaseConfig):
-    """Per-step weight schedule keyed by ``Constraint.label``; overrides the static weight.
-
-    Note:
-        ``schedule="exponential"`` requires both ``start_weight`` and ``end_weight`` to be ``> 0``.
-        ``schedule="constant"`` uses ``start_weight`` only — ``end_weight`` is ignored.
-        Ramps use ``progress = step / num_steps`` with ``step`` starting at 1, so step 1 evaluates
-        to ``start + (end - start) / num_steps`` (not exactly ``start``); step ``num_steps`` is
-        exactly ``end``.
-
-    Attributes:
-        constraint_label (str): Label of the target constraint.
-        start_weight (float): Weight at step 1.
-        end_weight (float): Weight at final step (ignored when ``schedule="constant"``).
-        schedule (Scheduler): Interpolation between start and end.
-    """
-
-    constraint_label: str = ConfigField(
-        min_length=1,
-        title="Constraint Label",
-        description="Label of the constraint whose weight this schedule overrides.",
-    )
-    start_weight: float = ConfigField(
-        title="Start Weight",
-        ge=0.0,
-        description="Target weight near the first step; interpolating schedules reach this exactly only at step zero.",
-    )
-    end_weight: float = ConfigField(
-        title="End Weight",
-        ge=0.0,
-        description="Weight reached exactly at the final step. Ignored when the schedule is 'constant'.",
-    )
-    schedule: Scheduler = ConfigField(
-        default="linear",
-        title="Schedule",
-        description="Interpolation schedule between start_weight and end_weight.",
-    )
-
-    @model_validator(mode="after")
-    def _check_schedule_endpoints(self) -> "ConstraintWeightSchedule":
-        if self.schedule == "exponential" and min(self.start_weight, self.end_weight) <= 0.0:
-            raise ValueError("schedule='exponential' requires start_weight > 0 and end_weight > 0.")
-        if self.schedule == "hinge" and self.start_weight >= self.end_weight:
-            raise ValueError("schedule='hinge' requires start_weight < end_weight.")
-        return self
-
-
-class GradientOptimizerConfig(PlateauStopConfig):
+class GradientOptimizerConfig(WeightScheduleConfig):
     """Configuration for gradient-based sequence optimization.
 
     Each GradientOptimizer runs one mode (fixed or ramping soft, with optional
@@ -300,11 +253,6 @@ class GradientOptimizerConfig(PlateauStopConfig):
         title="Save Best",
         description="Return the lowest-loss result, not the last step; costs one extra gradient evaluation per stage.",
     )
-    constraint_weight_schedules: list[ConstraintWeightSchedule] | None = ConfigField(
-        default=None,
-        title="Constraint Weight Schedules",
-        description="Per-constraint weight schedules that override the constraint's static weight at each step.",
-    )
     gumbel_logit_init: bool = ConfigField(
         default=False,
         title="Gumbel Logit Init",
@@ -454,8 +402,7 @@ class GradientOptimizer(Optimizer):
     last step) the generator decodes logits, proposals sync to results, and a snapshot is saved.
 
     Per-constraint weights can ramp over steps via ``constraint_weight_schedules`` (a
-    ``ConstraintWeightSchedule`` keyed by ``Constraint.label``); unknown labels warn and are
-    ignored. With ``save_best=True`` (default) the lowest-loss logits per trajectory are restored
+    ``ConstraintWeightSchedule`` keyed by ``Constraint.label``); an unknown label raises. With ``save_best=True`` (default) the lowest-loss logits per trajectory are restored
     and re-decoded at the end instead of returning the final step. Constraints: single target
     segment only; exactly one ``PositionWeightGenerator``; every constraint must support gradient
     evaluation. Chain stages in a ``Program`` for multi-phase pipelines (logit-relaxation phase
@@ -574,14 +521,6 @@ class GradientOptimizer(Optimizer):
         self._softmax_schedule = SCHEDULES[config.softmax_schedule](config.temperature_start, config.temperature_end)
         self._lr_schedule = SCHEDULES[config.lr_schedule](config.temperature_start, config.temperature_end)
 
-        # Missing labels warn (not error) so presets remain portable across constraint sets.
-        known = {c.label for c in self._gradient_constraints}
-        self._weight_schedules: dict[str, Schedule] = {}
-        for e in config.constraint_weight_schedules or []:
-            if e.constraint_label in known:
-                self._weight_schedules[e.constraint_label] = SCHEDULES[e.schedule](e.start_weight, e.end_weight)
-            else:
-                logger.warning("Unknown weight-schedule label %r; ignored.", e.constraint_label)
         with pin_auto_structure_tool(self._gradient_constraints):
             self._gradient_providers: list[GradientProvider] = compile_gradient_providers(
                 self._gradient_constraints, self.target_segment
@@ -870,11 +809,6 @@ class GradientOptimizer(Optimizer):
             lr_scale = max(lr_scale, self.config.min_lr_scale)
             lr *= lr_scale
         return lr
-
-    def _effective_weight(self, constraint: Constraint, step: int) -> float:
-        """Return the weight for *constraint* at *step*, using any configured schedule."""
-        schedule = self._weight_schedules.get(constraint.label)
-        return schedule(step, self.config.num_steps) if schedule else constraint.weight
 
     def _sync_proposals_to_results(self) -> None:
         """1:1 copy proposals → results across all segments so snapshots aren't stale."""

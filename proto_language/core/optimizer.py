@@ -41,13 +41,15 @@ import math
 import random
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 from numpy.random import SeedSequence
+from proto_tools import Mmseqs2ClusteringConfig, Mmseqs2ClusteringInput, run_mmseqs2_clustering
 from proto_tools.utils.tool_cache import ToolCache, _program_tool_cache
 
 from proto_language.core.constraint import Constraint
@@ -63,6 +65,7 @@ from proto_language.utils.io import (
     to_fasta,
     write_results_folder,
 )
+from proto_language.utils.scheduling import SCHEDULES, Schedule, WeightScheduleConfig
 from proto_language.utils.serialization import (
     decode_floats,
     encode_floats,
@@ -222,6 +225,8 @@ class Optimizer(ABC):
         self._validate_optimizer()
         for generator in self.generators:
             generator._bind_constraints(self.constraints)
+        # After validation, which deduplicates the constraint labels the schedules are keyed by.
+        self._weight_schedules: dict[str, Schedule] = self._resolve_weight_schedules()
 
         if self.num_results is not None:
             self._resolve_num_results(self.num_results)
@@ -389,6 +394,112 @@ class Optimizer(ABC):
 
         self._clear_tool_cache()
 
+    def _resolve_weight_schedules(self) -> dict[str, Schedule]:
+        """Build the per-label weight schedules from ``config.constraint_weight_schedules``.
+
+        Returns:
+            dict[str, Schedule]: Schedule per scheduled constraint label; empty when the config
+                has no schedules (or no ``constraint_weight_schedules`` field).
+
+        Raises:
+            ValueError: If a label names no constraint of this optimizer, or names a filter
+                constraint, which has no weight.
+        """
+        if not isinstance(self.config, WeightScheduleConfig):
+            return {}
+        by_label = {c.label: c for c in self.constraints}
+        schedules: dict[str, Schedule] = {}
+        for entry in self.config.constraint_weight_schedules or []:
+            constraint = by_label.get(entry.constraint_label)
+            if constraint is None:
+                raise ValueError(
+                    f"{self.__class__.__name__} constraint_weight_schedules label {entry.constraint_label!r} "
+                    f"names no constraint; available: {sorted(by_label)}"
+                )
+            if constraint.threshold is not None:
+                raise ValueError(
+                    f"{self.__class__.__name__} constraint_weight_schedules label {entry.constraint_label!r} "
+                    "names a filter constraint, which has no weight"
+                )
+            schedules[entry.constraint_label] = SCHEDULES[entry.schedule](entry.start_weight, entry.end_weight)
+        return schedules
+
+    def _effective_weight(self, constraint: Constraint, step: int) -> float:
+        """Return the weight for *constraint* at *step*, using any configured schedule."""
+        schedule = self._weight_schedules.get(constraint.label)
+        return schedule(step, self.num_steps) if schedule else constraint.weight
+
+    @contextmanager
+    def _scheduled_weights(self, step: int) -> Iterator[None]:
+        """Run with each scheduled constraint's weight at ``step``; restore the static weights after.
+
+        Wrap a step's proposal generation and scoring in one block, so generators that read
+        constraint weights, ``Constraint.evaluate``, the compiled scoring groups and the
+        per-constraint metadata all use that step's weight. Keep snapshots and checkpoints outside
+        it: the checkpoint fingerprint records the static weights.
+
+        Args:
+            step (int): Step whose scheduled weights apply.
+        """
+        scheduled = [c for c in self.constraints if c.label in self._weight_schedules]
+        static = [c._weight for c in scheduled]
+        for constraint in scheduled:
+            constraint._weight = self._effective_weight(constraint, step)
+        try:
+            yield
+        finally:
+            for constraint, weight in zip(scheduled, static, strict=True):
+                constraint._weight = weight
+
+    def _reweight_energies(self, population: list[list[Sequence]], energies: list[float], step: int) -> list[float]:
+        """Shift energies scored at earlier steps to the weights scheduled for ``step``.
+
+        Candidates an optimizer keeps across steps were scored under an earlier step's weights.
+        Each scheduled term is recomputed from the raw ``score`` and the ``weight`` recorded in the
+        candidate's constraint metadata, without re-evaluating anything. That is exact because every
+        scorer sums ``weight x score`` terms: ``Constraint.evaluate`` and the compiled scoring groups
+        (AF2 binder/design losses are weighted sums of the per-term losses written to metadata).
+        The metadata's ``weight`` and ``weighted_score`` are updated, so the next shift and the
+        exported metadata start from the step's weight. Non-finite (filter-rejected or unscored)
+        energies are left as they are.
+
+        Args:
+            population (list[list[Sequence]]): Candidates per segment, parallel to ``self.segments``.
+            energies (list[float]): One energy per candidate.
+            step (int): Step whose weights the energies should reflect.
+
+        Returns:
+            list[float]: The shifted energies; ``energies`` itself when nothing is scheduled.
+
+        Raises:
+            RuntimeError: If a finite-energy candidate has no metadata for a scheduled constraint.
+        """
+        if not self._weight_schedules:
+            return energies
+        scheduled = [c for c in self.constraints if c.label in self._weight_schedules]
+        shifted = list(energies)
+        for i, energy in enumerate(energies):
+            if not math.isfinite(energy):
+                continue
+            for constraint in scheduled:
+                records = [
+                    record
+                    for segment, pool in zip(self.segments, population, strict=True)
+                    if any(segment is s for s in constraint.inputs)
+                    and (record := pool[i]._constraints_metadata.get(constraint.label)) is not None
+                ]
+                if not records:
+                    raise RuntimeError(
+                        f"{self.__class__.__name__}: candidate {i} has energy {energy} but no metadata for "
+                        f"scheduled constraint {constraint.label!r}, so its energy cannot follow the schedule."
+                    )
+                weight = self._effective_weight(constraint, step)
+                shifted[i] += (weight - float(records[0]["weight"])) * float(records[0]["score"])
+                for record in records:
+                    record["weight"] = weight
+                    record["weighted_score"] = float(record["score"]) * weight
+        return shifted
+
     def _score_distinct_proposals(self, group_size: int | None = None) -> None:
         """Score each distinct proposal once, then copy its results to the duplicates.
 
@@ -467,14 +578,34 @@ class Optimizer(ABC):
         """
         return list(zip(*([seq.sequence for seq in pool] for pool in pools), strict=True))
 
+    @staticmethod
+    def _varying_keys(pools: list[list[Sequence]]) -> list[tuple[str, ...]]:
+        """Key each candidate by its sequence in every segment that varies across ``pools``.
+
+        Fixed segments never tell candidates apart, so they are left out (stage promotion's
+        ``min_hamming`` and ``diversity_clustering`` compare these keys). A key keeps one entry per
+        segment, so ``("AB", "C")`` and ``("A", "BC")`` stay distinct.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+
+        Returns:
+            list[tuple[str, ...]]: One key per candidate; all ``()`` when no segment varies.
+
+        Examples:
+            >>> Optimizer._varying_keys([[Sequence("AC"), Sequence("AC")], [Sequence("G"), Sequence("T")]])
+            >>> # [('G',), ('T',)]
+        """
+        varying = [pool for pool in pools if len({seq.sequence for seq in pool}) > 1]
+        return [tuple(pool[idx].sequence for pool in varying) for idx in range(len(pools[0]))]
+
     @classmethod
-    def _first_distinct(cls, pools: list[list[Sequence]], order: list[int], limit: int | None = None) -> list[int]:
+    def _first_distinct(cls, pools: list[list[Sequence]], order: list[int]) -> list[int]:
         """Walk ``order`` and keep each candidate whose key no earlier kept candidate shares.
 
         Args:
             pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
             order (list[int]): Candidate indices, best first.
-            limit (int | None): Stop once this many are kept; None keeps every distinct candidate.
 
         Returns:
             list[int]: The kept indices, in ``order``'s order.
@@ -486,12 +617,77 @@ class Optimizer(ABC):
         seen: set[tuple[str, ...]] = set()
         kept: list[int] = []
         for idx in order:
-            if limit is not None and len(kept) == limit:
-                break
             if keys[idx] not in seen:
                 seen.add(keys[idx])
                 kept.append(idx)
         return kept
+
+    @staticmethod
+    def _best_per_cluster(
+        pools: list[list[Sequence]],
+        order: list[int],
+        energies: list[float],
+        limit: int,
+        clustering: Mmseqs2ClusteringConfig,
+    ) -> list[int]:
+        """Pick up to ``limit`` candidates from ``order``: the best of each MMseqs2 cluster, then the next best.
+
+        This is the ``diversity_clustering`` selection of the rejection-sampling, genetic-algorithm
+        and surrogate optimizers. Candidates are keyed by ``_varying_keys`` and each distinct key is
+        clustered by ``mmseqs2-clustering`` as its segments' sequences joined. The first candidate
+        of each cluster in ``order`` is kept; when there are fewer clusters than ``limit``, the
+        remaining candidates fill the free slots in ``order``'s order, so near-duplicates return
+        only when too few clusters exist. Candidates with a non-finite energy (filter failures) are
+        not clustered: they fill only the slots the finite ones leave, so a lone failure never takes
+        a valid candidate's place. Set ``clustering.min_seq_id`` to the identity at which results
+        count as near-duplicates; the wrapper default 0.6 groups whole families.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+            order (list[int]): Candidate indices, best first.
+            energies (list[float]): Energy of every candidate, indexed like ``pools``.
+            limit (int): Maximum number of candidates kept.
+            clustering (Mmseqs2ClusteringConfig): Settings for ``mmseqs2-clustering`` (``min_seq_id``,
+                ``coverage``, ...).
+
+        Returns:
+            list[int]: The kept indices, in ``order``'s order.
+
+        Raises:
+            ValueError: If the varying segments mix sequence types or hold a ligand.
+
+        Examples:
+            >>> pools = [[Sequence(s, "protein") for s in ["MKTAYIAK", "MKTAYIAR", "WWPPGGHH"]]]
+            >>> energies = [0.1, 0.2, 0.3]
+            >>> Optimizer._best_per_cluster(
+            ...     pools, [0, 1, 2], energies, 2, Mmseqs2ClusteringConfig(min_seq_id=0.8)
+            ... )  # [0, 2]
+        """
+        varying = [pool for pool in pools if len({seq.sequence for seq in pool}) > 1]
+        types = {pool[0].sequence_type for pool in varying}
+        if len(types) > 1 or "ligand" in types:
+            raise ValueError(
+                f"diversity_clustering needs one dna, rna or protein sequence type over varying segments: {sorted(types)}"
+            )
+        keys = Optimizer._varying_keys(pools)
+        feasible = [idx for idx in order if math.isfinite(energies[idx])]
+        infeasible = [idx for idx in order if not math.isfinite(energies[idx])]
+        distinct = list(dict.fromkeys(keys[idx] for idx in feasible))
+        cluster_of = dict.fromkeys(distinct, "")
+        if len(distinct) > 1:
+            inputs = Mmseqs2ClusteringInput(input_sequences=["".join(key) for key in distinct])
+            output = run_mmseqs2_clustering(inputs, clustering)
+            cluster_of.update(zip(distinct, (result.cluster_id for result in output.results), strict=True))
+        seen: set[str] = set()
+        best: list[int] = []
+        rest: list[int] = []
+        for idx in feasible:
+            cluster = cluster_of[keys[idx]]
+            (rest if cluster in seen else best).append(idx)
+            seen.add(cluster)
+        logger.debug(f"diversity_clustering: {len(feasible)} finite candidates in {len(seen)} clusters")
+        kept = set((best + rest + infeasible)[:limit])
+        return [idx for idx in order if idx in kept]
 
     def _format_filter_summary(self) -> str | None:
         """Format filter pass/fail summary from the last score_energy call."""
