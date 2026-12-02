@@ -125,11 +125,19 @@ class TestVinaAffinityConstraint:
             vina_affinity_constraint(_proposal(temp_pdb_file), config)
         mock_run.assert_not_called()
 
-    def test_multi_molecule_ligand_file_raises(self, temp_pdb_file, tmp_path) -> None:
-        """The constraint docks one ligand, so a file holding several molecules is rejected."""
+    def test_single_molecule_ligand_file_is_read_into_its_smiles(self, temp_pdb_file, tmp_path) -> None:
+        """A one-molecule file is resolved once at config time and docked as that SMILES."""
+        smi = tmp_path / "ligand.smi"
+        smi.write_text("Oc1ccccc1 phenol\n")
+        config = VinaAffinityConfig(ligand=str(smi), search_box=_BOX)
+        assert config.ligand == "Oc1ccccc1"
+        with patch(_PATCH, return_value=_output(-8.0)) as mock_run:
+            vina_affinity_constraint(_proposal(temp_pdb_file), config)
+        assert [ligand.smiles for ligand in mock_run.call_args.args[0].ligands] == ["Oc1ccccc1"]
+
+    def test_multi_molecule_ligand_file_is_a_config_error(self, tmp_path) -> None:
+        """The constraint docks one ligand, so a file holding several molecules fails at config time."""
         smi = tmp_path / "ligands.smi"
         smi.write_text("Oc1ccccc1 phenol\nCCO ethanol\n")
-        config = VinaAffinityConfig(ligand=str(smi), search_box=_BOX)
-        with patch(_PATCH) as mock_run, pytest.raises(ValueError, match="holds 2 molecules"):
-            vina_affinity_constraint(_proposal(temp_pdb_file), config)
-        mock_run.assert_not_called()
+        with pytest.raises(ValueError, match="holds 2 molecules"):
+            VinaAffinityConfig(ligand=str(smi), search_box=_BOX)

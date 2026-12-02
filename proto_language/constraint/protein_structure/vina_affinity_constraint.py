@@ -24,6 +24,7 @@ Examples:
 """
 
 from proto_tools import (
+    Fragment,
     Structure,
     VinaDockingConfig,
     VinaDockingInput,
@@ -31,6 +32,9 @@ from proto_tools import (
     VinaSearchBox,
     run_vina_docking,
 )
+from proto_tools.entities.ligands.ligands import read_ligand_file_smiles
+from proto_tools.utils.file_inputs import LIGAND_FILES
+from pydantic import field_validator
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.structure_preparation import (
@@ -46,9 +50,9 @@ class VinaAffinityConfig(BaseConfig):
     """Configuration for the AutoDock Vina docking-affinity constraint.
 
     Attributes:
-        ligand (str): Ligand to dock: a SMILES string, or a path to a ``.smi``/``.sdf`` file
-            (optionally gzipped) holding exactly one molecule. Encode protonation and
-            stereochemistry explicitly; Vina docks the graph as given.
+        ligand (str): Ligand SMILES to dock. A path to a ``.smi``/``.sdf`` file (optionally
+            gzipped) holding exactly one molecule is read into its SMILES at config time.
+            Encode protonation and stereochemistry explicitly; Vina docks the graph as given.
         search_box (VinaSearchBox | VinaReferenceLigandBox): Explicit box (center and size in
             angstroms) or a box padded around a reference ligand, in the prepared structures'
             coordinate frame.
@@ -64,7 +68,7 @@ class VinaAffinityConfig(BaseConfig):
 
     ligand: str = ConfigField(
         title="Ligand",
-        description="Ligand SMILES, or a path to a .smi/.sdf file holding one molecule.",
+        description="Ligand SMILES, or a path to a .smi/.sdf file holding one molecule (read into its SMILES).",
     )
     search_box: VinaSearchBox | VinaReferenceLigandBox = ConfigField(
         title="Search Box",
@@ -91,6 +95,18 @@ class VinaAffinityConfig(BaseConfig):
         title="Structure Preparation",
         description="How to obtain each proposal's receptor; must share the search box's frame.",
     )
+
+    @field_validator("ligand")
+    @classmethod
+    def _resolve_ligand(cls, value: str) -> str:
+        """Read a ligand file into its one molecule's SMILES, so every proposal docks the same graph."""
+        path = LIGAND_FILES.resolve(value)
+        if path is None:
+            return value
+        smiles = read_ligand_file_smiles(path)
+        if len(smiles) != 1:
+            raise ValueError(f"vina-affinity: ligand file {value!r} holds {len(smiles)} molecules, expected 1.")
+        return smiles[0]
 
 
 @constraint(
@@ -122,8 +138,8 @@ def vina_affinity_constraint(
             ``vina_seed``.
 
     Raises:
-        ValueError: If the ligand input holds other than one molecule, the search box
-            encloses no atom of a prepared structure, or Vina returns no pose.
+        ValueError: If the search box encloses no atom of a prepared structure, or Vina
+            returns no pose.
 
     Examples:
         >>> from proto_language.core import Sequence
@@ -137,14 +153,8 @@ def vina_affinity_constraint(
     results = []
     for structure in structures:
         inputs = VinaDockingInput(
-            receptor=structure,
-            ligands=[config.ligand],  # type: ignore[list-item]  # coerced to Fragment(s) by the tool
-            search_box=config.search_box,
+            receptor=structure, ligands=[Fragment(smiles=config.ligand)], search_box=config.search_box
         )
-        if len(inputs.ligands) != 1:
-            raise ValueError(
-                f"vina-affinity: ligand {config.ligand!r} holds {len(inputs.ligands)} molecules, expected 1."
-            )
         _require_atoms_in_box(structure, inputs.resolved_search_box())
         output = run_vina_docking(inputs, config.vina_config)
         poses = output.results[0].poses
