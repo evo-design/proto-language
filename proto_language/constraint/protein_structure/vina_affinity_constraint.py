@@ -7,12 +7,21 @@ better). The score rises linearly from 0.0 at ``target_affinity`` to 1.0 at
 predicted affinity. Vina scores rank poses within one receptor, ligand, box and scoring setup;
 they are not calibrated binding free energies.
 
+Unlike ``boltz2-affinity``, which takes the ligand as a ``ligand`` Segment and predicts the
+complex, the ligand here is config: Vina docks into a given receptor rather than co-folding, so
+the ligand is fixed across proposals, can come from a ``.smi``/``.sdf`` file, and stays out of
+the chains ``structure_preparation`` builds. A path is read once at config time.
+
 The receptor comes from ``structure_preparation``, as in ``metal3d-probability``. The search
 box is fixed in the configured coordinate frame, so the prepared structures must share it: a
 scaffold-based mode (``fampnn_pack_from_scaffold`` or ``ligandmpnn_pack_from_scaffold``) threads
 each sequence onto the scaffold the box was defined on, and ``proposal_structure`` fits when
 proposals carry structures in that frame (e.g. from a fixed-backbone redesign). Structures
 predicted de novo sit in arbitrary frames; a box that encloses no receptor atom raises.
+Threading keeps the scaffold's HETATM records, so strip waters and co-crystal ligands from it
+or set ``vina_config.allow_bad_residues=True``, or Vina rejects the receptor. The
+``configured_structure`` mode docks into the same receptor for every proposal, so the score
+does not depend on the sequence.
 
 Examples:
     >>> from proto_language.constraint import ConstraintRegistry
