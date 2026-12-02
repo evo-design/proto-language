@@ -1,14 +1,11 @@
-"""Keep development-repository wiring confined to the files the public release rewrites.
+"""Keep development-repository names out of the public repository.
 
-This repository is the private development copy (``proto-bio/proto-language-dev``), and it pins
-and installs the private ``proto-bio/proto-tools-dev``. The public ``evo-design/proto-language``
-is produced from it by rewriting, by hand, the handful of files that name the private repos (the
-submodule URL, the ``proto_tools`` dependency, the CI token steps, and the notes that explain
-them). ``_ALLOWED_FILES`` is that handful: it is the checklist of what the public release must
-rewrite. Any other tracked file that names a dev repo would ship the private wiring publicly (or
-break there), so it fails here instead. Keep the allowlist exact: add a file only when it must
-name the dev repos and the release process rewrites it, and delete an entry once the file no
-longer needs to.
+This is the public ``evo-design/proto-language``. It pins and installs the public
+``evo-design/proto-tools``. It is synced from a private development copy whose submodule URL,
+``proto_tools`` dependency, CI token steps, and dev notes name the private repos; the sync
+rewrites those files to the public names. ``_ALLOWED_FILES`` therefore holds only this test,
+which must name the markers it searches for. Any other tracked file that names a dev repo
+would point public users at a private repo, so it fails here.
 """
 
 import subprocess
@@ -35,13 +32,6 @@ _DEV_MARKERS = ("proto-tools-dev", "proto-language-dev", "proto-bio/")
 
 # File -> why it may name the development repositories.
 _ALLOWED_FILES = {
-    ".gitmodules": "submodule URL of the private proto-tools-dev repo",
-    "pyproject.toml": "proto_tools git dependency on proto-tools-dev@main",
-    ".github/workflows/checks.yml": "git credential for the private proto_tools dependency",
-    ".github/workflows/integration-tests.yml": "git credential for the private proto_tools dependency",
-    ".github/workflows/unit-tests.yml": "git credential for the private proto_tools dependency",
-    ".github/workflows/submodule-check.yml": "compares the pin against proto-tools-dev@main",
-    "notes/dev.md": "documents the private submodule, its CI token, and the submodule check",
     "tests/test_production_identity.py": "defines the markers this test searches for",
 }
 

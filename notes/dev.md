@@ -58,7 +58,7 @@ Set once per clone to auto-recurse on every `git pull`:
 git config submodule.recurse true
 ```
 
-`proto-bio/proto-tools-dev` is private, so every workflow that checks out the submodule passes a `CI_SUBMODULE_ACCESS` PAT to `actions/checkout`, and every workflow that installs the package configures the same token as a git credential first — `pyproject.toml` declares `proto_tools` as a `git+https` dependency on that private repo, which pip cannot fetch anonymously. The PAT (fine-grained or `repo`-scoped classic) needs access to both `proto-bio/proto-language-dev` and `proto-bio/proto-tools-dev`, and is stored under `Settings → Secrets and variables → Actions`.
+`evo-design/proto-tools` is public, so workflows check out the submodule and install the `proto_tools` git dependency declared in `pyproject.toml` without credentials.
 
 ## Type Checking
 
@@ -126,7 +126,7 @@ Exit code is `0` on pass, `1` on errors. The script's module docstring is the ca
 |---|---|---|
 | `unit-tests.yml` | non-draft PR + manual `workflow_dispatch` | `pytest --cpu-only --no-envs -q --override-ini="log_cli=false" --cov --cov-report=term-missing` |
 | `checks.yml` | non-draft PR | Three parallel jobs: `ruff check` + `ruff format --check`; `mypy proto_language/`; `python .github/scripts/validate_exports.py --verbose` |
-| `submodule-check.yml` | non-draft PR | Fails when the pinned `proto-tools` SHA differs from `proto-bio/proto-tools-dev@main`; fix with `git submodule update --remote proto-tools` and commit |
+| `submodule-check.yml` | non-draft PR | Fails when the pinned `proto-tools` SHA differs from `evo-design/proto-tools@main`; fix with `git submodule update --remote proto-tools` and commit |
 | `integration-tests.yml` | scheduled (daily 06:00 UTC) + `workflow_dispatch` + PRs labelled `run-integration` (on labelling and each later push) | Restore the `~/.proto/.micromamba` cache; install MAFFT; `pytest --integration --cpu-only -v --random-order` |
 | `claude.yml` | `@claude` in issue/PR/review comment | Code review or scoped question response |
 

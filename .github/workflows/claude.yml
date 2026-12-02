@@ -33,7 +33,6 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
-          token: ${{ secrets.CI_SUBMODULE_ACCESS }}
       - uses: anthropics/claude-code-action@v1
         id: claude
         with:
