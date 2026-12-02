@@ -35,6 +35,7 @@ from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.dna_binding_structure_helper import resolve_structure_paths
 from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
 from proto_language.core import ConstraintOutput, Sequence
+from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import ConfigField
 
 logger = logging.getLogger(__name__)
@@ -57,8 +58,9 @@ class _BaseDNAMotifSpecificityConfig(StructureBasedConstraintConfig):
             (cross-entropy margin in cross_entropy mode; log-prob scale in sliding_logprob mode).
             The default (1.0) suits the default sliding_logprob mode; for cross_entropy, where
             the advantage is bounded in [0, 1], set a smaller value (e.g. ~0.2).
-        dna_chain_label (int): Canonical DNA chain label for motif indexing when multiple
-            DNA chains exist (forward strand is typically 0).
+        dna_chain_label (int): Index of the DNA chain the motif is read on, counting the
+            candidate's DNA chains in order (0 is the first DNA chain, even behind a protein
+            chain); ``dna_indices`` index that strand's bases.
         scoring_mode (Literal['cross_entropy', 'sliding_logprob']): Motif scoring mode
             (fixed-index cross-entropy or sliding-window log-prob).
         structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): Structure-prediction tool (must be DNA-capable).
@@ -98,7 +100,7 @@ class _BaseDNAMotifSpecificityConfig(StructureBasedConstraintConfig):
         title="DNA Chain Label",
         default=0,
         ge=0,
-        description="Canonical DNA chain label for motif indexing when multiple DNA chains exist (fwd strand 0).",
+        description="Index of the DNA chain the motif is read on, among the DNA chains in order (0 = first).",
     )
     scoring_mode: Literal["cross_entropy", "sliding_logprob"] = ConfigField(
         title="Scoring Mode",
@@ -179,7 +181,7 @@ class NAMPNNMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
             (cross-entropy margin in cross_entropy mode; log-prob scale in sliding_logprob mode).
             The default (1.0) suits the default sliding_logprob mode; for cross_entropy, where
             the advantage is bounded in [0, 1], set a smaller value (e.g. ~0.2).
-        dna_chain_label (int): Canonical DNA chain label for motif indexing (fwd strand typically 0).
+        dna_chain_label (int): Index of the DNA chain the motif is read on, among the DNA chains (0 = first).
         scoring_mode (Literal['cross_entropy', 'sliding_logprob']): Fixed-index cross-entropy or sliding log-prob.
         na_mpnn_config (NAMPNNSpecificityConfig): Tool config for na-mpnn-specificity predictions.
         structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): Structure-prediction tool (must be DNA-capable).
@@ -218,7 +220,7 @@ class DeepPBSMotifSpecificityConfig(_BaseDNAMotifSpecificityConfig):
             (cross-entropy margin in cross_entropy mode; log-prob scale in sliding_logprob mode).
             The default (1.0) suits the default sliding_logprob mode; for cross_entropy, where
             the advantage is bounded in [0, 1], set a smaller value (e.g. ~0.2).
-        dna_chain_label (int): Canonical DNA chain label for motif indexing (fwd strand typically 0).
+        dna_chain_label (int): Index of the DNA chain the motif is read on, among the DNA chains (0 = first).
         scoring_mode (Literal['cross_entropy', 'sliding_logprob']): Fixed-index cross-entropy or sliding log-prob.
         deeppbs_config (DeepPBSSpecificityConfig): Tool config for deeppbs-specificity predictions.
         structure_tool (Literal['esmfold2', 'alphafold3', 'boltz2', 'protenix', 'mol1', 'opendde', 'opendde_v2', 'rf3']): Structure-prediction tool (must be DNA-capable).
@@ -339,6 +341,102 @@ def _to_ppm_matrix(predicted_ppm: list[list[float]]) -> np.ndarray:
     return np.asarray(matrix / row_sum, dtype=np.float64)
 
 
+def _strand_rows(chain_rows: np.ndarray, true_sequence: list[int], strand: str) -> dict[int, int] | str:
+    """Map each ``strand`` position NA-MPNN kept to its PPM row.
+
+    NA-MPNN can drop terminal nucleotides, so a chain's rows read a contiguous stretch of its
+    strand, located by the structure's own bases. A stretch found nowhere, or twice, is an error.
+    """
+    read = "".join("ACGT"[true_sequence[row]] for row in chain_rows)
+    start = strand.find(read)
+    if not read or start < 0 or strand.find(read, start + 1) >= 0:
+        return f"the bases NA-MPNN read ({read!r}) are not one stretch of the strand {strand!r}"
+    return {start + offset: int(row) for offset, row in enumerate(chain_rows)}
+
+
+def _selected_strand_rows(
+    chain_labels: np.ndarray, true_sequence: list[int], strands: list[str], dna_chain_label: int
+) -> dict[int, int] | str:
+    """Map each position of DNA chain ``dna_chain_label`` that the tool kept to its PPM row.
+
+    The tool returns DNA rows only, labelled by chain order in the complex (a protein first
+    shifts them), so the DNA chains are counted in order: ``dna_chain_label`` 0 is the first.
+
+    Args:
+        chain_labels (np.ndarray): Chain label per PPM row.
+        true_sequence (list[int]): The structure's base per PPM row, as A/C/G/T indices.
+        strands (list[str]): The candidate's DNA strands, in complex order.
+        dna_chain_label (int): Index of the selected strand in ``strands``.
+
+    Returns:
+        dict[int, int] | str: Strand position to PPM row, or why the rows cannot be located.
+    """
+    chains = np.unique(chain_labels)
+    if len(chains) != len(strands):
+        return f"the tool read {len(chains)} DNA chains for {len(strands)} DNA inputs"
+    rows = np.flatnonzero(chain_labels == chains[dna_chain_label])
+    return _strand_rows(rows, true_sequence, strands[dna_chain_label])
+
+
+def _dna_strands(candidate: tuple[Sequence, ...], dna_chain_label: int, motif_len: int) -> list[str]:
+    """The candidate's DNA strands in order, checked against ``dna_chain_label`` and the motif length.
+
+    Args:
+        candidate (tuple[Sequence, ...]): One candidate's chains, in complex order.
+        dna_chain_label (int): Index of the selected DNA chain among the DNA chains.
+        motif_len (int): Length of the target motif.
+
+    Returns:
+        list[str]: The upper-cased DNA strands.
+
+    Raises:
+        ValueError: If the candidate has no DNA chain ``dna_chain_label``, or it is shorter
+            than the motif; either is wrong for the whole config.
+    """
+    strands = [seq.sequence.upper() for seq in candidate if seq.sequence_type == "dna"]
+    if dna_chain_label >= len(strands):
+        raise ValueError(f"dna_chain_label={dna_chain_label} but the candidate has {len(strands)} DNA chains")
+    if len(strands[dna_chain_label]) < motif_len:
+        raise ValueError(
+            f"target_motif is longer than the {len(strands[dna_chain_label])} bases of DNA chain {dna_chain_label}"
+        )
+    return strands
+
+
+def _motif_rows(
+    result: Any, strands: list[str], dna_chain_label: int, motif_len: int, dna_indices: list[int] | None = None
+) -> list[int] | str:
+    """PPM rows the motif is scored on: those at ``dna_indices`` when given, else the whole strand.
+
+    Args:
+        result (Any): One specificity tool result (NA-MPNN or DeepPBS).
+        strands (list[str]): The candidate's DNA strands, in complex order.
+        dna_chain_label (int): Index of the selected strand in ``strands``.
+        motif_len (int): Length of the target motif.
+        dna_indices (list[int] | None): Strand positions to read, for fixed-index scoring.
+
+    Returns:
+        list[int] | str: The PPM rows in strand order, or why this prediction's rows cannot be read.
+
+    Raises:
+        RuntimeError: If the result lacks a chain label or true base per PPM row.
+    """
+    chain_labels = np.asarray(result.chain_labels, dtype=np.int64)
+    n_rows = len(result.predicted_ppm)
+    if chain_labels.shape[0] != n_rows or len(result.true_sequence) != n_rows:
+        raise RuntimeError(f"{result.source_method} returned no chain label or true base per PPM row")
+    rows = _selected_strand_rows(chain_labels, list(result.true_sequence), strands, dna_chain_label)
+    if isinstance(rows, str):
+        return rows
+    if dna_indices is not None:
+        if any(i not in rows for i in dna_indices):
+            return "the tool dropped a row at dna_indices"
+        return [rows[i] for i in dna_indices]
+    if len(rows) < motif_len:
+        return f"the tool kept {len(rows)} rows of DNA chain {dna_chain_label}, fewer than the motif"
+    return list(rows.values())
+
+
 def _evaluate_motif_specificity(
     input_sequences: list[tuple[Sequence, ...]],
     config: _BaseDNAMotifSpecificityConfig,
@@ -348,7 +446,9 @@ def _evaluate_motif_specificity(
     """Shared implementation for NA-MPNN and DeepPBS motif specificity constraints.
 
     Structure resolution, the specificity tool call, and the prediction-count
-    check are batch-level, so their failures raise.
+    check are batch-level, so their failures raise, as does a config that does not
+    fit the candidate's DNA chains. A prediction whose rows for the selected strand
+    cannot be located soft-fails with ``readout_error``.
     """
     if not input_sequences:
         return []
@@ -365,9 +465,13 @@ def _evaluate_motif_specificity(
         raise RuntimeError("Specificity tool returned a mismatched number of predictions.")
 
     outputs: list[ConstraintOutput] = []
-    for result, pdb_path in zip(results, pdb_paths, strict=True):
+    for candidate, result, pdb_path in zip(input_sequences, results, pdb_paths, strict=True):
         ppm = _to_ppm_matrix(result.predicted_ppm)
-        chain_labels = np.asarray(getattr(result, "chain_labels", []), dtype=np.int64)
+        strands = _dna_strands(candidate, config.dna_chain_label, len(config.target_motif))
+        dna_indices = config.dna_indices if config.scoring_mode == "cross_entropy" else None
+        strand = strands[config.dna_chain_label]
+        if dna_indices and max(dna_indices) >= len(strand):
+            raise ValueError(f"dna_indices reach past the {len(strand)} bases of DNA chain {config.dna_chain_label}")
 
         metadata: dict[str, object] = {
             "pdb_path": pdb_path,
@@ -380,15 +484,18 @@ def _evaluate_motif_specificity(
             "dna_chain_label": int(config.dna_chain_label),
         }
 
+        rows = _motif_rows(result, strands, config.dna_chain_label, len(config.target_motif), dna_indices)
+        if isinstance(rows, str):
+            # Rows this one prediction dropped or misplaced cannot be read at the configured
+            # positions, so the candidate soft-fails rather than reading the wrong rows.
+            logger.warning("%s readout for %s: %s", source_method, pdb_path, rows)
+            metadata["readout_error"] = rows
+            outputs.append(ConstraintOutput(score=MAX_ENERGY, metadata=metadata))
+            continue
+
         if config.scoring_mode == "sliding_logprob":
-            # Sliding-window scoring over the selected DNA chain rows
-            # (falling back to all rows when chain labels are unavailable).
-            chain_ppm = ppm
-            if chain_labels.shape[0] == ppm.shape[0]:
-                chain_mask = chain_labels == int(config.dna_chain_label)
-                if int(np.sum(chain_mask)) >= len(config.target_motif):
-                    chain_ppm = ppm[chain_mask]
-            adv = sliding_logprob_advantage(chain_ppm, config.target_motif, config.off_target_motifs)
+            # Sliding-window scoring over the rows of the selected DNA chain.
+            adv = sliding_logprob_advantage(ppm[rows], config.target_motif, config.off_target_motifs)
             advantage = adv["advantage"]
             score = sliding_logprob_score(advantage, config.desired_margin)
             metadata.update(
@@ -405,20 +512,9 @@ def _evaluate_motif_specificity(
             outputs.append(ConstraintOutput(score=score, metadata=metadata))
             continue
 
-        # cross_entropy indexing: dna_indices always address the selected DNA chain
-        # rows when chain labels are present, else the full ppm rows. Defining one
-        # row space keeps the same index pointing at the same physical row.
-        if chain_labels.shape[0] == ppm.shape[0]:
-            chain_mask = chain_labels == int(config.dna_chain_label)
-            ppm = ppm[chain_mask]
-
-        if max(config.dna_indices) >= ppm.shape[0]:
-            raise ValueError("dna_indices reference positions outside the selected DNA chain rows")
-
-        target_ce = _normalized_cross_entropy(ppm, config.target_motif, config.dna_indices)
-        off_target_ces = [
-            _normalized_cross_entropy(ppm, motif, config.dna_indices) for motif in config.off_target_motifs
-        ]
+        # cross_entropy: ``rows`` are the PPM rows at dna_indices of the selected strand.
+        target_ce = _normalized_cross_entropy(ppm, config.target_motif, rows)
+        off_target_ces = [_normalized_cross_entropy(ppm, motif, rows) for motif in config.off_target_motifs]
         best_off_ce = min(off_target_ces)
         advantage = best_off_ce - target_ce
         score = float(np.clip((config.desired_margin - advantage) / config.desired_margin, 0.0, 1.0))
