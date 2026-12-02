@@ -73,12 +73,9 @@ class GeneticAlgorithmOptimizerConfig(PlateauStopConfig):
         unique_results (bool): Return at most one copy of each population member (compared by its sequence
             in every segment), so fewer than ``num_results`` when the population has too few distinct ones.
             The population itself is unchanged.
-        diversity_clustering (Mmseqs2ClusteringConfig | None): Cluster the ranked population with
-            ``mmseqs2-clustering`` over the segments that vary and return the best member of each
-            cluster, filling any remaining result slots with the next-ranked members. Set ``min_seq_id``
-            to the identity at which results count as near-duplicates (the wrapper default 0.6 groups
-            whole families). One MMseqs2 call per generation; the population itself is unchanged.
-            None (default) disables it.
+        diversity_clustering (Mmseqs2ClusteringConfig | None): Keep the best of each MMseqs2 cluster
+            of the ranked population first in the results, as in ``Optimizer._best_per_cluster``. One
+            MMseqs2 call per generation; the population itself is unchanged. None (default) disables it.
         tracking_interval (int): Number of generations between saved progress snapshots.
         track_proposals (bool): Whether to store proposal sequences alongside accepted results.
         checkpoint_interval (int | None): With ``Program.run(checkpoint_dir=...)``, also checkpoint

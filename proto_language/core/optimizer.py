@@ -522,13 +522,15 @@ class Optimizer(ABC):
     ) -> list[int]:
         """Pick up to ``limit`` candidates from ``order``: the best of each MMseqs2 cluster, then the next best.
 
-        Candidates are clustered with ``mmseqs2-clustering`` on their sequences joined over the
-        segments that vary across ``pools`` (fixed segments never tell candidates apart, as in
-        stage promotion's ``min_hamming``). The first candidate of each cluster in ``order`` is
-        kept; when there are fewer clusters than ``limit``, the remaining candidates fill the free
-        slots in ``order``'s order, so near-duplicates return only when too few clusters exist.
-        Candidates with a non-finite energy (filter failures) are not clustered: they fill only the
-        slots the finite ones leave, so a lone failure never takes a valid candidate's place.
+        This is the ``diversity_clustering`` selection of the rejection-sampling, genetic-algorithm
+        and surrogate optimizers. Candidates are keyed by ``_varying_keys`` and each distinct key is
+        clustered by ``mmseqs2-clustering`` as its segments' sequences joined. The first candidate
+        of each cluster in ``order`` is kept; when there are fewer clusters than ``limit``, the
+        remaining candidates fill the free slots in ``order``'s order, so near-duplicates return
+        only when too few clusters exist. Candidates with a non-finite energy (filter failures) are
+        not clustered: they fill only the slots the finite ones leave, so a lone failure never takes
+        a valid candidate's place. Set ``clustering.min_seq_id`` to the identity at which results
+        count as near-duplicates; the wrapper default 0.6 groups whole families.
 
         Args:
             pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.

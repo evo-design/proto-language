@@ -84,11 +84,9 @@ class SurrogateOptimizerConfig(PlateauStopConfig):
         beta (float): Exploration weight in the lower confidence bound ``mean - beta * std``.
         unique_results (bool): Keep at most one copy of each candidate (compared by its sequence in every
             segment) among the results, so fewer than ``num_results`` when too few distinct ones exist.
-        diversity_clustering (Mmseqs2ClusteringConfig | None): Each round, cluster the current results
-            plus the newly scored candidates with ``mmseqs2-clustering`` over the segments that vary and
-            keep the best of each cluster, filling any remaining slots with the next best. Set
-            ``min_seq_id`` to the identity at which results count as near-duplicates (the wrapper
-            default 0.6 groups whole families). None (default) disables it.
+        diversity_clustering (Mmseqs2ClusteringConfig | None): Keep the best of each MMseqs2 cluster
+            first, as in ``Optimizer._best_per_cluster``, over the current results plus each round's
+            newly scored candidates. None (default) disables it.
         tracking_interval (int): Number of steps between progress snapshots.
         track_proposals (bool): Whether to record proposal sequences alongside accepted results.
         checkpoint_interval (int | None): Must stay None; this optimizer refuses mid-stage checkpoints.

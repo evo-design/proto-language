@@ -128,12 +128,10 @@ class RejectionSamplingOptimizerConfig(PlateauStopConfig):
             every segment) in the results. A proposal identical to a retained result does not enter
             the top-k, so fewer than ``num_results`` are returned when too few distinct candidates pass.
 
-        diversity_clustering (Mmseqs2ClusteringConfig | None): After each proposal batch, cluster the
-            retained results plus the batch's accepted proposals with ``mmseqs2-clustering`` over the
-            segments that vary and keep the best of each cluster (by energy, or NSGA-II rank), filling
-            any remaining slots with the next best. Set ``min_seq_id`` to the identity at which results
-            count as near-duplicates (the wrapper default 0.6 groups whole families). One MMseqs2 call
-            per batch, so prefer a large ``proposal_batch_size``. None (default) disables it.
+        diversity_clustering (Mmseqs2ClusteringConfig | None): Keep the best of each MMseqs2 cluster
+            first, as in ``Optimizer._best_per_cluster``, over the retained results plus each batch's
+            accepted proposals (ranked by energy or NSGA-II rank). One MMseqs2 call per batch, so
+            prefer a large ``proposal_batch_size``. None (default) disables it.
 
         verbose (bool): Print progress information. Default: ``False``.
         tracking_interval (int): Number of steps between progress snapshots.
