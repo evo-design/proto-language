@@ -1,4 +1,4 @@
-"""Tests for the DSSP, PyRosetta SAP and pDockQ2 structure constraints (scoring tools mocked).
+"""Tests for the DSSP, PyRosetta SAP/energy and pDockQ2 structure constraints (scoring tools mocked).
 
 ``pyrosetta-interface`` shares their attached-structure check, so it joins the stale-structure test.
 """
@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from proto_tools import BFactorType, Structure
+from proto_tools import BFactorType, PyRosettaEnergyConfig, Structure
 
 from proto_language.constraint.protein_structure.pyrosetta_interface_constraint import (
     PyRosettaInterfaceConfig,
@@ -16,9 +16,11 @@ from proto_language.constraint.protein_structure.pyrosetta_interface_constraint 
 from proto_language.constraint.protein_structure.structure_developability_constraint import (
     DSSPSecondaryStructureConstraintConfig,
     PDockQ2ConstraintConfig,
+    PyRosettaEnergyConstraintConfig,
     PyRosettaSAPConstraintConfig,
     dssp_secondary_structure_constraint,
     pdockq2_constraint,
+    pyrosetta_energy_constraint,
     pyrosetta_sap_constraint,
 )
 from proto_language.core import Sequence
@@ -90,6 +92,48 @@ def test_sap_scores_one_chain_cut_from_attached_complex(chain, scored, sap, expe
     assert result.metadata == {"sap_score": sap, "sap_chain": scored}
 
 
+def test_energy_uses_a_passed_pyrosetta_config_as_given():
+    """Only the default config relaxes; a passed one keeps proto-tools' pre_relax_structures=False."""
+    explicit = PyRosettaEnergyConstraintConfig(pyrosetta_config=PyRosettaEnergyConfig(scorefxn="beta_nov16"))
+    round_trip = PyRosettaEnergyConstraintConfig.model_validate_json(explicit.model_dump_json(exclude_defaults=True))
+
+    assert PyRosettaEnergyConstraintConfig().pyrosetta_config.pre_relax_structures
+    assert not explicit.pyrosetta_config.pre_relax_structures
+    assert round_trip.pyrosetta_config == explicit.pyrosetta_config
+
+
+# Two scored residues; per-residue energy against desired -2 with tolerance 4.
+@pytest.mark.parametrize(
+    "chain,scored,total,expected", [(None, "B", -6.0, 0.0), ("A", "A", -2.0, 0.25), (None, "B", 20.0, 1.0)]
+)
+def test_energy_scores_per_residue_energy_of_one_chain_cut_from_attached_complex(chain, scored, total, expected):
+    config = PyRosettaEnergyConstraintConfig(chain=chain, desired_energy_per_residue=-2.0, tolerance=4.0)
+    metrics = SimpleNamespace(total_energy=total, per_residue=[None, None], energy_terms={"fa_rep": 1.0})
+    with patch(f"{_MODULE}.run_pyrosetta_energy", return_value=SimpleNamespace(results=[metrics])) as mock:
+        [result] = pyrosetta_energy_constraint([_carrier("AB", "AY")], config)
+
+    # PyRosetta scores the whole pose it is given, so only the scored chain is passed, relaxed first.
+    energy_input, energy_config = mock.call_args[0]
+    assert energy_input.inputs[0].structure.get_chain_ids() == [scored]
+    assert energy_config.pre_relax_structures
+    assert result.score == pytest.approx(expected)
+    assert result.metadata == {
+        "pyrosetta_total_energy": total,
+        "pyrosetta_energy_per_residue": total / 2,
+        "pyrosetta_energy_terms": {"fa_rep": 1.0},
+        "pyrosetta_energy_chain": scored,
+    }
+
+
+def test_energy_rejects_a_chain_with_no_scored_residues():
+    metrics = SimpleNamespace(total_energy=0.0, per_residue=[], energy_terms={})
+    with (
+        patch(f"{_MODULE}.run_pyrosetta_energy", return_value=SimpleNamespace(results=[metrics])),
+        pytest.raises(ValueError, match="no residues of chain B"),
+    ):
+        pyrosetta_energy_constraint([_carrier("AB", "AY")], PyRosettaEnergyConstraintConfig())
+
+
 @pytest.mark.parametrize(
     "config,binder,targets",
     [
@@ -158,6 +202,7 @@ def test_pdockq2_rejects_complex_without_binder_and_target(chain_ids, config, ma
     [
         (dssp_secondary_structure_constraint, DSSPSecondaryStructureConstraintConfig()),
         (pyrosetta_sap_constraint, PyRosettaSAPConstraintConfig()),
+        (pyrosetta_energy_constraint, PyRosettaEnergyConstraintConfig()),
         (pdockq2_constraint, PDockQ2ConstraintConfig()),
         (pyrosetta_interface_constraint, PyRosettaInterfaceConfig()),
     ],
