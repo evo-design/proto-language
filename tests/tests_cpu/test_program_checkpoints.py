@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from proto_tools import Structure, ToolRegistry, run_random_nucleotide_sample
+from proto_tools import Mmseqs2ClusteringConfig, Structure, ToolRegistry, run_random_nucleotide_sample
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import PrivateAttr
 
@@ -48,6 +48,7 @@ from proto_language.utils.program_json import serialize_program
 from proto_language.utils.run_info import StageTools, collect_run_info, declared_stage_tools
 from proto_language.utils.scheduling import WeightScheduleConfig, linear_decay
 from proto_language.utils.serialization import make_json_safe
+from tests.helpers.mock_clustering import patch_clustering
 
 # Optimizer class and config per kind; ``steps`` is iterations (samples for rejection sampling).
 _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]] = {
@@ -55,6 +56,15 @@ _STAGES: dict[str, Callable[[int], tuple[type[Optimizer], BaseOptimizerConfig]]]
     "ga": lambda steps: (
         GeneticAlgorithmOptimizer,
         GeneticAlgorithmOptimizerConfig(num_results=2, population_size=4, num_generations=steps),
+    ),
+    "ga-diverse": lambda steps: (
+        GeneticAlgorithmOptimizer,
+        GeneticAlgorithmOptimizerConfig(
+            num_results=2,
+            population_size=4,
+            num_generations=steps,
+            diversity_clustering=Mmseqs2ClusteringConfig(min_seq_id=0.9),
+        ),
     ),
     "rejection-sampling": lambda steps: (
         RejectionSamplingOptimizer,
@@ -506,7 +516,7 @@ def test_resume_between_stages_carries_proposal_structures(
 # ---------------------------------------------------------------------------
 
 # Each kind makes one generator call per iteration (a rejection-sampling batch of 4 proposals).
-_MID_STAGE_STEPS = {"mcmc": 6, "ga": 6, "rejection-sampling": 24}
+_MID_STAGE_STEPS = {"mcmc": 6, "ga": 6, "ga-diverse": 6, "rejection-sampling": 24}
 _PREEMPTED_AT_CALL = 5  # With checkpoint_interval=2, iteration 4 is the stage's last checkpoint.
 
 
@@ -576,12 +586,14 @@ def _json(value: Any) -> Any:
 
 
 @pytest.mark.parametrize("stage", [0, 1], ids=["first-stage", "second-stage"])
-@pytest.mark.parametrize("kind", ["mcmc", "ga", "rejection-sampling"])
+@pytest.mark.parametrize("kind", ["mcmc", "ga", "ga-diverse", "rejection-sampling"])
 def test_resume_mid_stage_reproduces_uninterrupted_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, stage: int
 ) -> None:
     """Preempted during iteration 5 with checkpoints every 2, resume replays the uninterrupted calls from 5 on."""
+    clustering_calls = patch_clustering(monkeypatch)
     reference, reference_calls = _reference_calls(monkeypatch, kind)
+    assert bool(clustering_calls) is (kind == "ga-diverse")
     interrupted_calls = _preempt_stage(monkeypatch, kind, stage, 2, tmp_path)
     assert sorted(p.name for p in tmp_path.glob("stage_*.json")) == [f"stage_{stage}_iter_4.json"]
 

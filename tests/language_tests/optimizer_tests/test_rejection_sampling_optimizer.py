@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+from proto_tools import Mmseqs2ClusteringConfig
 from proto_tools.transforms.masking import MaskingStrategy
 from pydantic import BaseModel
 
@@ -29,6 +30,7 @@ from proto_language.generator import (
 )
 from proto_language.optimizer import RejectionSamplingOptimizer, RejectionSamplingOptimizerConfig
 from proto_language.optimizer.rejection_sampling_optimizer import DID_NOT_ENTER_TOP_K
+from tests.helpers.mock_clustering import patch_clustering
 
 
 class _NoOpGenerator(Generator):
@@ -689,6 +691,42 @@ class TestRejectionSamplingUniqueResults:
         assert len(sequences) == 20
         # Off by default: the same draws keep duplicates, which is what the flag removes.
         assert (len(set(sequences)) == 20) is unique_results
+
+
+class TestRejectionSamplingDiversityClustering:
+    """Test opt-in cluster-based diversity of the retained results."""
+
+    @pytest.mark.parametrize("survivor_selection", ["energy", "nsga2"])
+    @pytest.mark.parametrize(
+        ("clustering", "expected"),
+        [(None, ["GGGG", "GGGA"]), (Mmseqs2ClusteringConfig(min_seq_id=0.7), ["GGGG", "GGAA"])],
+        ids=["off", "on"],
+    )
+    def test_diversity_clustering_keeps_best_per_cluster(self, monkeypatch, survivor_selection, clustering, expected):
+        """GGGA (0.75 identical to the better GGGG) shares its cluster, so diversity keeps GGAA instead."""
+        calls = patch_clustering(monkeypatch)
+        segment = Segment(sequence="AAAA", sequence_type="dna")
+        segment.result_sequences = [Sequence(s, "dna") for s in ["GGGG", "GGGA", "GGAA", "AAAA"]]
+        gc = Constraint(
+            inputs=[segment], function=gc_content_constraint, function_config={"min_gc": 100, "max_gc": 100}
+        )
+        config = RejectionSamplingOptimizerConfig(
+            proposal_source="existing_results",
+            num_samples=4,
+            num_results=2,
+            survivor_selection=survivor_selection,
+            diversity_clustering=clustering,
+        )
+        assert RejectionSamplingOptimizerConfig(num_samples=4).diversity_clustering is None
+        optimizer = RejectionSamplingOptimizer(
+            constructs=[Construct([segment])], generators=[], constraints=[gc], config=config
+        )
+
+        Program(optimizers=[optimizer], num_results=2).run()
+
+        assert [seq.sequence for seq in segment.result_sequences] == expected
+        assert optimizer.energy_scores == sorted(optimizer.energy_scores)
+        assert bool(calls) is (clustering is not None)
 
 
 class TestRejectionSamplingOptimizerValidation:

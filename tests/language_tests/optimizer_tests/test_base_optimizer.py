@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from unittest.mock import MagicMock, patch
 
 import pytest
+from proto_tools import Mmseqs2ClusteringConfig
 
 from proto_language import (
     ConstraintOutput,
@@ -38,6 +39,7 @@ from proto_language.optimizer import (
     RejectionSamplingOptimizerConfig,
 )
 from proto_language.utils.base import BaseOptimizerConfig, ConfigField
+from tests.helpers.mock_clustering import patch_clustering
 
 
 class ConcreteOptimizerConfig(BaseOptimizerConfig):
@@ -637,6 +639,82 @@ class TestScoreDistinctProposals:
 
         assert optimizer._proposal_outcomes == ["accepted", "accepted", "MockConstraint", "accepted"]
         assert optimizer._last_filter_pass_counts == {"MockConstraint": (3, 4)}
+
+
+class TestBestPerCluster:
+    """Test the cluster-based diversity selection shared by the top-k optimizers."""
+
+    @pytest.mark.parametrize(("limit", "expected"), [(2, [0, 2]), (3, [0, 1, 2])])
+    def test_keeps_best_per_cluster_then_fills_in_order(self, monkeypatch, limit, expected):
+        """Two clusters: limit 2 takes their best members; limit 3 adds the next best, kept in rank order."""
+        calls = patch_clustering(monkeypatch)
+        varying = [Sequence(s, "dna") for s in ["AAAA", "AAAT", "CCCC", "CCCG"]]
+        fixed = [Sequence("TTTT", "dna") for _ in range(4)]
+
+        kept = Optimizer._best_per_cluster(
+            [varying, fixed], [0, 1, 2, 3], [0.0] * 4, limit, Mmseqs2ClusteringConfig(min_seq_id=0.7)
+        )
+
+        assert kept == expected
+        assert calls == [["AAAA", "AAAT", "CCCC", "CCCG"]]  # the fixed segment is left out
+
+    @pytest.mark.parametrize(("limit", "expected"), [(2, [0, 1]), (3, [0, 1, 2])])
+    def test_filter_failures_only_fill_slots_valid_candidates_leave(self, monkeypatch, limit, expected):
+        """CCCC failed a filter (inf): its own cluster must not outrank AAAT, a near-duplicate of AAAA."""
+        calls = patch_clustering(monkeypatch)
+        pool = [Sequence(s, "dna") for s in ["AAAA", "AAAT", "CCCC"]]
+
+        kept = Optimizer._best_per_cluster(
+            [pool], [0, 1, 2], [0.0, 0.25, float("inf")], limit, Mmseqs2ClusteringConfig(min_seq_id=0.7)
+        )
+
+        assert kept == expected
+        assert calls == [["AAAA", "AAAT"]]  # the failure is not clustered
+
+    def test_clusters_each_combination_of_several_varying_segments(self, monkeypatch):
+        """("AC", "G") and ("A", "CG") join to the same string but stay two candidates; the fixed segment is left out."""
+        calls = patch_clustering(monkeypatch)
+        pools = [
+            [Sequence(s, "dna") for s in ["AC", "A", "TT"]],
+            [Sequence(s, "dna") for s in ["G", "CG", "TT"]],
+            [Sequence("GGGG", "dna") for _ in range(3)],
+        ]
+        assert Optimizer._varying_keys(pools) == [("AC", "G"), ("A", "CG"), ("TT", "TT")]
+
+        kept = Optimizer._best_per_cluster(
+            pools, [0, 1, 2], [0.0, 0.1, 0.2], 2, Mmseqs2ClusteringConfig(min_seq_id=0.9)
+        )
+
+        assert calls == [["ACG", "ACG", "TTTT"]]
+        assert kept == [0, 2]  # the identical joined sequences form one cluster, TTTT another
+
+    @pytest.mark.uses_env
+    @pytest.mark.parametrize(("min_seq_id", "expected"), [(0.9, [0, 2]), (1.0, [0, 1])])
+    def test_real_mmseqs2_clustering_groups_a_point_mutant(self, min_seq_id, expected):
+        """Real ``mmseqs2-clustering`` groups a one-residue mutant with its parent at 90% identity.
+
+        That frees the second slot for an unrelated protein; at 100% (the control) the mutant is its
+        own cluster and keeps the slot.
+        """
+        parent = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQVKVKALPDAQFEVVHSLAKWKRQTLGQHDFSAGEG"
+        mutant = parent[:40] + "W" + parent[41:]
+        unrelated = "GSHMSLEELLKRAEELIKEGNPEEALRLAEEALRLAKESGDPELIARVLLLLAEVYLRLGDLEKAKEYLERALELAKK"
+        pool = [Sequence(s, "protein") for s in [parent, mutant, unrelated]]
+
+        kept = Optimizer._best_per_cluster(
+            [pool], [0, 1, 2], [0.0, 0.1, 0.2], 2, Mmseqs2ClusteringConfig(min_seq_id=min_seq_id)
+        )
+
+        assert kept == expected
+
+    def test_rejects_mixed_sequence_types(self, monkeypatch):
+        patch_clustering(monkeypatch)
+        pools = [
+            [Sequence("AAAA", "dna"), Sequence("CCCC", "dna")],
+            [Sequence("MK", "protein"), Sequence("WW", "protein")],
+        ]
+        with pytest.raises(ValueError, match="one dna, rna or protein sequence type"):
+            Optimizer._best_per_cluster(pools, [0, 1], [0.0, 0.0], 1, Mmseqs2ClusteringConfig())
 
 
 class TestFilterConstraints:

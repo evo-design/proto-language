@@ -51,6 +51,9 @@ When composing stages, `Program(promotion=StagePromotionConfig(...))` prunes the
 stage: keep the top `max_candidates` by stage energy, optionally requiring `min_hamming` normalized distance
 between kept candidates. The next optimizer re-expands the promoted pool to its `num_results` by cycling
 copies. Default `None` hands off the full pool.
+Within a rejection-sampling, GA or surrogate stage, `diversity_clustering` (an MMseqs2 clustering config)
+keeps the best result of each sequence cluster first; near-duplicates fill (and are promoted) only when too few
+clusters exist.
 
 
 ## Constraint Roles

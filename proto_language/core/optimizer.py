@@ -49,6 +49,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 from numpy.random import SeedSequence
+from proto_tools import Mmseqs2ClusteringConfig, Mmseqs2ClusteringInput, run_mmseqs2_clustering
 from proto_tools.utils.tool_cache import ToolCache, _program_tool_cache
 
 from proto_language.core.constraint import Constraint
@@ -577,14 +578,34 @@ class Optimizer(ABC):
         """
         return list(zip(*([seq.sequence for seq in pool] for pool in pools), strict=True))
 
+    @staticmethod
+    def _varying_keys(pools: list[list[Sequence]]) -> list[tuple[str, ...]]:
+        """Key each candidate by its sequence in every segment that varies across ``pools``.
+
+        Fixed segments never tell candidates apart, so they are left out (stage promotion's
+        ``min_hamming`` and ``diversity_clustering`` compare these keys). A key keeps one entry per
+        segment, so ``("AB", "C")`` and ``("A", "BC")`` stay distinct.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+
+        Returns:
+            list[tuple[str, ...]]: One key per candidate; all ``()`` when no segment varies.
+
+        Examples:
+            >>> Optimizer._varying_keys([[Sequence("AC"), Sequence("AC")], [Sequence("G"), Sequence("T")]])
+            >>> # [('G',), ('T',)]
+        """
+        varying = [pool for pool in pools if len({seq.sequence for seq in pool}) > 1]
+        return [tuple(pool[idx].sequence for pool in varying) for idx in range(len(pools[0]))]
+
     @classmethod
-    def _first_distinct(cls, pools: list[list[Sequence]], order: list[int], limit: int | None = None) -> list[int]:
+    def _first_distinct(cls, pools: list[list[Sequence]], order: list[int]) -> list[int]:
         """Walk ``order`` and keep each candidate whose key no earlier kept candidate shares.
 
         Args:
             pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
             order (list[int]): Candidate indices, best first.
-            limit (int | None): Stop once this many are kept; None keeps every distinct candidate.
 
         Returns:
             list[int]: The kept indices, in ``order``'s order.
@@ -596,12 +617,77 @@ class Optimizer(ABC):
         seen: set[tuple[str, ...]] = set()
         kept: list[int] = []
         for idx in order:
-            if limit is not None and len(kept) == limit:
-                break
             if keys[idx] not in seen:
                 seen.add(keys[idx])
                 kept.append(idx)
         return kept
+
+    @staticmethod
+    def _best_per_cluster(
+        pools: list[list[Sequence]],
+        order: list[int],
+        energies: list[float],
+        limit: int,
+        clustering: Mmseqs2ClusteringConfig,
+    ) -> list[int]:
+        """Pick up to ``limit`` candidates from ``order``: the best of each MMseqs2 cluster, then the next best.
+
+        This is the ``diversity_clustering`` selection of the rejection-sampling, genetic-algorithm
+        and surrogate optimizers. Candidates are keyed by ``_varying_keys`` and each distinct key is
+        clustered by ``mmseqs2-clustering`` as its segments' sequences joined. The first candidate
+        of each cluster in ``order`` is kept; when there are fewer clusters than ``limit``, the
+        remaining candidates fill the free slots in ``order``'s order, so near-duplicates return
+        only when too few clusters exist. Candidates with a non-finite energy (filter failures) are
+        not clustered: they fill only the slots the finite ones leave, so a lone failure never takes
+        a valid candidate's place. Set ``clustering.min_seq_id`` to the identity at which results
+        count as near-duplicates; the wrapper default 0.6 groups whole families.
+
+        Args:
+            pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
+            order (list[int]): Candidate indices, best first.
+            energies (list[float]): Energy of every candidate, indexed like ``pools``.
+            limit (int): Maximum number of candidates kept.
+            clustering (Mmseqs2ClusteringConfig): Settings for ``mmseqs2-clustering`` (``min_seq_id``,
+                ``coverage``, ...).
+
+        Returns:
+            list[int]: The kept indices, in ``order``'s order.
+
+        Raises:
+            ValueError: If the varying segments mix sequence types or hold a ligand.
+
+        Examples:
+            >>> pools = [[Sequence(s, "protein") for s in ["MKTAYIAK", "MKTAYIAR", "WWPPGGHH"]]]
+            >>> energies = [0.1, 0.2, 0.3]
+            >>> Optimizer._best_per_cluster(
+            ...     pools, [0, 1, 2], energies, 2, Mmseqs2ClusteringConfig(min_seq_id=0.8)
+            ... )  # [0, 2]
+        """
+        varying = [pool for pool in pools if len({seq.sequence for seq in pool}) > 1]
+        types = {pool[0].sequence_type for pool in varying}
+        if len(types) > 1 or "ligand" in types:
+            raise ValueError(
+                f"diversity_clustering needs one dna, rna or protein sequence type over varying segments: {sorted(types)}"
+            )
+        keys = Optimizer._varying_keys(pools)
+        feasible = [idx for idx in order if math.isfinite(energies[idx])]
+        infeasible = [idx for idx in order if not math.isfinite(energies[idx])]
+        distinct = list(dict.fromkeys(keys[idx] for idx in feasible))
+        cluster_of = dict.fromkeys(distinct, "")
+        if len(distinct) > 1:
+            inputs = Mmseqs2ClusteringInput(input_sequences=["".join(key) for key in distinct])
+            output = run_mmseqs2_clustering(inputs, clustering)
+            cluster_of.update(zip(distinct, (result.cluster_id for result in output.results), strict=True))
+        seen: set[str] = set()
+        best: list[int] = []
+        rest: list[int] = []
+        for idx in feasible:
+            cluster = cluster_of[keys[idx]]
+            (rest if cluster in seen else best).append(idx)
+            seen.add(cluster)
+        logger.debug(f"diversity_clustering: {len(feasible)} finite candidates in {len(seen)} clusters")
+        kept = set((best + rest + infeasible)[:limit])
+        return [idx for idx in order if idx in kept]
 
     def _format_filter_summary(self) -> str | None:
         """Format filter pass/fail summary from the last score_energy call."""
