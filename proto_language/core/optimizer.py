@@ -490,13 +490,12 @@ class Optimizer(ABC):
         return [tuple(pool[idx].sequence for pool in varying) for idx in range(len(pools[0]))]
 
     @classmethod
-    def _first_distinct(cls, pools: list[list[Sequence]], order: list[int], limit: int | None = None) -> list[int]:
+    def _first_distinct(cls, pools: list[list[Sequence]], order: list[int]) -> list[int]:
         """Walk ``order`` and keep each candidate whose key no earlier kept candidate shares.
 
         Args:
             pools (list[list[Sequence]]): One candidate pool per segment, parallel to ``segments``.
             order (list[int]): Candidate indices, best first.
-            limit (int | None): Stop once this many are kept; None keeps every distinct candidate.
 
         Returns:
             list[int]: The kept indices, in ``order``'s order.
@@ -508,8 +507,6 @@ class Optimizer(ABC):
         seen: set[tuple[str, ...]] = set()
         kept: list[int] = []
         for idx in order:
-            if limit is not None and len(kept) == limit:
-                break
             if keys[idx] not in seen:
                 seen.add(keys[idx])
                 kept.append(idx)
