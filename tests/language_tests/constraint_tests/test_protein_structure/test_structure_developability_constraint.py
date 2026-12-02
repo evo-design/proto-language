@@ -125,6 +125,15 @@ def test_energy_scores_per_residue_energy_of_one_chain_cut_from_attached_complex
     }
 
 
+def test_energy_rejects_a_chain_with_no_scored_residues():
+    metrics = SimpleNamespace(total_energy=0.0, per_residue=[], energy_terms={})
+    with (
+        patch(f"{_MODULE}.run_pyrosetta_energy", return_value=SimpleNamespace(results=[metrics])),
+        pytest.raises(ValueError, match="no residues of chain B"),
+    ):
+        pyrosetta_energy_constraint([_carrier("AB", "AY")], PyRosettaEnergyConstraintConfig())
+
+
 @pytest.mark.parametrize(
     "config,binder,targets",
     [

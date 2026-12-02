@@ -378,7 +378,8 @@ def pyrosetta_energy_constraint(
             ``energy_per_residue`` / ``energy_terms`` / ``energy_chain`` metadata.
 
     Raises:
-        ValueError: If a proposal has no attached structure, or a stale or unrelated one.
+        ValueError: If a proposal has no attached structure, or a stale or unrelated one, or if
+            PyRosetta scores none of the chain's residues.
 
     Examples:
         >>> from proto_language.core import Constraint, Segment
@@ -403,6 +404,10 @@ def pyrosetta_energy_constraint(
     )
     results: list[ConstraintOutput] = []
     for metrics, chain in zip(output.results, chains, strict=True):
+        if not metrics.per_residue:
+            raise ValueError(
+                f"pyrosetta-energy scored no residues of chain {chain}, so energy per residue is undefined."
+            )
         total = float(metrics.total_energy)
         per_residue = total / len(metrics.per_residue)
         excess = (per_residue - config.desired_energy_per_residue) / config.tolerance
