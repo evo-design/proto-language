@@ -137,8 +137,6 @@ class Optimizer(ABC):
     # Why config.checkpoint_interval is refused; None once run() calls _maybe_checkpoint and resumes from
     # _restore_mid_stage_state (see notes/filesystem.md, Checkpoints).
     _mid_stage_checkpoint_refusal: str | None = "it does not implement mid-stage checkpoint state"
-    # A ``constraint_weight_schedules`` label that names no constraint raises; "warn" ignores it instead.
-    _unknown_weight_schedule_label: Literal["raise", "warn"] = "raise"
     config: BaseOptimizerConfig
 
     @abstractmethod
@@ -403,26 +401,21 @@ class Optimizer(ABC):
                 has no schedules (or no ``constraint_weight_schedules`` field).
 
         Raises:
-            ValueError: If a label names no constraint of this optimizer (unless
-                ``_unknown_weight_schedule_label`` is ``"warn"``, which logs and skips it), or
-                names a filter constraint, which has no weight.
+            ValueError: If a label names no constraint of this optimizer, or names a filter
+                constraint, which has no weight.
         """
         if not isinstance(self.config, WeightScheduleConfig):
             return {}
-        labels = sorted({c.label for c in self.constraints})
+        by_label = {c.label: c for c in self.constraints}
         schedules: dict[str, Schedule] = {}
         for entry in self.config.constraint_weight_schedules or []:
-            matches = [c for c in self.constraints if c.label == entry.constraint_label]
-            if self._unknown_weight_schedule_label == "warn":
-                if not matches:
-                    logger.warning("Unknown weight-schedule label %r; ignored.", entry.constraint_label)
-                    continue
-            elif not matches:
+            constraint = by_label.get(entry.constraint_label)
+            if constraint is None:
                 raise ValueError(
                     f"{self.__class__.__name__} constraint_weight_schedules label {entry.constraint_label!r} "
-                    f"names no constraint; available: {labels}"
+                    f"names no constraint; available: {sorted(by_label)}"
                 )
-            elif any(c.threshold is not None for c in matches):
+            if constraint.threshold is not None:
                 raise ValueError(
                     f"{self.__class__.__name__} constraint_weight_schedules label {entry.constraint_label!r} "
                     "names a filter constraint, which has no weight"

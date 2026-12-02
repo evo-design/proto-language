@@ -402,8 +402,7 @@ class GradientOptimizer(Optimizer):
     last step) the generator decodes logits, proposals sync to results, and a snapshot is saved.
 
     Per-constraint weights can ramp over steps via ``constraint_weight_schedules`` (a
-    ``ConstraintWeightSchedule`` keyed by ``Constraint.label``); unknown labels warn and are
-    ignored. With ``save_best=True`` (default) the lowest-loss logits per trajectory are restored
+    ``ConstraintWeightSchedule`` keyed by ``Constraint.label``); an unknown label raises. With ``save_best=True`` (default) the lowest-loss logits per trajectory are restored
     and re-decoded at the end instead of returning the final step. Constraints: single target
     segment only; exactly one ``PositionWeightGenerator``; every constraint must support gradient
     evaluation. Chain stages in a ``Program`` for multi-phase pipelines (logit-relaxation phase
@@ -457,7 +456,6 @@ class GradientOptimizer(Optimizer):
     config: GradientOptimizerConfig
     _mid_stage_checkpoint_refusal = "its learning-rate optimizer state and save_best buffers are not serialized"
     _supports_early_stop = True
-    _unknown_weight_schedule_label = "warn"  # Presets stay portable across constraint sets
 
     def __init__(
         self,

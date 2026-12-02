@@ -189,9 +189,10 @@ program.run()
 ```
 
 A constraint's weight can ramp over the steps of MCMC, GA, CMA-ES, MAP-Elites (fitness constraints) and
-gradient stages with `constraint_weight_schedules`, keyed by the constraint's `label` (an unknown label raises,
-except on the gradient optimizer, which warns). Each step scores at its scheduled weight, and candidates kept
-from earlier steps are re-weighted from their recorded scores before they are compared with new proposals:
+gradient stages with `constraint_weight_schedules`, keyed by the constraint's `label` (an unknown label raises).
+Each step scores at its scheduled weight, and candidates kept from earlier steps are re-weighted from their
+recorded scores before they are compared with new proposals. A schedule whose weight changes cannot be combined
+with `plateau_patience`, and the GA needs `survivor_selection="energy"`:
 
 ```python
 symmetry = Constraint(..., label="symmetry")
