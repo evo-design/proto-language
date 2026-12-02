@@ -16,7 +16,7 @@ from proto_language.constraint.protein_structure.vina_affinity_constraint import
     VinaAffinityConfig,
     vina_affinity_constraint,
 )
-from proto_language.core import Sequence
+from proto_language.core import Constraint, Segment, Sequence
 
 _PATCH = "proto_language.constraint.protein_structure.vina_affinity_constraint.run_vina_docking"
 # Encloses the conftest sample PDB, whose atoms sit within x, y in [0, 15].
@@ -81,6 +81,24 @@ class TestVinaAffinityConstraint:
         inputs = mock_run.call_args.args[0]
         assert [ligand.smiles for ligand in inputs.ligands] == ["Oc1ccccc1"]
         assert inputs.receptor.get_chain_ids() == ["A"]
+
+    @pytest.mark.parametrize("program_seed", [2**31 + 5, 2**32 - 1, 0])
+    def test_program_seed_is_fitted_into_vinas_seed_range(self, temp_pdb_file, program_seed: int) -> None:
+        """Program-derived seeds span [0, 2**32), Vina's config takes 1 <= seed < 2**31; seeding must not raise."""
+        config = VinaAffinityConfig(ligand="Oc1ccccc1", search_box=_BOX)
+        constraint = Constraint(
+            inputs=[Segment(sequence="AGSVL", sequence_type="protein")],
+            function=vina_affinity_constraint,
+            function_config=config,
+        )
+        constraint._set_program_seed(program_seed)
+        with patch(_PATCH, return_value=_output(-8.0)) as mock_run:
+            vina_affinity_constraint(_proposal(temp_pdb_file), constraint.function_config)
+
+        sent = mock_run.call_args.args[1].seed
+        assert 1 <= sent < 2**31
+        constraint._set_program_seed(program_seed)
+        assert constraint.function_config.vina_config.seed == sent  # deterministic per program seed
 
     def test_box_outside_the_structure_raises_before_docking(self, temp_pdb_file) -> None:
         """A box in another coordinate frame fails loudly instead of docking into empty space."""
