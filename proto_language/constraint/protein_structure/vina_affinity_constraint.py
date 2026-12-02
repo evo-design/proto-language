@@ -138,8 +138,7 @@ def vina_affinity_constraint(
             ``vina_seed``.
 
     Raises:
-        ValueError: If the search box encloses no atom of a prepared structure, or Vina
-            returns no pose.
+        ValueError: If the search box encloses no atom of a prepared structure.
 
     Examples:
         >>> from proto_language.core import Sequence
@@ -158,8 +157,6 @@ def vina_affinity_constraint(
         _require_atoms_in_box(structure, inputs.resolved_search_box())
         output = run_vina_docking(inputs, config.vina_config)
         poses = output.results[0].poses
-        if not poses:
-            raise ValueError("vina-affinity: Vina returned no pose for a proposal.")
         affinity = float(poses[0].metrics["affinity"])
         score = (affinity - config.target_affinity) / config.affinity_tolerance
         results.append(
