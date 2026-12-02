@@ -19,7 +19,11 @@ each sequence onto the scaffold the box was defined on, and ``proposal_structure
 proposals carry structures in that frame (e.g. from a fixed-backbone redesign). Structures
 predicted de novo sit in arbitrary frames; a box that encloses no receptor atom raises.
 Threading keeps the scaffold's HETATM records, so strip waters and co-crystal ligands from it
-or set ``vina_config.allow_bad_residues=True``, or Vina rejects the receptor. The
+or set ``vina_config.allow_bad_residues=True``, or Vina rejects the receptor. The packers do
+not minimize, so a side-chain clash can be read as a bond and fail Vina's receptor preparation
+whatever ``allow_bad_residues`` says. LigandMPNN packs side chains only with
+``implementation="original"``; the default returns a backbone, which Vina either rejects or,
+with ``allow_bad_residues=True``, docks with almost every residue dropped. The
 ``configured_structure`` mode docks into the same receptor for every proposal, so the score
 does not depend on the sequence.
 
