@@ -139,8 +139,10 @@ from proto_language.constraint.rna_splicing import (
 # Sequence alignment constraints
 from proto_language.constraint.sequence_alignment import (
     BlastNoveltyConfig,
+    LocalBlastNoveltyConfig,
     blast_novelty_constraint,
     gap_gini_constraint,
+    local_blast_novelty_constraint,
 )
 
 # Sequence annotation constraints
@@ -346,6 +348,8 @@ __all__ = [
     "gap_gini_constraint",
     "BlastNoveltyConfig",
     "blast_novelty_constraint",
+    "LocalBlastNoveltyConfig",
+    "local_blast_novelty_constraint",
     # Sequence annotation
     "BorzoiChromatinAccessibilityMorseConfig",
     "borzoi_chromatin_accessibility_morse_constraint",
