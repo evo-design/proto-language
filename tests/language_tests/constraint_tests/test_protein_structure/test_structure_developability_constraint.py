@@ -92,22 +92,14 @@ def test_sap_scores_one_chain_cut_from_attached_complex(chain, scored, sap, expe
     assert result.metadata == {"sap_score": sap, "sap_chain": scored}
 
 
-@pytest.mark.parametrize(
-    "pyrosetta_config,relaxed",
-    [
-        ({"scorefxn": "beta_nov16"}, True),
-        (PyRosettaEnergyConfig(scorefxn="beta_nov16"), True),
-        ({"pre_relax_structures": False}, False),
-        (PyRosettaEnergyConfig(pre_relax_structures=False), False),
-    ],
-)
-def test_energy_relaxes_unless_pre_relax_is_turned_off(pyrosetta_config, relaxed):
-    """Setting another pyrosetta_config field keeps the relax pre-pass; only pre_relax_structures=False drops it."""
-    config = PyRosettaEnergyConstraintConfig(pyrosetta_config=pyrosetta_config)
-    round_trip = PyRosettaEnergyConstraintConfig.model_validate_json(config.model_dump_json())
+def test_energy_uses_a_passed_pyrosetta_config_as_given():
+    """Only the default config relaxes; a passed one keeps proto-tools' pre_relax_structures=False."""
+    explicit = PyRosettaEnergyConstraintConfig(pyrosetta_config=PyRosettaEnergyConfig(scorefxn="beta_nov16"))
+    round_trip = PyRosettaEnergyConstraintConfig.model_validate_json(explicit.model_dump_json(exclude_defaults=True))
 
-    assert config.pyrosetta_config.pre_relax_structures is relaxed
-    assert round_trip.pyrosetta_config.pre_relax_structures is relaxed
+    assert PyRosettaEnergyConstraintConfig().pyrosetta_config.pre_relax_structures
+    assert not explicit.pyrosetta_config.pre_relax_structures
+    assert round_trip.pyrosetta_config == explicit.pyrosetta_config
 
 
 # Two scored residues; per-residue energy against desired -2 with tolerance 4.

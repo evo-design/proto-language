@@ -55,7 +55,7 @@ from proto_tools.tools.structure_scoring.pyrosetta.pyrosetta_sap import (
     run_pyrosetta_sap,
 )
 from proto_tools.tools.structure_scoring.pyrosetta.shared_data_models import ScoringStructureInput
-from pydantic import field_validator, model_validator
+from pydantic import model_validator
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
 from proto_language.core import ConstraintOutput, Sequence
@@ -318,8 +318,9 @@ class PyRosettaEnergyConstraintConfig(BaseConfig):
         tolerance (float): REU per residue above ``desired_energy_per_residue`` at which the score
             reaches 1; the score rises linearly in between.
         pyrosetta_config (PyRosettaEnergyConfig): PyRosetta energy settings: score function and the
-            FastRelax pre-pass (``pre_relax_structures``, on by default here; set it ``False`` to
-            score the attached structure as given).
+            FastRelax pre-pass. The default turns ``pre_relax_structures`` on. A passed config is
+            used as given, so its unset fields take proto-tools' defaults (``pre_relax_structures``
+            off).
     """
 
     chain: str | None = ConfigField(
@@ -341,18 +342,8 @@ class PyRosettaEnergyConstraintConfig(BaseConfig):
     pyrosetta_config: PyRosettaEnergyConfig = ConfigField(
         default_factory=lambda: PyRosettaEnergyConfig(pre_relax_structures=True),
         title="PyRosetta Config",
-        description="PyRosetta energy configuration (score function, FastRelax pre-pass on by default).",
+        description="PyRosetta energy settings. The default relaxes first; a passed config is used as given.",
     )
-
-    @field_validator("pyrosetta_config", mode="before")
-    @classmethod
-    def _relax_unless_set(cls, value: Any) -> Any:
-        """Keep the FastRelax pre-pass on unless set: a partial config would take proto-tools' ``False``."""
-        if isinstance(value, dict) and "pre_relax_structures" not in value:
-            return {**value, "pre_relax_structures": True}
-        if isinstance(value, PyRosettaEnergyConfig) and "pre_relax_structures" not in value.model_fields_set:
-            return value.model_copy(update={"pre_relax_structures": True})
-        return value
 
 
 @constraint(
