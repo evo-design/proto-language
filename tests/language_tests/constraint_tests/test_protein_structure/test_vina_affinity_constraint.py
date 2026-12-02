@@ -141,3 +141,17 @@ class TestVinaAffinityConstraint:
         smi.write_text("Oc1ccccc1 phenol\nCCO ethanol\n")
         with pytest.raises(ValueError, match="holds 2 molecules"):
             VinaAffinityConfig(ligand=str(smi), search_box=_BOX)
+
+    def test_rejects_dna(self) -> None:
+        """Only proteins are docked into."""
+        segment = Segment(sequence="ATGCATGCATGC", sequence_type="dna")
+        config = {"ligand": "Oc1ccccc1", "search_box": _BOX.model_dump()}
+        with pytest.raises(TypeError, match="does not support sequence type"):
+            ConstraintRegistry.create("vina-affinity", segments=[segment], config_dict=config)
+
+    def test_rejects_nonpositive_tolerance(self) -> None:
+        """affinity_tolerance must be positive."""
+        segment = Segment(sequence="AGSVL", sequence_type="protein")
+        config = {"ligand": "Oc1ccccc1", "search_box": _BOX.model_dump(), "affinity_tolerance": 0.0}
+        with pytest.raises(ValueError, match="affinity_tolerance"):
+            ConstraintRegistry.create("vina-affinity", segments=[segment], config_dict=config)
