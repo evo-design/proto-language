@@ -16,8 +16,6 @@ Examples:
     >>> scores = c.evaluate()  # list[float]; mean NLL, lower = more natural
 """
 
-from typing import Literal
-
 from proto_tools.tools.masked_models.esm3.esm3_score import (
     ESM3_MODEL_CHECKPOINTS,
     ESM3ScoringConfig,
@@ -26,12 +24,15 @@ from proto_tools.tools.masked_models.esm3.esm3_score import (
 )
 
 from proto_language.constraint.constraint_registry import InputSlot, constraint
-from proto_language.constraint.sequence_scoring.language_model_score_utils import causal_lm_outputs
+from proto_language.constraint.sequence_scoring.language_model_score_utils import (
+    CausalLMPerplexityConfig,
+    causal_lm_outputs,
+)
 from proto_language.core import ConstraintOutput, Sequence
-from proto_language.utils.base import BaseConfig, ConfigField
+from proto_language.utils.base import ConfigField
 
 
-class ESM3PerplexityConfig(BaseConfig):
+class ESM3PerplexityConfig(CausalLMPerplexityConfig):
     """Configuration for ESM3 masked pseudo-perplexity scoring.
 
     Attributes:
@@ -39,7 +40,7 @@ class ESM3PerplexityConfig(BaseConfig):
         score_mode (Literal["nll", "ppl"]): Return mean NLL or pseudo-perplexity as the score.
         batch_size (int): Masked variants (one per residue) per ESM3 forward pass, pooled
             across all sequences in the batch.
-        device (str): Device for ESM3 execution, for example ``"cuda"``.
+        device (str): Device for model execution, for example ``"cuda"``.
     """
 
     model_checkpoint: ESM3_MODEL_CHECKPOINTS = ConfigField(
@@ -47,21 +48,11 @@ class ESM3PerplexityConfig(BaseConfig):
         title="Model Checkpoint",
         description="ESM3 weights variant",
     )
-    score_mode: Literal["nll", "ppl"] = ConfigField(
-        default="nll",
-        title="Score Mode",
-        description="Return raw mean NLL by default, or pseudo-perplexity when set to 'ppl'.",
-    )
     batch_size: int = ConfigField(
         default=8,
         ge=1,
         title="Batch Size",
         description="Masked variants per ESM3 forward pass, pooled across sequences; lower if OOM.",
-    )
-    device: str = ConfigField(
-        default="cuda",
-        title="Device",
-        description="Device for ESM3 execution, e.g. 'cuda' or 'cuda:0'.",
     )
 
 
