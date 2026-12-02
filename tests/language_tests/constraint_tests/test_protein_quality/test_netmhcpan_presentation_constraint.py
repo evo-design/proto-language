@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from proto_tools import NetMHCpanBinding, NetMHCpanProteinOutput, ProteinScan
+from proto_tools.utils.tool_io import MissingAssetError
 
 from proto_language.constraint import ConstraintRegistry
 from proto_language.constraint.protein_quality.netmhcpan_presentation_constraint import (
@@ -79,8 +80,8 @@ class TestNetMHCpanPresentationConstraint:
         segment = Segment(sequence="MNLVPMVATVK", sequence_type="protein")
         constraint = ConstraintRegistry.create("netmhcpan-presentation", segments=[segment], config_dict={})
         with (
-            patch(_PATCH, side_effect=RuntimeError("netMHCpan was not found. It is license-gated")),
-            pytest.raises(RuntimeError, match="netMHCpan was not found"),
+            patch(_PATCH, side_effect=MissingAssetError("netmhcpan", "install")),
+            pytest.raises(MissingAssetError, match="netmhcpan: install not provisioned"),
         ):
             constraint.evaluate()
 
