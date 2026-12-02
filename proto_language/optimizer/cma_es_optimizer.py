@@ -200,6 +200,7 @@ class CMAESOptimizer(Optimizer):
             seed=config.seed,
         )
         self.num_steps = config.num_steps
+        self._target_index = next(i for i, segment in enumerate(self.segments) if segment is target_segment)
 
     def _seeded_logits_segments(self) -> list[Segment]:
         """Each generation writes sampled logits onto the target segment's proposals.
@@ -337,8 +338,7 @@ class CMAESOptimizer(Optimizer):
 
         The mean is serialized with the results (``_logits``), so the history records it next to ``sigma``.
         """
-        target_index = next(i for i, segment in enumerate(self.segments) if segment is self.target_segment)
-        results = [copy.deepcopy(row[target_index]) for row in best]
+        results = [copy.deepcopy(row[self._target_index]) for row in best]
         for seq, mu_k in zip(results, mean, strict=True):
             seq.logits = mu_k.copy()
         self.target_segment.result_sequences = results
