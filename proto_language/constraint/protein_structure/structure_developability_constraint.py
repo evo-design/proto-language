@@ -320,7 +320,8 @@ class PyRosettaEnergyConstraintConfig(BaseConfig):
         pyrosetta_config (PyRosettaEnergyConfig): PyRosetta energy settings: score function and the
             FastRelax pre-pass. The default turns ``pre_relax_structures`` on. A passed config is
             used as given, so its unset fields take proto-tools' defaults (``pre_relax_structures``
-            off).
+            off). FastRelax uses ``relax_config.scorefxn`` (``ref2015`` by default), which does not
+            follow ``scorefxn``: set both to relax and score under the same function.
     """
 
     chain: str | None = ConfigField(
@@ -342,7 +343,7 @@ class PyRosettaEnergyConstraintConfig(BaseConfig):
     pyrosetta_config: PyRosettaEnergyConfig = ConfigField(
         default_factory=lambda: PyRosettaEnergyConfig(pre_relax_structures=True),
         title="PyRosetta Config",
-        description="PyRosetta energy settings. The default relaxes first; a passed config is used as given.",
+        description="Default relaxes first; a passed config is used as given. FastRelax uses relax_config.scorefxn.",
     )
 
 
