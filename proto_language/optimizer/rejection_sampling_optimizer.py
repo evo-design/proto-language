@@ -464,8 +464,9 @@ class RejectionSamplingOptimizer(Optimizer):
     def _update_results_by_batch(self, batch_size: int) -> None:
         """Retain the top ``num_results`` of current results plus accepted proposals.
 
-        Ranks by NSGA-II rank (``survivor_selection="nsga2"``) or energy, keeping the best of each
-        cluster first when ``diversity_clustering`` is set.
+        Used by NSGA-II selection and by ``diversity_clustering``; energy selection without
+        clustering keeps its results by sorted insertion instead. With clustering, candidates are
+        ranked by NSGA-II rank or energy and the best of each cluster is kept first.
         """
         assert self.num_results is not None  # noqa: S101 -- mypy type narrowing
         accepted = [i for i in range(batch_size) if self._proposal_outcomes[i] == "accepted"]
@@ -485,8 +486,9 @@ class RejectionSamplingOptimizer(Optimizer):
             for segment in self.segments
         ]
         energies = [*self._result_energies, *(self.energy_scores[i] for i in accepted)]
+        nsga2 = self.config.survivor_selection == "nsga2"
         objectives: list[list[float]] = []
-        if self.config.survivor_selection == "nsga2":
+        if nsga2:
             accepted_population = [[segment.proposal_sequences[i] for i in accepted] for segment in self.segments]
             objectives = [
                 *self._result_objectives,
@@ -494,20 +496,23 @@ class RejectionSamplingOptimizer(Optimizer):
                     accepted_population, list(self.segments), self.constraints, "RejectionSamplingOptimizer"
                 ),
             ]
-            order = nsga2_ranked_indices(objectives, energies)
-        else:
-            order = sorted(range(len(energies)), key=energies.__getitem__)
         if self.config.diversity_clustering is not None:
+            order = (
+                nsga2_ranked_indices(objectives, energies)
+                if nsga2
+                else sorted(range(len(energies)), key=energies.__getitem__)
+            )
             ranked = self._best_per_cluster(pools, order, energies, self.num_results, self.config.diversity_clustering)
         else:
+            assert nsga2  # noqa: S101 -- energy selection without clustering never calls this
             survivors = set(nsga2_select_survivors(objectives, self.num_results))
-            ranked = [idx for idx in order if idx in survivors]
+            ranked = [idx for idx in nsga2_ranked_indices(objectives, energies) if idx in survivors]
         kept = set(ranked)
         for pool_idx, proposal_idx in enumerate(accepted, start=len(self._result_energies)):
             if pool_idx not in kept:
                 self._proposal_outcomes[proposal_idx] = DID_NOT_ENTER_TOP_K
         self._result_energies = [energies[i] for i in ranked]
-        self._result_objectives = [objectives[i] for i in ranked] if objectives else []
+        self._result_objectives = [objectives[i] for i in ranked] if nsga2 else []
         for segment, pool in zip(self.segments, pools, strict=True):
             segment.result_sequences = [pool[i] for i in ranked]
 
