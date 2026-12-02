@@ -59,7 +59,7 @@ def parse_args() -> argparse.Namespace:
         "--backbone-model",
         choices=["rfdiffusion3", "rfd4"],
         default="rfdiffusion3",
-        help="Motif scaffolding only; rfd4 does not pair with ligandmpnn.",
+        help="Motif scaffolding only; the monomer generator diffuses with RFdiffusion3.",
     )
     parser.add_argument("--num-samples", type=int, default=8, help="Total designs to generate and score.")
     parser.add_argument("--num-results", type=int, default=2, help="Top designs to keep (highest pLDDT).")

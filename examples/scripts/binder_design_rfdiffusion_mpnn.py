@@ -12,10 +12,10 @@ the full target+binder complex — a structure-confidence constraint with
 ``inputs=[binder, target]``. A ``RejectionSamplingOptimizer`` generates a batch of binders
 and keeps the lowest-energy ones.
 
-The ``--inverse-folding`` flag selects the sequence-design model: ``proteinmpnn``
-(protein-backbone only) or ``ligandmpnn`` (also conditions the binder on the target's
-ligand/nucleotide/metal atoms). Use ``ligandmpnn`` when the target is DNA or RNA, or carries
-ligand/metal cofactors, so the binder is actually conditioned on those atoms.
+The ``--inverse-folding`` flag selects the sequence-design model: ``proteinmpnn``,
+``esm-if1`` and ``caliby`` see protein chains only, while ``ligandmpnn`` also conditions the
+binder on the target's ligand/nucleotide/metal atoms. Use ``ligandmpnn`` when the target is DNA
+or RNA, or carries ligand/metal cofactors, so the binder is actually conditioned on those atoms.
 
 The target therefore appears twice, deliberately: as coordinates in the generator config
 (for docking) and as a fixed chain in the construct (for the constraint to fold). Both are
@@ -38,7 +38,13 @@ import argparse
 import logging
 from pathlib import Path
 
-from proto_tools import LigandMPNNSampleConfig, ProteinMPNNSampleConfig, RFdiffusion3Config
+from proto_tools import (
+    CalibySampleConfig,
+    ESMIF1SampleConfig,
+    LigandMPNNSampleConfig,
+    ProteinMPNNSampleConfig,
+    RFdiffusion3Config,
+)
 from proto_tools.entities.structures import Structure
 
 from proto_language import StructureBasedConstraintConfig, structure_iptm_constraint
@@ -69,9 +75,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--inverse-folding",
-        choices=["proteinmpnn", "ligandmpnn"],
+        choices=["proteinmpnn", "ligandmpnn", "esm-if1", "caliby"],
         default="proteinmpnn",
-        help="Sequence-design model; use 'ligandmpnn' for DNA/RNA targets or ligand/metal cofactors.",
+        help="Sequence-design model; only 'ligandmpnn' sees DNA/RNA targets and ligand/metal cofactors.",
     )
     parser.add_argument("--binder-length", type=int, default=80)
     parser.add_argument("--num-samples", type=int, default=8, help="Total binders to generate and score.")
@@ -104,19 +110,16 @@ def main() -> None:
     target = Segment(sequence=target_sequence, sequence_type="protein", label="target")
     construct = Construct([binder, target])
 
-    # The selected MPNN model designs num_sequences_per_structure sequences per backbone.
-    if args.inverse_folding == "ligandmpnn":
-        mpnn_kwargs = {
-            "ligandmpnn_config": LigandMPNNSampleConfig(
-                num_sequences_per_structure=args.sequences_per_backbone, device=args.device
-            )
-        }
-    else:
-        mpnn_kwargs = {
-            "proteinmpnn_config": ProteinMPNNSampleConfig(
-                num_sequences_per_structure=args.sequences_per_backbone, device=args.device
-            )
-        }
+    # The selected inverse-folding model designs num_sequences_per_structure sequences per backbone.
+    if_config_field, if_config_class = {
+        "proteinmpnn": ("proteinmpnn_config", ProteinMPNNSampleConfig),
+        "ligandmpnn": ("ligandmpnn_config", LigandMPNNSampleConfig),
+        "esm-if1": ("esm_if1_config", ESMIF1SampleConfig),
+        "caliby": ("caliby_config", CalibySampleConfig),
+    }[args.inverse_folding]
+    mpnn_kwargs = {
+        if_config_field: if_config_class(num_sequences_per_structure=args.sequences_per_backbone, device=args.device)
+    }
 
     # Generator: assigned only to the binder; target reaches it via config.
     generator = RFdiffusionMPNNBinderGenerator(
