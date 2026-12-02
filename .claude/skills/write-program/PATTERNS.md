@@ -337,6 +337,15 @@ Program([optimizer], num_results=20, seed=0).run()
 
 Dual-mode constraints (any registered with both forward and `backward=`) can be reused in a downstream MCMC stage without re-registration; the optimizer selects the gradient or discrete callable automatically.
 
+Build a dual-mode constraint with its registered backward: `ConstraintRegistry.create("borzoi-track-activity", segments, config_dict)` (or pass `backward=borzoi_track_activity_gradient_backward, backward_config=config`, where `config` is the `BorzoiTrackActivityConfig` instance also passed as `function_config`: `backward_config` does not default to `function_config`, and a dict is not validated for the backward, so `backward=` alone or a dict config fails on the backward's first config access). `Constraint(function=...)` alone is forward-only, so `GradientOptimizer` and `GradientGuidedMutationGenerator` reject it; Malinois is the exception, differentiated by the compiler. The DNA/RNA activity constraints differ in what surrounds the designed segment:
+
+- `borzoi-track-activity` / `enformer-track-activity`: inputs are left flank, target, right flank. The target starts at the model's first output bin, so the left flank needs 163,840 bp (Borzoi) or 40,960 bp (Enformer) and the right flank 360,448 bp or 155,648 bp minus the target length; missing context is padded with `A`. The Borzoi gradient differentiates all four replicates (four passes per step) and needs `borzoi_ensemble_reduce_method="mean"`.
+- `cherimoya-activity` and `puffin-promoter-activity` take one segment with fixed `context_left`/`context_right` (`left_context`/`right_context`) in the config; Puffin's gradient needs `sharpness_weight=0`.
+- `splice-transformer-*` take left flank, intron core, right flank plus 4 kb contexts; flanks without logits need `soft=1` or `hard=1`.
+- Clipped objectives (Borzoi, Enformer, Puffin `activity_threshold`) can saturate on a relaxed sequence and stop moving; `hard_start=hard_end=1.0` (straight-through) keeps the reported loss equal to the forward score of the decoded sequence.
+
+For discrete search on the same constraints, `GradientGuidedMutationGenerator` inside `MCMCOptimizer` ranks substitutions by the first-order energy change; its `relative_temperature` is in units of the estimates' standard deviation, so the draw does not depend on the constraint's scale. Unlike `MCMCOptimizer`'s `temperature`, which divides raw energy differences, it is not in energy units. Greediness still varies with the number of allowed substitutions, so lower it for long segments.
+
 Structure constraints have no `backward=` of their own; the constraint compiler differentiates them when `structure_tool` names a gradient backend: `esmfold` (pLDDT, pTM, PAE), `alphafold2_binder` (binder against a target), `alphafold2_hallucination` (one chain from scratch) or `alphafold2_fixbb` (a sequence for a reference backbone). Constraints on the same segment and backend config share one tool call per step. The single-chain backends take one protein input; fixbb's segment must have one residue per residue of `reference_chain`:
 
 ```python

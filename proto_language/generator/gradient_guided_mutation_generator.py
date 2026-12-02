@@ -28,6 +28,10 @@ from proto_language.generator.generator_registry import generator
 from proto_language.utils import softmax
 from proto_language.utils.base import BaseConfig, ConfigField
 
+# A spread of estimates at or below this fraction of the largest |gradient| is float32 rounding,
+# e.g. a gradient that is constant along each position, so the draw is uniform.
+_ROUNDING_SPREAD = 8 * float(np.finfo(np.float32).eps)
+
 
 class GradientGuidedMutationGeneratorConfig(BaseConfig):
     """Configuration for gradient-guided substitution sampling.
@@ -36,7 +40,8 @@ class GradientGuidedMutationGeneratorConfig(BaseConfig):
         masking_strategy (MaskingStrategy): Sets how many substitutions each proposal gets
             (``num_mutations`` / ``mask_fraction``) and which positions stay fixed
             (``fixed_positions``, 1-indexed). Positions are then chosen by the gradient.
-        temperature (float): Softmax temperature over negated estimated energy changes.
+        relative_temperature (float): Softmax temperature over negated estimated energy changes,
+            in units of their standard deviation across the allowed substitutions.
     """
 
     masking_strategy: MaskingStrategy = ConfigField(
@@ -44,11 +49,11 @@ class GradientGuidedMutationGeneratorConfig(BaseConfig):
         default_factory=MaskingStrategy,
         description="Mutation count and fixed positions; the gradient picks which free positions change.",
     )
-    temperature: float = ConfigField(
+    relative_temperature: float = ConfigField(
         default=1.0,
         gt=0.0,
-        title="Temperature",
-        description="Softmax temperature over -estimated energy change. Lower is greedier (> 0).",
+        title="Relative Temperature",
+        description="Softmax temperature over -estimated energy change, in units of its std; lower is greedier.",
     )
 
 
@@ -71,8 +76,19 @@ class GradientGuidedMutationGenerator(Generator):
     ``d(energy)/d(logits)``. Substituting ``new`` at position ``i`` is estimated
     to change the energy by ``grad[i, new] - grad[i, current]``. ``masking_strategy``
     sets the substitution count and fixed positions; that many substitutions at
-    distinct free positions are drawn from a softmax over ``-estimate / temperature``. The owning optimizer supplies its constraints via
-    ``_bind_constraints``; non-differentiable ones are ignored.
+    distinct free positions are drawn from a softmax over
+    ``-estimate / (relative_temperature * std)``, where ``std`` is the spread of the estimates
+    over the allowed substitutions, so the draw does not depend on the energy's scale. The draw
+    is uniform when the spread is at float32 rounding level relative to the largest gradient
+    entry, which includes every estimate being equal. The owning optimizer supplies its
+    constraints via ``_bind_constraints``; non-differentiable ones are ignored.
+
+    Unlike the ``temperature`` of the other generators, which divides a model's log-probabilities,
+    and of ``MCMCOptimizer``, which divides raw energy differences, ``relative_temperature`` is in
+    units of the estimates' spread. Constraint energies are weighted ``[0, 1]`` scores, not
+    log-probabilities, and their per-substitution estimates span orders of magnitude across
+    constraints, so no single raw-unit default suits them. Gibbs-with-gradients samplers divide
+    raw estimates instead (Grathwohl et al., 2021).
 
     Attributes:
         config (GradientGuidedMutationGeneratorConfig): Generator configuration.
@@ -110,10 +126,13 @@ class GradientGuidedMutationGenerator(Generator):
         )
 
         if self._providers is None:
-            usable = [c for c in self._constraints if constraint_supports_compiled_gradient(c, self.segment)[0]]
+            checks = [(c, *constraint_supports_compiled_gradient(c, self.segment)) for c in self._constraints]
+            usable = [c for c, ok, _ in checks if ok]
             if not usable:
+                reasons = "".join(f" {reason}" for _, _, reason in checks if reason)
                 raise RuntimeError(
-                    f"{type(self).__name__} found no differentiable constraint for segment '{self.segment.label}'."
+                    f"{type(self).__name__} found no differentiable constraint for segment "
+                    f"'{self.segment.label}'.{reasons}"
                 )
             self._providers = compile_gradient_providers(usable, self.segment)
         # Gradient at the one-hot current sequence: unit temperature/soft/hard weights
@@ -161,10 +180,16 @@ class GradientGuidedMutationGenerator(Generator):
             if grad.shape != (seq_len, len(vocab)) or not np.isfinite(grad).all():
                 raise ValueError(f"Gradient must be finite with shape {(seq_len, len(vocab))}, got {grad.shape}.")
             cur_grad = np.where(cur >= 0, grad[np.arange(seq_len), np.maximum(cur, 0)], 0.0)
-            scores = -(grad - cur_grad[:, None]) / self.config.temperature
-            mask = np.zeros_like(scores, dtype=bool)
+            estimate = grad - cur_grad[:, None]
+            mask = np.zeros_like(estimate, dtype=bool)
             mask[cur >= 0, cur[cur >= 0]] = True  # current residue is not a substitution
             mask[fixed, :] = True
+            # Energies are bounded scores whose per-substitution changes are tiny in absolute terms.
+            spread = float(np.std(estimate[~mask])) if (~mask).any() else 0.0
+            if spread > _ROUNDING_SPREAD * float(np.abs(grad).max()):
+                scores = -estimate / (self.config.relative_temperature * spread)
+            else:
+                scores = np.zeros_like(estimate)
             seq_list = list(proposal.sequence)
             for _ in range(masked_seq.count(MASK_TOKEN)):
                 probs = softmax(np.where(mask, -np.inf, scores).reshape(1, -1))[0]

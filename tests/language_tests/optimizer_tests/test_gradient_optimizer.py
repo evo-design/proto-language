@@ -1358,6 +1358,65 @@ class TestCompiledConstraints:
         assert score == 4.0
         assert any("Using grouped loss" in record.message for record in caplog.records)
 
+    def test_dual_mode_constraint_without_backward_names_the_registered_backward(self) -> None:
+        from proto_language.constraint import parade_utr_activity_constraint
+
+        seg = Segment(sequence="ACGT" * 5, sequence_type="dna")
+        con = Constraint(inputs=[seg], function=parade_utr_activity_constraint, function_config={"device": "cpu"})
+        with pytest.raises(ValueError, match=r"ConstraintRegistry.create\('parade-utr-activity'") as excinfo:
+            GradientOptimizer(
+                target_segment=seg,
+                constructs=[Construct([seg])],
+                generators=[PositionWeightGenerator(PositionWeightGeneratorConfig())],
+                constraints=[con],
+                config=GradientOptimizerConfig(num_steps=1),
+            )
+        assert "backward=parade_utr_activity_gradient_backward, backward_config=<a ParadeUTRActivityConfig" in str(
+            excinfo.value
+        )
+
+    def test_following_the_missing_backward_advice_gives_the_backward_its_config(self) -> None:
+        from proto_language.constraint import (
+            ParadeUTRActivityConfig,
+            parade_utr_activity_constraint,
+            parade_utr_activity_gradient_backward,
+        )
+
+        seg = Segment(sequence="ACGT" * 5, sequence_type="dna")
+        config = ParadeUTRActivityConfig(device="cpu")
+        backward_only = Constraint(
+            inputs=[seg],
+            function=parade_utr_activity_constraint,
+            function_config=config,
+            backward=parade_utr_activity_gradient_backward,
+        )
+        assert backward_only.backward_config is None  # backward_config does not default to function_config
+        dict_config = Constraint(
+            inputs=[seg],
+            function=parade_utr_activity_constraint,
+            function_config={"device": "cpu"},
+            backward=parade_utr_activity_gradient_backward,
+            backward_config={"device": "cpu"},
+        )
+        assert isinstance(dict_config.backward_config, dict)  # not validated for the backward
+        con = Constraint(
+            inputs=[seg],
+            function=parade_utr_activity_constraint,
+            function_config=config,
+            backward=parade_utr_activity_gradient_backward,
+            backward_config=config,
+        )
+        assert con.backward_config is config
+        generator = PositionWeightGenerator(PositionWeightGeneratorConfig())
+        generator.assign(seg)
+        GradientOptimizer(
+            target_segment=seg,
+            constructs=[Construct([seg])],
+            generators=[generator],
+            constraints=[con],
+            config=GradientOptimizerConfig(num_steps=1),
+        )
+
     def test_rejects_discrete_constraint_without_compiled_gradient(self) -> None:
         seg = Segment(sequence="AA", sequence_type="protein")
         con = Constraint(inputs=[seg], function=_scorer, function_config=_Cfg(), label="plain")

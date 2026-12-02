@@ -1,22 +1,28 @@
-"""Sequence novelty constraint: penalize BLAST identity to known sequences above a ceiling.
+"""Sequence novelty constraints: penalize BLAST identity to known sequences above a ceiling.
 
-The proposals of one batch are searched together with the proto-tools ``blast-search`` tool, as one
-multi-record FASTA query whose hits are routed back to proposals by ``qseqid``: either online against
-an NCBI database (``blast_config.database``, e.g. ``nt``/``nr``; slow and rate-limited, so one
-submission per batch rather than per proposal) or locally against a BLAST+ database stem
-(``search_mode="local"``, ``local_db``). Hits covering less than
-``min_query_coverage`` of the query are ignored; coverage is measured per HSP (one local alignment),
-so a subject matched by several short HSPs does not add them up. The score is 0.0 while the top
-remaining percent identity is at or below ``max_identity`` and rises linearly to 1.0 at 100% identity
+This module hosts two constraints that differ only in where they search, mirroring the
+proto-tools BLAST tools. ``blast-novelty`` searches an NCBI database (``blast_config.database``,
+e.g. ``nt``/``nr``/``swissprot``) online with ``blast-search``; the service is slow and
+rate-limited, so each batch is one submission rather than one per proposal.
+``local-blast-novelty`` searches a BLAST+ database on disk (``blast_config.database`` is its path
+stem; build one with ``blast-create-db``) with ``local-blast-search``.
+
+Both search the proposals of one batch together, as one multi-record FASTA query whose hits are
+routed back to proposals by ``qseqid``. Hits covering less than ``min_query_coverage`` of the query
+are ignored; coverage is measured per HSP (one local alignment), so a subject matched by several
+short HSPs does not add them up. The score is 0.0 while the top remaining percent identity is at or
+below ``max_identity`` and rises linearly to 1.0 at 100% identity
 (``calculate_percentage_range_deviation``). No qualifying hits scores 0.0.
 
-``blast_config.evalue`` is unset by default, so BLAST's default cutoff of 10 applies. An identical match
-to a short peptide can have an E-value above 10 and go unreported, which reads as novel: raise
-``blast_config.evalue`` for short peptides (for local search also consider ``task="blastp-short"``).
+``blast_config.evalue`` is unset by default, so BLAST's default cutoff of 10 applies. An identical
+match to a short peptide can have an E-value above 10 and go unreported, which reads as novel: raise
+``blast_config.evalue`` for short peptides, and for ``local-blast-novelty`` also consider
+``task="blastp-short"``.
 
-Use it to check novelty against public NCBI databases (``nr``, ``nt``, Swiss-Prot) without a local
-copy, or for DNA queries. For proteins against your own reference set, ``protein-max-identity``
-(MMseqs2) is faster; ``mmseqs-gene-similarity`` covers local gene databases.
+Use ``blast-novelty`` to check novelty against public NCBI databases without a local copy, and
+``local-blast-novelty`` for your own reference set or a local copy of one, or for DNA queries. For
+proteins against your own reference set, ``protein-max-identity`` (MMseqs2) is faster;
+``mmseqs-gene-similarity`` covers local gene databases.
 
 Examples:
     Keep a designed protein below 60% identity to Swiss-Prot:
@@ -33,11 +39,19 @@ Examples:
 
 import hashlib
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from proto_tools import BlastSearchConfig, BlastSearchInput, run_blast_search
+from proto_tools import (
+    BlastSearchConfig,
+    BlastSearchInput,
+    LocalBlastSearchConfig,
+    run_blast_search,
+    run_local_blast_search,
+)
 from proto_tools.tools.sequence_alignment import BlastHit
+from proto_tools.utils import BaseToolOutput
 
 from proto_language.constraint.constraint_registry import constraint
 from proto_language.core import ConstraintOutput, Sequence
@@ -48,17 +62,14 @@ from proto_language.utils.base import BaseConfig, ConfigField
 _PROGRAM_QUERY_TYPE = {"blastn": "dna", "blastx": "dna", "tblastx": "dna", "blastp": "protein", "tblastn": "protein"}
 
 
-class BlastNoveltyConfig(BaseConfig):
-    """Configuration for the BLAST sequence-novelty constraint.
+class _BlastNoveltyBaseConfig(BaseConfig):
+    """Identity ceiling and coverage filter shared by the BLAST novelty constraints.
 
     Attributes:
         max_identity (float): Percent identity (0-100) to the closest qualifying hit above
             which the proposal is penalized.
         min_query_coverage (float): Minimum fraction of the query a single HSP must span
             to count (filters short local matches; HSPs of one subject are not summed).
-        blast_config (BlastSearchConfig): BLAST search settings; ``program`` must match the
-            input type (blastn/blastx/tblastx for DNA, blastp/tblastn for protein). Its
-            ``evalue`` defaults to BLAST's 10; raise it for short peptides (see module docs).
     """
 
     max_identity: float = ConfigField(
@@ -75,10 +86,45 @@ class BlastNoveltyConfig(BaseConfig):
         title="Min Query Coverage",
         description="Minimum fraction of the query one HSP must span to count (HSPs are not summed).",
     )
+
+
+class BlastNoveltyConfig(_BlastNoveltyBaseConfig):
+    """Configuration for the online BLAST sequence-novelty constraint.
+
+    Attributes:
+        max_identity (float): Percent identity (0-100) to the closest qualifying hit above
+            which the proposal is penalized.
+        min_query_coverage (float): Minimum fraction of the query a single HSP must span
+            to count (filters short local matches; HSPs of one subject are not summed).
+        blast_config (BlastSearchConfig): NCBI BLAST settings; ``program`` must match the
+            input type (blastn/blastx/tblastx for DNA, blastp/tblastn for protein). Its
+            ``evalue`` defaults to BLAST's 10; raise it for short peptides (see module docs).
+    """
+
     blast_config: BlastSearchConfig = ConfigField(
         default_factory=BlastSearchConfig,
         title="BLAST Config",
-        description="BLAST search settings (online NCBI database or local BLAST+ database).",
+        description="NCBI BLAST search settings (program and NCBI database).",
+    )
+
+
+class LocalBlastNoveltyConfig(_BlastNoveltyBaseConfig):
+    """Configuration for the local BLAST+ sequence-novelty constraint.
+
+    Attributes:
+        max_identity (float): Percent identity (0-100) to the closest qualifying hit above
+            which the proposal is penalized.
+        min_query_coverage (float): Minimum fraction of the query a single HSP must span
+            to count (filters short local matches; HSPs of one subject are not summed).
+        blast_config (LocalBlastSearchConfig): BLAST+ settings; ``database`` is the local
+            database path stem and ``program`` must match the input type (blastn/blastx/tblastx
+            for DNA, blastp/tblastn for protein). Its ``evalue`` defaults to BLAST's 10; for
+            short peptides raise it and consider ``task="blastp-short"`` (see module docs).
+    """
+
+    blast_config: LocalBlastSearchConfig = ConfigField(
+        title="Local BLAST Config",
+        description="BLAST+ search settings; `database` is the path stem of a local BLAST database.",
     )
 
 
@@ -86,7 +132,7 @@ class BlastNoveltyConfig(BaseConfig):
     key="blast-novelty",
     label="BLAST Sequence Novelty",
     config=BlastNoveltyConfig,
-    description="Penalize percent identity to the closest BLAST hit (online NCBI or local database) above a novelty ceiling.",
+    description="Penalize percent identity to the closest NCBI BLAST hit (online) above a novelty ceiling.",
     tools_called=["blast-search"],
     category="sequence_alignment",
     supported_sequence_types=["dna", "protein"],
@@ -94,12 +140,12 @@ class BlastNoveltyConfig(BaseConfig):
 def blast_novelty_constraint(
     input_sequences: list[tuple[Sequence, ...]], config: BlastNoveltyConfig
 ) -> list[ConstraintOutput]:
-    """Score proposals by their top BLAST identity relative to ``max_identity``.
+    """Score proposals by their top online BLAST identity relative to ``max_identity``.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples holding one DNA or
             protein sequence.
-        config (BlastNoveltyConfig): Identity ceiling, coverage filter and BLAST settings.
+        config (BlastNoveltyConfig): Identity ceiling, coverage filter and NCBI BLAST settings.
 
     Returns:
         list[ConstraintOutput]: Score in ``[0, 1]`` (0 = novel). ``metadata`` carries
@@ -109,6 +155,60 @@ def blast_novelty_constraint(
     Raises:
         ValueError: If ``blast_config.program`` does not match a proposal's sequence type, or
             BLAST returns a hit for a query that was not submitted.
+    """
+    return _score_novelty(input_sequences, config, lambda query: run_blast_search(query, config.blast_config))
+
+
+@constraint(
+    key="local-blast-novelty",
+    label="Local BLAST Sequence Novelty",
+    config=LocalBlastNoveltyConfig,
+    description="Penalize percent identity to the closest hit in a local BLAST+ database above a novelty ceiling.",
+    tools_called=["local-blast-search"],
+    category="sequence_alignment",
+    supported_sequence_types=["dna", "protein"],
+)
+def local_blast_novelty_constraint(
+    input_sequences: list[tuple[Sequence, ...]], config: LocalBlastNoveltyConfig
+) -> list[ConstraintOutput]:
+    """Score proposals by their top local BLAST+ identity relative to ``max_identity``.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples holding one DNA or
+            protein sequence.
+        config (LocalBlastNoveltyConfig): Identity ceiling, coverage filter and BLAST+ settings.
+
+    Returns:
+        list[ConstraintOutput]: Score in ``[0, 1]`` (0 = novel). ``metadata`` carries
+            ``top_identity`` (top qualifying percent identity, 0.0 if none), ``top_hit_id``
+            and ``num_hits`` (qualifying hits).
+
+    Raises:
+        ValueError: If ``blast_config.program`` does not match a proposal's sequence type, or
+            BLAST returns a hit for a query that was not submitted.
+    """
+    return _score_novelty(input_sequences, config, lambda query: run_local_blast_search(query, config.blast_config))
+
+
+def _score_novelty(
+    input_sequences: list[tuple[Sequence, ...]],
+    config: BlastNoveltyConfig | LocalBlastNoveltyConfig,
+    search: Callable[[BlastSearchInput], BaseToolOutput],
+) -> list[ConstraintOutput]:
+    """Search a batch as one FASTA query, route hits by ``qseqid`` and score the top covered identity.
+
+    Args:
+        input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples holding one sequence.
+        config (BlastNoveltyConfig | LocalBlastNoveltyConfig): Identity ceiling, coverage filter
+            and the BLAST settings whose ``program`` must match each proposal's sequence type.
+        search (Callable[[BlastSearchInput], BaseToolOutput]): Runs the BLAST tool on the query.
+
+    Returns:
+        list[ConstraintOutput]: One scored output per proposal.
+
+    Raises:
+        ValueError: If ``blast_config.program`` does not match a proposal's sequence type, or BLAST returns
+            a hit for a query that was not submitted.
     """
     program = config.blast_config.program
     for (seq,) in input_sequences:
@@ -132,7 +232,7 @@ def blast_novelty_constraint(
     query_path.parent.mkdir(parents=True, exist_ok=True)
     if not query_path.exists():
         query_path.write_text(fasta)
-    output = run_blast_search(BlastSearchInput(query=query_path), config.blast_config)
+    output = search(BlastSearchInput(query=query_path))
 
     hits_by_query: dict[str, list[BlastHit]] = {query_id: [] for query_id in query_ids}
     for hit in output.hits:
