@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=proteinhunter_sweep
-#SBATCH --partition=gpu,gpu_high_mem
+# Set --partition to your site's GPU partition(s), e.g. via `sbatch --partition=<name>`.
 #SBATCH --time=01:00:00
 #SBATCH --gpus=1
 #SBATCH --cpus-per-task=2

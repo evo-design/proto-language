@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=intron_design_evo2
-#SBATCH --partition=gpu,gpu_batch
+# Set --partition to your site's GPU partition(s), e.g. via `sbatch --partition=<name>`.
 #SBATCH --time=12:00:00
 #SBATCH --gpus=1
 #SBATCH --array=0-99%10
