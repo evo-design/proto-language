@@ -46,7 +46,8 @@ def test_prefers_largest_estimated_energy_drop() -> None:
 
 
 def test_temperature_is_relative_to_the_estimate_spread() -> None:
-    # Bounded [0, 1] energies give per-substitution estimates near 1e-3; the default temperature must still steer.
+    # Bounded [0, 1] energies give per-substitution estimates near 1e-3, which an absolute temperature
+    # of 0.1 would flatten to a near-uniform draw; relative to their spread, 0.1 still picks the best.
     seg, gen = _make(scale=1e-4, temperature=0.1)
     for _ in range(20):
         seg.proposal_sequences[0].sequence = "AAAAA"
