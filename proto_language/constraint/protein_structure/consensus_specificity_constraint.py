@@ -43,11 +43,14 @@ from proto_language.constraint.constraint_registry import constraint
 from proto_language.constraint.protein_structure.dna_binding_structure_helper import resolve_structure_paths
 from proto_language.constraint.protein_structure.dna_motif_specificity_constraint import (
     DNA_TO_INT,
+    _dna_strands,
+    _motif_rows,
     _to_ppm_matrix,
     sliding_logprob_advantage,
 )
 from proto_language.constraint.protein_structure.structure_constraint_config import StructureBasedConstraintConfig
 from proto_language.core import ConstraintOutput, Sequence
+from proto_language.utils import MAX_ENERGY
 from proto_language.utils.base import ConfigField
 
 logger = logging.getLogger(__name__)
@@ -124,7 +127,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         off_target_motifs (list[str]): Off-target motifs (same length as the target).
         dna_indices (list[int]): 0-based DNA positions mapped to motif positions.
         desired_margin (float): Sliding-logprob margin scale (kept for parity / metadata).
-        dna_chain_label (int): Canonical DNA chain label for motif indexing (fwd strand typically 0).
+        dna_chain_label (int): Index of the DNA chain the motif is read on, among the DNA chains (0 = first).
         reference_path (str): Path to the JSON reference margin mean/std distribution.
         na_mpnn_config (NAMPNNSpecificityConfig): Tool config for na-mpnn-specificity predictions.
         deeppbs_config (DeepPBSSpecificityConfig): Tool config for deeppbs-specificity predictions.
@@ -165,7 +168,7 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         title="DNA Chain Label",
         default=0,
         ge=0,
-        description="Canonical DNA chain label for motif indexing when multiple DNA chains exist (fwd strand 0).",
+        description="Index of the DNA chain the motif is read on, among the DNA chains in order (0 = first).",
     )
     reference_path: str = ConfigField(
         title="Reference Path",
@@ -241,25 +244,23 @@ class ConsensusSpecificityConfig(StructureBasedConstraintConfig):
         return self
 
 
-def _select_chain_ppm(result: Any, dna_chain_label: int, motif_len: int) -> np.ndarray:
-    """Row-normalize a result's PPM and select the canonical DNA chain rows.
+def _margin_for_result(result: Any, strands: list[str], config: ConsensusSpecificityConfig) -> dict[str, float] | str:
+    """Sliding-logprob specificity advantage (margin) on the selected strand's rows of one tool result.
 
-    Falls back to all rows when chain labels are unavailable or the selected chain
-    is shorter than the motif.
+    Args:
+        result (Any): One NA-MPNN or DeepPBS specificity result.
+        strands (list[str]): The candidate's DNA strands, in complex order.
+        config (ConsensusSpecificityConfig): Supplies the motifs and ``dna_chain_label``.
+
+    Returns:
+        dict[str, float] | str: ``target_lp``, ``best_off_lp`` and ``advantage``, or why the
+            selected strand's rows cannot be read.
     """
+    rows = _motif_rows(result, strands, config.dna_chain_label, len(config.target_motif))
+    if isinstance(rows, str):
+        return f"{result.source_method}: {rows}"
     ppm = _to_ppm_matrix(result.predicted_ppm)
-    chain_labels = np.asarray(getattr(result, "chain_labels", []), dtype=np.int64)
-    if chain_labels.shape[0] == ppm.shape[0]:
-        chain_mask = chain_labels == int(dna_chain_label)
-        if int(np.sum(chain_mask)) >= motif_len:
-            ppm = ppm[chain_mask]
-    return ppm
-
-
-def _margin_for_result(result: Any, config: ConsensusSpecificityConfig) -> dict[str, float]:
-    """Sliding-logprob specificity advantage (margin) for one tool result."""
-    ppm = _select_chain_ppm(result, config.dna_chain_label, len(config.target_motif))
-    return sliding_logprob_advantage(ppm, config.target_motif, config.off_target_motifs)
+    return sliding_logprob_advantage(ppm[rows], config.target_motif, config.off_target_motifs)
 
 
 @constraint(
@@ -305,10 +306,14 @@ def consensus_operator_specificity_constraint(
             (strong discrimination) maps toward 0.0. Metadata carries each model's
             margin, z-score, and the consensus ``C``, plus ``deeppbs_used_fallback`` (and
             ``deeppbs_fallback_reason``) when DeepPBS's ``allow_fallback`` returned a uniform PPM.
+            A candidate whose selected-strand rows either tool cannot locate scores
+            ``MAX_ENERGY`` with ``readout_error``.
 
     Raises:
         RuntimeError: If NA-MPNN or DeepPBS returns a mismatched number of
-            predictions; tool crashes propagate unchanged.
+            predictions, or a result without a chain label or true base per row;
+            tool crashes propagate unchanged.
+        ValueError: If ``dna_chain_label`` or the motif does not fit a candidate's DNA chains.
     """
     if not input_sequences:
         return []
@@ -334,12 +339,27 @@ def consensus_operator_specificity_constraint(
         raise RuntimeError("DeepPBS specificity returned a mismatched number of predictions.")
 
     outputs: list[ConstraintOutput] = []
-    for idx, pdb_path in enumerate(pdb_paths):
-        na_margin = _margin_for_result(na_results[idx], config)
+    for idx, (candidate, pdb_path) in enumerate(zip(input_sequences, pdb_paths, strict=True)):
+        strands = _dna_strands(candidate, config.dna_chain_label, len(config.target_motif))
+        na_margin = _margin_for_result(na_results[idx], strands, config)
+        pbs_margin = _margin_for_result(deeppbs_results[idx], strands, config)
+        if isinstance(na_margin, str) or isinstance(pbs_margin, str):
+            # Rows this one prediction dropped or misplaced cannot be read on the selected
+            # strand, so the candidate soft-fails rather than scoring the wrong rows.
+            error = "; ".join(margin for margin in (na_margin, pbs_margin) if isinstance(margin, str))
+            logger.warning("consensus readout for %s: %s", pdb_path, error)
+            metadata_error: dict[str, object] = {
+                "pdb_path": pdb_path,
+                "source_method": "consensus",
+                "dna_chain_label": int(config.dna_chain_label),
+                "readout_error": error,
+            }
+            outputs.append(ConstraintOutput(score=MAX_ENERGY, metadata=metadata_error))
+            continue
+
         na_advantage = na_margin["advantage"]
         z_na = z_score(na_advantage, na_ref["mean"], na_ref["std"]) if np.isfinite(na_advantage) else 0.0
 
-        pbs_margin = _margin_for_result(deeppbs_results[idx], config)
         pbs_advantage = pbs_margin["advantage"]
         z_pbs = z_score(pbs_advantage, pbs_ref["mean"], pbs_ref["std"]) if np.isfinite(pbs_advantage) else 0.0
 
