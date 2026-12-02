@@ -202,13 +202,14 @@ def borzoi_track_activity_gradient_backward(
     outputs: dict[int, GradientConstraintOutput] = {}
     for target_length, indices in groups.items():
         terms, weights = _activity_terms(config, target_length)
+        gradient_input = BorzoiGradientInput(
+            inputs=[candidates[idx] for idx in indices],
+            temperature=1.0 if temperature is None else temperature,
+        )
         # The forward averages the four replicates of borzoi-ensemble, so differentiate each one.
         per_replicate = [
             run_borzoi_gradient(
-                BorzoiGradientInput(
-                    inputs=[candidates[idx] for idx in indices],
-                    temperature=1.0 if temperature is None else temperature,
-                ),
+                gradient_input,
                 BorzoiGradientConfig(
                     gradient_terms=terms,
                     species=config.organism,
