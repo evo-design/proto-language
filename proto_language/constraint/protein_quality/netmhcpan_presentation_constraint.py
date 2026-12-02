@@ -1,20 +1,12 @@
 """MHC class I presentation (immunogenicity-risk) constraint backed by netMHCpan.
 
 Each protein is scanned with the proto-tools ``netmhcpan-protein`` tool, which scores every
-``peptide_lengths`` window against every allele in the configured panel and summarizes the
-predictions per protein. The score is one of those summaries, both in ``[0, 1]`` with lower
-meaning fewer predicted class I ligands:
-
-- ``binding_propensity`` (default): the mean over window-allele pairs of a logistic in log
-  %rank, 0.5 at ``weak_rank``. The tool's README recommends it as the optimization target
-  because, unlike a binder count, it moves before a window crosses a threshold.
-- ``strong_binder_fraction``: the fraction of window-allele pairs at or below ``strong_rank``
-  (default 0.5 %rank).
-
-%rank is a percentile against random natural peptides scored on the same allele, so about
-``strong_rank / 100`` of random natural peptides are strong binders by construction: expect
-small values and weight the constraint accordingly. Presentation is not immunogenicity;
-processing, TAP transport and T-cell tolerance are not modelled.
+``peptide_lengths`` window against the configured allele panel, and the configured per-protein
+summary (``metric``) is the score; lower means fewer predicted class I ligands. See the
+proto-tools netMHCpan README for the %rank background and what each summary measures.
+Presentation is not immunogenicity: processing, TAP transport and T-cell tolerance are not
+modelled. A proposal with a residue outside the 20 standard amino acids scores ``MAX_ENERGY``
+with a ``netmhcpan_presentation_error``, since netMHCpan cannot score it as written.
 
 netMHCpan is license-gated software that proto-tools cannot download. Without a local install
 the tool call raises an error naming how to provision it (``netmhcpan/SETUP.md`` in
@@ -46,10 +38,11 @@ class NetMHCpanPresentationConfig(BaseConfig):
 
     Attributes:
         metric (Literal['binding_propensity', 'strong_binder_fraction']): Per-protein netMHCpan
-            summary used as the score; both lie in ``[0, 1]`` and lower is better.
-        netmhcpan_config (NetMHCpanProteinConfig): netMHCpan protein-scan settings: the allele
-            panel (default ``["HLA-A02:01"]``), ``peptide_lengths`` (default 8-11), the
-            ``strong_rank``/``weak_rank`` %rank thresholds (0.5/2.0), and the install path.
+            summary used as the score, both in ``[0, 1]`` with lower better.
+            ``binding_propensity`` is the mean over window-allele pairs of a logistic in log
+            %rank (0.5 at ``weak_rank``), so it moves before any window crosses a threshold;
+            ``strong_binder_fraction`` is the fraction of pairs at or below ``strong_rank``.
+        netmhcpan_config (NetMHCpanProteinConfig): netMHCpan protein-scan settings.
     """
 
     metric: Literal["binding_propensity", "strong_binder_fraction"] = ConfigField(
