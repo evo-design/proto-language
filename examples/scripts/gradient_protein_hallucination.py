@@ -59,16 +59,18 @@ con1 = Constraint(
     backward_config=_EmptyCfg(),
     label="structure_s1",
 )
-# For real pipelines, add a naturalness constraint:
+# For real pipelines, add a naturalness constraint, whose weight the preset ramps by its label:
 # con1_nat = Constraint(inputs=[segment], backward=ablang_perplexity_gradient_backward,
-#     backward_config=AbLangPerplexityConfig(temperature=0.6), label="ablang_s1", weight=0.2)
+#     backward_config=AbLangPerplexityConfig(temperature=0.6), label="ablang", weight=0.2)
+stage1_config = GradientOptimizerConfig.germinal_logit_preset()
+stage1_config.constraint_weight_schedules = None  # This mock has no "ablang" constraint to ramp
 
 stage1 = GradientOptimizer(
     target_segment=segment,
     constructs=[construct],
     generators=[gen1],
     constraints=[con1],
-    config=GradientOptimizerConfig.germinal_logit_preset(),
+    config=stage1_config,
 )
 
 # Stage 2: Softmax phase — soft=1, temperature anneals 1→0.01
