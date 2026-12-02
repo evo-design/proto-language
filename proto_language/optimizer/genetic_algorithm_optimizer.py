@@ -67,7 +67,8 @@ class GeneticAlgorithmOptimizerConfig(WeightScheduleConfig):
             first, failing ones by total filter threshold miss (sum of ``max(0, score - threshold)``).
             Under either NSGA-II mode each result's ``metadata["genetic_algorithm"]`` records its
             ``pareto_rank`` (its front in the current population, 1 = non-dominated) and
-            ``crowding_distance`` within that front (infinite at a front's ends, exported as null).
+            ``crowding_distance`` within that front (infinite at a front's ends, exported as null);
+            ``"energy"`` removes both from results carried in from an earlier NSGA-II stage.
         crossover_positions (dict[str, list[int]] | None):
             Optional zero-based crossover positions, keyed by segment label.
         crossover_excluded_positions (dict[str, list[int]] | None):
@@ -896,13 +897,16 @@ class GeneticAlgorithmOptimizer(Optimizer):
             selected = ranked[: self.num_results]
         for segment in self.segments:
             segment.result_sequences = [copy.deepcopy(segment.proposal_sequences[idx]) for idx in selected]
-            if not nsga2:
-                continue
             for seq, idx in zip(segment.result_sequences, selected, strict=True):
-                seq._metadata.setdefault("genetic_algorithm", {}).update(
-                    pareto_rank=int(self._population_nsga2_ranks[idx]) + 1,
-                    crowding_distance=self._population_nsga2_crowding[idx],
-                )
+                if nsga2:
+                    seq._metadata.setdefault("genetic_algorithm", {}).update(
+                        pareto_rank=int(self._population_nsga2_ranks[idx]) + 1,
+                        crowding_distance=self._population_nsga2_crowding[idx],
+                    )
+                else:
+                    # Drop a rank inherited from an earlier NSGA-II stage, which this population's ranking no longer backs.
+                    for key in ("pareto_rank", "crowding_distance"):
+                        seq._metadata.get("genetic_algorithm", {}).pop(key, None)
         self.energy_scores = [float(self._population_energies[idx]) for idx in selected]
 
     def _save_ga_snapshot(self, generation: int) -> None:

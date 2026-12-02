@@ -665,6 +665,9 @@ def test_genetic_algorithm_records_pareto_rank_and_crowding(survivor_selection: 
     """AAAA, CCCC and AACC trade A for C (front 1, ends infinitely crowded); GGGG is dominated by all three."""
     segment = Segment(sequence="AAAA", sequence_type="dna", label="dna")
     segment.result_sequences = [Sequence(s, "dna") for s in ["GGGG", "AACC", "AAAA", "CCCC"]]
+    for seq in segment.result_sequences:
+        # A rank carried in from an earlier NSGA-II stage; energy selection must drop it.
+        seq._metadata["genetic_algorithm"] = {"pareto_rank": 9, "crowding_distance": 0.5}
     constraints = [
         Constraint(inputs=[segment], function=target_a_constraint, function_config=TargetAConfig()),
         Constraint(inputs=[segment], function=non_c_constraint, function_config=TargetAConfig()),
