@@ -4,7 +4,7 @@ Long-form testing reference for `proto-language`: commands, markers, placement, 
 
 ## Commands
 
-Use `--cpu-only` for normal local runs and `--cpu-only --no-envs` for a CI-equivalent unit run. Plain `pytest` skips slow and integration tests, but it does not skip tests marked `uses_gpu`.
+Use `--cpu-only` for normal local runs and `--cpu-only --no-envs` for a CI-equivalent unit run. Plain `pytest` skips slow and network tests, but it does not skip tests marked `uses_gpu` or `uses_env`.
 
 ```bash
 pytest --cpu-only -x                              # fast CPU-focused feedback
@@ -12,9 +12,10 @@ pytest --cpu-only --no-envs                       # hermetic unit run, as unit-t
 pytest tests/language_tests/generator_tests --cpu-only -x
 pytest -k "test_name" --cpu-only -x
 pytest --cpu-only --skip-ci                       # additionally skip skip_ci and hide CUDA
-pytest --integration --cpu-only -v                # external-tool tests, CPU only
-pytest --gpu-only -k "esm2" -x                    # GPU-marked tests only, still respects slow/integration gates
+pytest --network --cpu-only -v                    # CPU tests including tool envs and live services, as integration-tests.yml runs it
+pytest --gpu-only -k "esm2" -x                    # GPU-marked tests only, still respects slow/network gates
 pytest --gpu-only --slow -k "beam_search" -x      # slow GPU subset
+pytest --multi-gpu                                # only uses_gpu(n >= 2) tests, slow ones included
 pytest --cpu-only --random-order                   # shuffle order; deterministic otherwise
 
 ruff check proto_language tests
@@ -26,7 +27,7 @@ python .github/scripts/validate_exports.py --verbose
 Current GitHub workflows:
 
 - `unit-tests.yml`: non-draft PRs and manual `workflow_dispatch`, runs `pytest --cpu-only --no-envs -q --override-ini="log_cli=false" --cov --cov-report=term-missing`.
-- `integration-tests.yml`: scheduled/manual, and on a PR when the `run-integration` label is added and on each push while it stays; caches `~/.proto/.micromamba`, installs MAFFT and runs `pytest --integration --cpu-only -v --random-order`, which includes the CPU `uses_env` tests that the unit run skips.
+- `integration-tests.yml`: scheduled/manual, and on a PR when the `run-integration` label is added and on each push while it stays; caches `~/.proto/.micromamba`, installs MAFFT and runs `pytest --network --cpu-only -v --random-order`, which includes the CPU `uses_env` and `network` tests that the unit run skips.
 - `checks.yml`: non-draft PRs, runs `ruff check`, `ruff format --check`, `mypy proto_language/`, and export validation.
 - `submodule-check.yml`: non-draft PRs, verifies `proto-tools` points at the latest `main`.
 - `claude.yml`: responds to `@claude` mentions in issue/PR/review comments (code review or scoped Q&A); not a test workflow.
@@ -35,11 +36,13 @@ Current GitHub workflows:
 
 | Marker | When to use | Selection behavior |
 |---|---|---|
-| `@pytest.mark.uses_gpu` | Test requires CUDA/model GPU execution. Optional arg: `@pytest.mark.uses_gpu(n)` skips unless ≥`n` GPUs are visible (defaults to 1). | Included by default unless also slow/integration; skipped by `--cpu-only`; selected by `--gpu-only`; auto-skipped when fewer than `n` GPUs visible |
+| `@pytest.mark.uses_gpu` | Test requires CUDA/model GPU execution. Optional arg: `@pytest.mark.uses_gpu(n)` skips unless ≥`n` GPUs are visible (defaults to 1). | Included by default unless also slow/network; skipped by `--cpu-only`; selected by `--gpu-only`; auto-skipped when fewer than `n` GPUs visible. Mark every test that needs more than one GPU with its count: `--multi-gpu` runs exactly the tests with `n >= 2`, slow ones included, since `-m` cannot select on the count |
 | `@pytest.mark.uses_cpu` | Auto-applied to non-GPU tests. Optional arg: `@pytest.mark.uses_cpu(n)` skips unless ≥`n` CPUs are visible (matches `proto_tools._detect_cpus`). | Auto-marked on bare tests; skipped by `--gpu-only`; parametric form gated on CPU count |
 | `@pytest.mark.slow` | Test takes long enough to disrupt default feedback | Skipped by default; included by `--all`; selected alone by `--slow` |
-| `@pytest.mark.integration` | Test requires external tools/services such as MAFFT | Skipped by default; included by `--integration` or `--all`; auto-marked `uses_env` |
-| `@pytest.mark.uses_env` | Test builds or runs a real proto-tools tool env (an unmocked tool call). Auto-applied to `uses_gpu` and `integration` tests | Runs by default; skipped by `--no-envs` |
+| `@pytest.mark.uses_env` | Test builds or runs a real proto-tools tool env (an unmocked tool call, e.g. MAFFT or pyhmmer). Auto-applied to `uses_gpu` tests; do not add it by hand there | Runs by default; skipped by `--no-envs` |
+| `@pytest.mark.requires_credential("ENV_VAR", ...)` | Test cannot run without these credentials, named by the environment variable a proto-tools `ConfigField(credential=...)` falls back to (`NCBI_API_KEY`, ...). Use it rather than an in-body `os.environ` check, and only for tests that cannot run without the credential | Skipped at collection unless every one is set (a blank value counts as unset); a name no tool config declares fails the run, so a typo never skips a test forever |
+| `@pytest.mark.extensive` | Combinatorial test (e.g. every optimizer × generator combination) too broad for a normal run | Skipped unless `--ext` (or `--extensive`); `--ext` also lifts the slow gate |
+| `@pytest.mark.network` | Test calls a live external service (ColabFold MSA server, NCBI, UniProt, RCSB, ...) rather than a mocked transport. Mark it whenever the test would fail with the network blocked; a test that also runs a tool env keeps `uses_env` too | Skipped unless `--network`; not enabled by `--all` or `--ext`, so an upstream queue or outage never decides how long a run takes |
 | `@pytest.mark.skip_ci` | Test is not valid in GitHub Actions or local CI simulation (e.g. needs a local file or service the runner lacks). Not for tests that are slow or run a tool: use `slow` or `uses_env` | Skipped when `GITHUB_ACTIONS=true` or `--skip-ci` |
 | `@pytest.mark.asyncio` | Optional explicit marker for async tests | `asyncio_mode=auto` is enabled, so async tests do not normally need it |
 | *(no marker)* | Fast CPU test | Auto-marked `uses_cpu` by `conftest.py` |
@@ -47,11 +50,13 @@ Current GitHub workflows:
 Flag interactions:
 
 - `--cpu-only` skips `uses_gpu`.
-- `--gpu-only` skips auto-marked CPU tests, but does not by itself include slow or integration tests.
-- `--all` includes slow and integration tests.
-- `--slow` runs only tests marked `slow`; slow tests that are also `integration` are still skipped unless you also pass `--integration` (with both flags, all slow tests run — slow-only and slow+integration alike, while non-slow tests stay skipped). Use `--all` to run the full default + slow + integration set instead.
+- `--gpu-only` skips auto-marked CPU tests, but does not by itself include slow or network tests.
+- `--all` includes slow tests. It does not include `network` tests; add `--network` for those.
+- `--slow` runs only tests marked `slow`; slow tests that are also `network` are still skipped unless you also pass `--network`.
+- `--ext` (or `--extensive`) includes `extensive` tests and also runs slow tests.
+- `--multi-gpu` deselects every test that needs fewer than two GPUs and lifts the slow gate, so it runs exactly the `uses_gpu(n >= 2)` tests. `network` tests among them still need `--network`.
 - `--skip-ci` skips `skip_ci` tests and sets `CUDA_VISIBLE_DEVICES=""`.
-- `--no-envs` skips `uses_env` tests (so every GPU and integration test too). An unmarked test that still reaches a tool env fails instead of building it: the `_no_env_builds` fixture makes `ToolInstance._ensure_env`, which every env-backed dispatch passes through, raise `... reached the '<toolkit>' tool env under --no-envs`. Fix such a test by mocking the tool call (preferred when the subject is proto-language logic), or mark it `uses_env` if it exists to run the real tool.
+- `--no-envs` skips `uses_env` tests (so every GPU test too). An unmarked test that still reaches a tool env fails instead of building it: the `_no_env_builds` fixture makes `ToolInstance._ensure_env`, which every env-backed dispatch passes through, raise `... reached the '<toolkit>' tool env under --no-envs`. Fix such a test by mocking the tool call (preferred when the subject is proto-language logic), or mark it `uses_env` if it exists to run the real tool.
 - Hardware count gates (`uses_gpu(n)`, `uses_cpu(n)`) apply whenever the relevant kind of test is selected: the test is skipped if fewer than `n` resources are visible. Counts come from `proto_tools.utils.device.number_of_visible_gpus` and `proto_tools.utils.tool_pool._detect_cpus` so they match what tools actually see. The GPU gate is skipped under `--cpu-only` (every `uses_gpu` test is already skip-marked, no need to shell out to `nvidia-smi`).
 - **Semantic change vs. pre-parametric behavior:** bare `@pytest.mark.uses_gpu` is shorthand for `uses_gpu(1)`, so on hosts with zero visible GPUs (and without `--cpu-only`) these tests now skip cleanly (`Requires 1 GPU, only 0 visible`) instead of attempting to run and erroring at first CUDA call. Strictly safer, but a real change worth knowing about when running locally on GPU-less hardware.
 

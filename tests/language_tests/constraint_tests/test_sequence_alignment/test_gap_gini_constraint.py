@@ -111,7 +111,7 @@ class TestTrimAlignment:
 
 
 class TestGapGiniConstraint:
-    @pytest.mark.integration
+    @pytest.mark.uses_env
     def test_identical_sequences(self):
         """Identical sequences should align with no gaps → Gini = 0."""
         seq = "MVLSPADKTNVKAAWGKVGAHAGEYGAEALERMFLSFPTTKTYFPHFDLSH"
@@ -124,7 +124,7 @@ class TestGapGiniConstraint:
         assert results[0].metadata.get("gap_gini") is not None
         assert results[0].metadata["gap_gini"] == 0.0
 
-    @pytest.mark.integration
+    @pytest.mark.uses_env
     def test_similar_sequences(self):
         """Similar sequences should have low gap Gini."""
         query = Sequence(
@@ -141,7 +141,7 @@ class TestGapGiniConstraint:
         # Similar sequences should pass with a loose threshold
         assert results[0].score == 0.0
 
-    @pytest.mark.integration
+    @pytest.mark.uses_env
     def test_threshold_penalty(self):
         """Sequences with concentrated gaps should be penalized."""
         # Very different sequences that should produce concentrated gaps
@@ -162,7 +162,7 @@ class TestGapGiniConstraint:
         if gini > 0.001:
             assert results[0].score > 0.0  # Should be penalized
 
-    @pytest.mark.integration
+    @pytest.mark.uses_env
     def test_multiple_pairs(self):
         """Constraint should handle multiple pairs."""
         seq_a = "MVLSPADKTNVKAAWGKVGAHAGEYGAEALERMFLSFPTTKTYFPHFDLSH"

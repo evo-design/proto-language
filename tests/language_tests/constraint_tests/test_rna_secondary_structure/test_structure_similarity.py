@@ -27,7 +27,7 @@ LONG_HAIRPIN = "GGGGCCCCUUUUGGGGCCCC"  # Longer structured sequence
 EPSILON = 1e-10
 
 
-@pytest.mark.integration
+@pytest.mark.uses_env
 class TestRNAPropertySimilarityConstraint:
     """Tests for RNA structural property similarity constraint."""
 
@@ -59,7 +59,7 @@ class TestRNAPropertySimilarityConstraint:
         assert result.score < 0.5  # Should be fairly similar
 
 
-@pytest.mark.integration
+@pytest.mark.uses_env
 class TestRNAMotifSimilarityConstraint:
     """Tests for RNA structural motif similarity constraint."""
 
@@ -82,7 +82,7 @@ class TestRNAMotifSimilarityConstraint:
         assert result.score > 0.5
 
 
-@pytest.mark.integration
+@pytest.mark.uses_env
 class TestRNAFeatureSimilarityConstraint:
     """Tests for RNA feature vector similarity constraint."""
 
@@ -105,7 +105,7 @@ class TestRNAFeatureSimilarityConstraint:
         assert result.score > 0.0
 
 
-@pytest.mark.integration
+@pytest.mark.uses_env
 class TestRNABasePairSimilarityConstraint:
     """Tests for RNA base pair similarity constraint."""
 
@@ -141,7 +141,7 @@ class TestRNABasePairSimilarityConstraint:
         assert result.score == 1.0
 
 
-@pytest.mark.integration
+@pytest.mark.uses_env
 class TestBatchedConstraints:
     """Test that constraints handle batched inputs correctly."""
 

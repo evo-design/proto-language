@@ -11,7 +11,7 @@ mypy proto_language/                   # types (mirrors checks.yml mypy job)
 pytest --cpu-only                      # CPU tests, including ones that build tool envs
 pytest --cpu-only --no-envs            # CPU unit tests without tool envs (mirrors unit-tests.yml)
 pytest --cpu-only --skip-ci            # additionally skip skip_ci tests, hide CUDA
-pytest --integration --cpu-only -v --random-order  # external-tool tests (mirrors integration-tests.yml)
+pytest --network --cpu-only -v --random-order  # tool-env and live-service tests (mirrors integration-tests.yml)
 python .github/scripts/validate_exports.py --verbose  # export-chain consistency
 ```
 
@@ -127,7 +127,7 @@ Exit code is `0` on pass, `1` on errors. The script's module docstring is the ca
 | `unit-tests.yml` | non-draft PR + manual `workflow_dispatch` | `pytest --cpu-only --no-envs -q --override-ini="log_cli=false" --cov --cov-report=term-missing` |
 | `checks.yml` | non-draft PR | Three parallel jobs: `ruff check` + `ruff format --check`; `mypy proto_language/`; `python .github/scripts/validate_exports.py --verbose` |
 | `submodule-check.yml` | non-draft PR | Fails when the pinned `proto-tools` SHA differs from `evo-design/proto-tools@main`; fix with `git submodule update --remote proto-tools` and commit |
-| `integration-tests.yml` | scheduled (daily 06:00 UTC) + `workflow_dispatch` + PRs labelled `run-integration` (on labelling and each later push) | Restore the `~/.proto/.micromamba` cache; install MAFFT; `pytest --integration --cpu-only -v --random-order` |
+| `integration-tests.yml` | scheduled (daily 06:00 UTC) + `workflow_dispatch` + PRs labelled `run-integration` (on labelling and each later push) | Restore the `~/.proto/.micromamba` cache; install MAFFT; `pytest --network --cpu-only -v --random-order` |
 | `claude.yml` | `@claude` in issue/PR/review comment | Code review or scoped question response |
 
 See `notes/testing.md` for the test-side details (markers, fixtures, mocks) that these workflows exercise.
