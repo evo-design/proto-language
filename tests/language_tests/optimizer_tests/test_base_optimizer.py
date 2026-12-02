@@ -688,6 +688,25 @@ class TestBestPerCluster:
         assert calls == [["ACG", "ACG", "TTTT"]]
         assert kept == [0, 2]  # the identical joined sequences form one cluster, TTTT another
 
+    @pytest.mark.uses_env
+    @pytest.mark.parametrize(("min_seq_id", "expected"), [(0.9, [0, 2]), (1.0, [0, 1])])
+    def test_real_mmseqs2_clustering_groups_a_point_mutant(self, min_seq_id, expected):
+        """Real ``mmseqs2-clustering`` groups a one-residue mutant with its parent at 90% identity.
+
+        That frees the second slot for an unrelated protein; at 100% (the control) the mutant is its
+        own cluster and keeps the slot.
+        """
+        parent = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQVKVKALPDAQFEVVHSLAKWKRQTLGQHDFSAGEG"
+        mutant = parent[:40] + "W" + parent[41:]
+        unrelated = "GSHMSLEELLKRAEELIKEGNPEEALRLAEEALRLAKESGDPELIARVLLLLAEVYLRLGDLEKAKEYLERALELAKK"
+        pool = [Sequence(s, "protein") for s in [parent, mutant, unrelated]]
+
+        kept = Optimizer._best_per_cluster(
+            [pool], [0, 1, 2], [0.0, 0.1, 0.2], 2, Mmseqs2ClusteringConfig(min_seq_id=min_seq_id)
+        )
+
+        assert kept == expected
+
     def test_rejects_mixed_sequence_types(self, monkeypatch):
         patch_clustering(monkeypatch)
         pools = [
