@@ -65,44 +65,33 @@ _NUCLEIC_ACID_REFUSALS: dict[str, str] = {
 #: The single-chain AF2 design backends: hallucination (no reference) and fixed-backbone (fixbb) design.
 AF2_DESIGN_TOOLS: tuple[str, ...] = ("alphafold2_hallucination", "alphafold2_fixbb")
 
+# Every ``structure_tool`` value that runs a structure predictor rather than an AF2 binder or design backend.
+_PREDICTOR_TOOLS: tuple[str, ...] = (
+    "auto",
+    "esmfold",
+    "esmfold2",
+    "alphafold3",
+    "boltz2",
+    "chai1",
+    "protenix",
+    "mol1",
+    "opendde",
+    "opendde_v2",
+    "rf3",
+    "alphafold2",
+)
+
 # Predictors the AF2 binder backend's losses and interface metrics cannot come from.
 _AF2_BINDER_ONLY_REFUSALS: dict[str, str] = {
     **dict.fromkeys(
-        (
-            "auto",
-            "esmfold",
-            "esmfold2",
-            "alphafold3",
-            "boltz2",
-            "chai1",
-            "protenix",
-            "mol1",
-            "opendde",
-            "opendde_v2",
-            "rf3",
-            "alphafold2",
-        ),
+        _PREDICTOR_TOOLS,
         "cannot compute this quantity: only the AF2 binder backend (structure_tool='alphafold2_binder') does",
     ),
     **dict.fromkeys(AF2_DESIGN_TOOLS, "designs a single chain with no target, so it has no interface to score"),
 }
 # AF2 quantities no predictor computes; ``_refused_tool_reasons`` for the configs that also admit design backends.
 _AF2_ONLY_REFUSALS: dict[str, str] = dict.fromkeys(
-    (
-        "auto",
-        "esmfold",
-        "esmfold2",
-        "alphafold3",
-        "boltz2",
-        "chai1",
-        "protenix",
-        "mol1",
-        "opendde",
-        "opendde_v2",
-        "rf3",
-        "alphafold2",
-    ),
-    "cannot compute this quantity: only the AF2 design backends do",
+    _PREDICTOR_TOOLS, "cannot compute this quantity: only the AF2 design backends do"
 )
 # The fixbb catalog omits rg, NC and beta_strand (proto-tools alphafold2 README, "AlphaFold2 FixBB Gradient").
 _NOT_UNDER_FIXBB_REASON = "does not offer this shape prior: the reference backbone already fixes it"
