@@ -374,8 +374,8 @@ def pyrosetta_energy_constraint(
         config (PyRosettaEnergyConstraintConfig): Chain, per-residue target and PyRosetta settings.
 
     Returns:
-        list[ConstraintOutput]: Per-proposal score in ``[0, 1]`` with ``total_energy`` /
-            ``energy_per_residue`` / ``energy_terms`` / ``energy_chain`` metadata.
+        list[ConstraintOutput]: Per-proposal score in ``[0, 1]`` with ``pyrosetta_total_energy`` /
+            ``pyrosetta_energy_per_residue`` / ``pyrosetta_energy_terms`` / ``pyrosetta_energy_chain`` metadata.
 
     Raises:
         ValueError: If a proposal has no attached structure, or a stale or unrelated one, or if
@@ -412,10 +412,10 @@ def pyrosetta_energy_constraint(
         per_residue = total / len(metrics.per_residue)
         excess = (per_residue - config.desired_energy_per_residue) / config.tolerance
         metadata: dict[str, Any] = {
-            "total_energy": total,
-            "energy_per_residue": per_residue,
-            "energy_terms": metrics.energy_terms,
-            "energy_chain": chain,
+            "pyrosetta_total_energy": total,
+            "pyrosetta_energy_per_residue": per_residue,
+            "pyrosetta_energy_terms": metrics.energy_terms,
+            "pyrosetta_energy_chain": chain,
         }
         results.append(ConstraintOutput(score=min(MAX_ENERGY, max(MIN_ENERGY, excess)), metadata=metadata))
     return results

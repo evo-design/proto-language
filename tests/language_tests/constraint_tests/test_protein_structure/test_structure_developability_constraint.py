@@ -118,10 +118,10 @@ def test_energy_scores_per_residue_energy_of_one_chain_cut_from_attached_complex
     assert energy_config.pre_relax_structures
     assert result.score == pytest.approx(expected)
     assert result.metadata == {
-        "total_energy": total,
-        "energy_per_residue": total / 2,
-        "energy_terms": {"fa_rep": 1.0},
-        "energy_chain": scored,
+        "pyrosetta_total_energy": total,
+        "pyrosetta_energy_per_residue": total / 2,
+        "pyrosetta_energy_terms": {"fa_rep": 1.0},
+        "pyrosetta_energy_chain": scored,
     }
 
 
