@@ -1,4 +1,4 @@
-"""Protein quality constraints (balanced AA, complexity, diversity, domain, length, MHC-I presentation)."""
+"""Protein quality constraints (balanced AA, complexity, diversity, domain, length, repetitiveness, MHC-I presentation)."""
 
 from proto_language.constraint.protein_quality.balanced_aa_constraint import balanced_aa_constraint
 from proto_language.constraint.protein_quality.netmhcpan_presentation_constraint import (
