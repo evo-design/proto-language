@@ -1,5 +1,6 @@
 """Test configuration and fixtures for the proto-language test suite."""
 
+import functools
 import json
 import logging
 import os
@@ -73,6 +74,12 @@ def pytest_addoption(parser):
         help="Run only GPU tests, skip CPU tests",
     )
     parser.addoption(
+        "--multi-gpu",
+        action="store_true",
+        default=False,
+        help="Run only tests that need two or more GPUs (uses_gpu(n), n >= 2), including slow ones",
+    )
+    parser.addoption(
         "--all",
         action="store_true",
         default=False,
@@ -91,16 +98,24 @@ def pytest_addoption(parser):
         help="Skip tests marked with skip_ci (mimics CI environment behavior)",
     )
     parser.addoption(
+        "--network",
+        action="store_true",
+        default=False,
+        help="Run tests that call live external services (marked network). Not enabled by --all.",
+    )
+    parser.addoption(
         "--no-envs",
         action="store_true",
         default=False,
         help="Skip tests that build or run a tool env (marked uses_env, which every uses_gpu test is too).",
     )
     parser.addoption(
-        "--integration",
+        "--extensive",
+        "--ext",
         action="store_true",
         default=False,
-        help="Include integration tests (require external tools like MAFFT). Skipped by default.",
+        dest="extensive",
+        help="Include extensive combinatorial tests (e.g., every optimizer x generator combination)",
     )
     parser.addoption(
         "--no-log-console",
@@ -207,17 +222,68 @@ def pytest_sessionfinish(session, exitstatus):
             logger.info(summary_message)
 
 
+def _required_gpus(item: pytest.Item) -> int:
+    """GPUs a test needs: the largest ``uses_gpu(n)`` count (1 for bare ``uses_gpu``, 0 if unmarked)."""
+    return max((marker.args[0] if marker.args else 1 for marker in item.iter_markers("uses_gpu")), default=0)
+
+
+@functools.cache
+def _declared_credentials() -> frozenset[str]:
+    """Environment variables that a proto-tools ``ConfigField(credential=...)`` somewhere falls back to."""
+    from proto_tools.tools.tool_registry import ToolRegistry
+
+    declared = set()
+    for spec in ToolRegistry.list_all():
+        model = spec.config_model
+        for name in model.credential_fields() if hasattr(model, "credential_fields") else ():
+            extra = model.model_fields[name].json_schema_extra
+            if isinstance(extra, dict) and extra.get("credential"):
+                declared.add(extra["credential"])
+    return frozenset(declared)
+
+
+def _skip_without_credentials(items) -> None:
+    """Skip ``requires_credential(...)`` tests, at collection, unless every named credential is set.
+
+    The names must be credentials some proto-tools config declares, so a typo fails the run rather
+    than quietly skipping the test forever. A blank value counts as unset, as it does for the config.
+    """
+    for item in items:
+        marker = item.get_closest_marker("requires_credential")
+        if marker is None:
+            continue
+        unknown = [name for name in marker.args if name not in _declared_credentials()]
+        if not marker.args or unknown:
+            raise pytest.UsageError(
+                f"{item.nodeid}: requires_credential({', '.join(map(repr, marker.args))}) must name credentials "
+                f"declared by a ConfigField(credential=...); unknown: {unknown or 'none given'}. "
+                f"Known: {', '.join(sorted(_declared_credentials()))}"
+            )
+        missing = [name for name in marker.args if not os.environ.get(name, "").strip()]
+        if missing:
+            item.add_marker(pytest.mark.skip(reason=f"needs credential {' and '.join(missing)} set in the environment"))
+
+
 def pytest_collection_modifyitems(config, items):
     """Modify test collection based on command line options and auto-mark tests."""
+    _skip_without_credentials(items)
+    # --multi-gpu: keep only tests that need two or more GPUs. uses_gpu(n) is the source of truth;
+    # pytest's -m cannot select on a marker's positional argument.
+    multi_gpu = config.getoption("--multi-gpu")
+    if multi_gpu:
+        single = [item for item in items if _required_gpus(item) < 2]
+        if single:
+            items[:] = [item for item in items if _required_gpus(item) >= 2]
+            config.hook.pytest_deselected(items=single)
+
     # Auto-mark CPU tests — skip if already tagged (uses_gpu or explicit uses_cpu(n))
     # so we don't stack a zero-arg duplicate on top of an explicit count.
-    # A GPU or integration test always runs a tool env, so it is marked uses_env too.
+    # A GPU test always runs a tool env, so it is marked uses_env too.
     for item in items:
         markers = list(item.iter_markers())
         if not any(m.name == "uses_gpu" for m in markers) and not any(m.name == "uses_cpu" for m in markers):
             item.add_marker(pytest.mark.uses_cpu)
-        runs_a_tool = any(m.name in ("uses_gpu", "integration") for m in markers)
-        if runs_a_tool and not any(m.name == "uses_env" for m in markers):
+        if any(m.name == "uses_gpu" for m in markers) and not any(m.name == "uses_env" for m in markers):
             item.add_marker(pytest.mark.uses_env)
 
     # Skip tests marked with skip_ci when running in GitHub Actions or --skip-ci is specified
@@ -242,7 +308,8 @@ def pytest_collection_modifyitems(config, items):
                 item.add_marker(skip_cpu)
 
     # Handle slow test filtering
-    run_all = config.getoption("--all")
+    # Multi-GPU tests are mostly slow; --multi-gpu runs them all rather than selecting and then skipping them.
+    run_all = config.getoption("--all") or multi_gpu
     run_slow_only = config.getoption("--slow")
 
     if run_slow_only:
@@ -251,8 +318,8 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if "slow" not in item.keywords:
                 item.add_marker(skip_non_slow)
-    elif not run_all:
-        # By default (no --all flag), skip slow tests
+    elif not run_all and not config.getoption("extensive"):
+        # By default (no --all or --ext flag), skip slow tests
         skip_slow = pytest.mark.skip(reason="slow test (use --all to run, or --slow to run only slow tests)")
         for item in items:
             if "slow" in item.keywords:
@@ -265,12 +332,20 @@ def pytest_collection_modifyitems(config, items):
             if "uses_env" in item.keywords:
                 item.add_marker(skip_env)
 
-    # Skip integration tests unless --integration or --all
-    if not config.getoption("--integration") and not run_all:
-        skip_integration = pytest.mark.skip(reason="integration test (use --integration or --all to run)")
+    # Skip tests that call live external services unless --network is specified. --all does not
+    # enable them: an upstream queue or outage would otherwise decide how long a run takes.
+    if not config.getoption("--network"):
+        skip_network = pytest.mark.skip(reason="needs network access to an external service; pass --network")
         for item in items:
-            if "integration" in item.keywords:
-                item.add_marker(skip_integration)
+            if "network" in item.keywords:
+                item.add_marker(skip_network)
+
+    # Skip extensive tests unless --ext (or --extensive) is specified
+    if not config.getoption("extensive"):
+        skip_extensive = pytest.mark.skip(reason="extensive test (use --ext to run)")
+        for item in items:
+            if "extensive" in item.keywords:
+                item.add_marker(skip_extensive)
 
     # Skip uses_gpu(n) tests when fewer than n GPUs are visible. Bare uses_gpu = count=1.
     # Helpers come from proto-tools (shared runtime), keeping count detection identical across layers.

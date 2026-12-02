@@ -144,7 +144,7 @@ class TestPromoterStrengthConstraint:
         assert isinstance(constraint, Constraint)
 
 
-@pytest.mark.integration
+@pytest.mark.uses_env
 def test_run_against_real_wrapper_lac_uv5():
     """End-to-end through the real run_promoter_calculator subprocess."""
     seq = "A" * 20 + "AAAATTGTGAGCGGATAACAATTTCACACAGGAAACAGCTATGACC" + "A" * 20

@@ -5,10 +5,14 @@ The test suite has two tiers:
 | Tier | Command | What runs | Marker |
 |------|---------|-----------|--------|
 | **Unit** | `pytest --cpu-only --no-envs` | Fast, fully mocked, no I/O | *(none needed)* |
-| **Integration** | `pytest --integration` | Requires external tools (MAFFT, etc.) | `@pytest.mark.integration` |
+| **Tool env** | `pytest --cpu-only` | Runs real proto-tools envs (MAFFT, pyhmmer, ...) | `@pytest.mark.uses_env` |
+| **Network** | `pytest --network` | Calls a live external service (ColabFold MSA server, NCBI, ...) | `@pytest.mark.network` |
 
-- `--all` includes integration and slow tests
-- `--no-envs` skips tests that build or run a tool env (`@pytest.mark.uses_env`, applied automatically to GPU and integration tests) and fails any other test that reaches one; CI's unit run uses it
+- `--all` includes slow tests; it does not include `network` tests
+- `--ext` includes `extensive` combinatorial tests (and slow tests)
+- `@pytest.mark.requires_credential("ENV_VAR")` skips a test unless that credential is set
+- `--multi-gpu` runs only tests marked `uses_gpu(n)` with `n >= 2`, slow ones included
+- `--no-envs` skips tests that build or run a tool env (`@pytest.mark.uses_env`, applied automatically to GPU tests) and fails any other test that reaches one; CI's unit run uses it
 
 ## Test Markers
 
@@ -26,9 +30,14 @@ def test_gpu_function():
 def test_long_running_operation():
     ...
 
-# Mark a test as requiring external tools (MAFFT, BLAST, etc.)
-@pytest.mark.integration
+# Mark a test that runs a real tool env (MAFFT, pyhmmer, etc.)
+@pytest.mark.uses_env
 def test_with_mafft():
+    ...
+
+# Mark a test that calls a live external service (skipped unless --network)
+@pytest.mark.network
+def test_live_msa_search():
     ...
 
 # CPU tests don't need explicit marking (auto-marked)

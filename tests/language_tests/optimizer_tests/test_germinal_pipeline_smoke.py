@@ -199,7 +199,7 @@ class TestCofoldMsaMode:
 
 
 @pytest.mark.uses_gpu
-@pytest.mark.integration
+@pytest.mark.network
 @pytest.mark.slow
 def test_target_only_msa_cofold_end_to_end():
     """End-to-end target-only cofold: live target MSA search + real GPU fold via the feature's own code.
