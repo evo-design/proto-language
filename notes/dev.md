@@ -58,7 +58,7 @@ Set once per clone to auto-recurse on every `git pull`:
 git config submodule.recurse true
 ```
 
-`evo-design/proto-tools` is public, so workflows check out the submodule and install the `proto_tools` git dependency declared in `pyproject.toml` without credentials.
+`evo-design/proto-tools` is public, so workflows check out the submodule and install the `proto-bio` dependency declared in `pyproject.toml` from PyPI.
 
 ## Type Checking
 
