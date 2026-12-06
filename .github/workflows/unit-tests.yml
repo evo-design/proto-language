@@ -1,6 +1,8 @@
 name: Unit Tests
 
 on:
+  push:
+    branches: [main]  # gates publish.yml
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
   workflow_dispatch:
@@ -33,3 +35,29 @@ jobs:
         uv pip install --system -e ".[dev]"
         uv pip install --system -e ./proto-tools
     - run: pytest --cpu-only --no-envs -q --override-ini="log_cli=false" --cov --cov-report=term-missing
+
+  installed-wheel:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
+      !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'skip-tests'))
+    name: Installed Wheel Smoke
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: astral-sh/setup-uv@v5
+      with:
+        version: "0.11.8"
+        enable-cache: true
+        cache-dependency-glob: "**/pyproject.toml"
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Build the wheel and install it with its dependencies from PyPI into a clean venv
+      run: |
+        uv build --wheel -o "$RUNNER_TEMP/dist"
+        uv venv --python 3.12 "$RUNNER_TEMP/venv"
+        wheel=$(ls "$RUNNER_TEMP"/dist/*.whl)
+        uv pip install --python "$RUNNER_TEMP/venv/bin/python" "proto-language @ file://$wheel"
+    - name: Smoke test the install from outside the checkout
+      working-directory: ${{ runner.temp }}
+      run: '"$RUNNER_TEMP/venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed_package.py"'

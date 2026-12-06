@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "proto-language"
-dynamic = ["version"]
+version = "0.1.0"
 description = "A high level programming language for generative biology"
 readme = "README.md"
 license = {text = "MIT"}
@@ -90,9 +90,6 @@ dev = [
     "types-tqdm",           # mypy stubs for tqdm (used by bar-aware logging)
 ]
 
-
-[tool.setuptools.dynamic]
-version = {attr = "proto_language.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["proto_language*"]
