@@ -1,0 +1,160 @@
+name: Publish to PyPI
+
+# Publishes proto-language to PyPI when a merge to main changes shipped files.
+# Version is <major.minor from pyproject.toml>.<run number>.
+
+on:
+  workflow_run:
+    workflows: [Unit Tests]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: publish-pypi
+  cancel-in-progress: false
+
+env:
+  SHA: ${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'evo-design/proto-language' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.paths.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0  # tags and history, to diff against the last release
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Did anything that ships change since the last release?
+        id: paths
+        run: |
+          last=$(git tag --list 'v*' --sort=-v:refname --merged HEAD | head -n 1)
+          if [ -z "$last" ]; then
+            echo "No earlier release tag; publishing."
+            release=true
+          else
+            echo "Changes since $last:"
+            git diff --no-renames --name-only "$last" HEAD | tee changed.txt
+            release=$(python scripts/pypi_paths.py < changed.txt)
+          fi
+          echo "release=$release" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.stamp.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Stamp version
+        id: stamp
+        run: |
+          version=$(python - <<'PY'
+          import pathlib, re
+          path = pathlib.Path("pyproject.toml")
+          source = path.read_text()
+          major, minor = re.search(r'^version = "(\d+)\.(\d+)\.\d+"$', source, re.M).groups()
+          version = f"{major}.{minor}.${{ github.run_number }}"
+          path.write_text(re.sub(r'^version = ".*"$', f'version = "{version}"', source, count=1, flags=re.M))
+          print(version)
+          PY
+          )
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+      - run: pip install build
+      - run: python -m build
+      - name: Check the built metadata carries the stamped version
+        run: |
+          python - <<'PY'
+          import email, pathlib, zipfile
+          (wheel,) = pathlib.Path("dist").glob("*.whl")
+          with zipfile.ZipFile(wheel) as archive:
+              (name,) = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
+              metadata = email.message_from_bytes(archive.read(name))
+          assert metadata["Name"] == "proto-language", metadata["Name"]
+          assert metadata["Version"] == "${{ steps.stamp.outputs.version }}", metadata["Version"]
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/proto-language/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write  # PyPI Trusted Publishing (OIDC)
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true  # a re-run of a published run keeps its run number
+
+  verify:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the release from PyPI
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir "proto-language==$VERSION" && exit 0
+            echo "Not installable yet (attempt $attempt); waiting for the PyPI index."
+            sleep 30
+          done
+          exit 1
+      - name: Smoke test the installed release
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed_package.py" \
+            --version "$VERSION"
+
+  release:
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # create the release and its tag
+      pull-requests: write  # comment on the merged pull request
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Create the GitHub Release
+        run: gh release create "v$VERSION" dist/* --target "$SHA" --title "v$VERSION" --generate-notes
+      - name: Comment on the merged pull request
+        run: |
+          for pr in $(gh api "repos/$GH_REPO/commits/$SHA/pulls" --jq '.[].number'); do
+            gh pr comment "$pr" --body "Published [proto-language $VERSION](https://pypi.org/project/proto-language/$VERSION/) ([release](https://github.com/$GH_REPO/releases/tag/v$VERSION))."
+          done

@@ -28,13 +28,10 @@ Proto-language is open source under an MIT license. Contributions are welcome!
 The package requires Python 3.12 or later and pip:
 
 ```bash
-pip install git+https://github.com/evo-design/proto-language.git
+pip install proto-language
 ```
 
 System tools that standalone tool environments require in order to build (git, curl, gcc, make, cmake) are automatically provisioned on first use through proto-tools' shared **foundation environment**, so no manual setup is necessary.
-
-> [!NOTE]
-> A direct PyPI install (`pip install proto-language`) is planned.
 
 > [!NOTE]
 > Contributors should instead use the editable installation described in [CONTRIBUTING.md](CONTRIBUTING.md#development-setup).

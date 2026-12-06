@@ -1,0 +1,50 @@
+name: PyPI Release Label
+
+# Labels a pull request auto:pypi-release when merging it publishes a new proto-language version, and
+# removes the label when a later push takes that away. scripts/pypi_paths.py decides, the same
+# check the publish workflow runs. This runs from main with a write token, so it reads the pull
+# request's file list from the API and never checks out or runs the pull request's code.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: write  # labels live on the issue side of a pull request
+  pull-requests: read
+
+env:
+  LABEL: auto:pypi-release
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  PR: ${{ github.event.pull_request.number }}
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set or clear the label
+        run: |
+          release=$(gh api --paginate "repos/$GH_REPO/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)' | python scripts/pypi_paths.py)
+          labelled=$(gh api "repos/$GH_REPO/issues/$PR/labels" --jq "any(.[]; .name == \"$LABEL\")")
+          echo "publishes a release: $release; labelled: $labelled"
+          if [ "$release" = true ] && [ "$labelled" = false ]; then
+            gh label create "$LABEL" --color 3775A9 --force \
+              --description "Set automatically: merging this publishes a new proto-language version to PyPI"
+            gh api -X POST "repos/$GH_REPO/issues/$PR/labels" -f "labels[]=$LABEL" > /dev/null
+          elif [ "$release" = false ] && [ "$labelled" = true ]; then
+            gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/$LABEL" > /dev/null
+          fi

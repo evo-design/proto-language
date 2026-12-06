@@ -1,6 +1,12 @@
 """Public API surface for proto-language."""
 
-__version__ = "0.1.0"
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+from importlib.metadata import version as _version
+
+try:
+    __version__ = _version("proto-language")
+except _PackageNotFoundError:  # source on the path without an install
+    __version__ = "unknown"
 
 # The registry decorators (`constraint`, `generator`, `optimizer`) are deliberately
 # not re-exported: binding those names here would shadow the subpackages of the

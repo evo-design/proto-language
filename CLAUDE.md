@@ -35,6 +35,9 @@ python -c "import proto_language, proto_tools; print(proto_language.__file__, pr
 
 A shared environment imports whichever checkout was last installed into it. See
 `notes/dev.md` (Which Checkout the Environment Imports) for the symptoms and the fix.
+If `import proto_tools` fails with `(unknown location)` or `proto_tools.__file__` is
+`None`, a stale `proto_tools` directory shadows the install. See `notes/dev.md`
+(`proto_tools` Import Fails After Install).
 
 See `notes/dev.md` for setup, submodules, export validation, and CI. See
 `notes/testing.md` for markers, fixtures, placement, and mocks.
