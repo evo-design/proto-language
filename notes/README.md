@@ -10,7 +10,7 @@ behavior.
 ## Setup and workflow
 
 - `dev.md`: contributor dev workflow — initial setup (including which checkout
-  an environment imports), submodule sync, git worktrees, the export-chain
+  an environment imports and a stale `proto_tools` install fix), submodule sync, git worktrees, the export-chain
   validator, and the CI workflows that gate PRs.
 
 ## Runtime behavior and layout
