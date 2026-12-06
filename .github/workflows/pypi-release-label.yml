@@ -2,11 +2,11 @@ name: PyPI Release Label
 
 # Labels a pull request auto:pypi-release when merging it publishes a new proto-language version, and
 # removes the label when a later push takes that away. scripts/pypi_paths.py decides, the same
-# check the publish workflow runs. This runs from main with a write token, so it reads the pull
-# request's file list from the API and never checks out or runs the pull request's code.
+# check the publish workflow runs. A pull request from a fork gets a read-only token, so it is
+# skipped; publishing does not depend on the label.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
     branches: [main]
 
@@ -27,11 +27,10 @@ env:
 
 jobs:
   label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
