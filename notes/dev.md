@@ -1,6 +1,6 @@
 # Development Guide
 
-Dev workflow for `proto-language` contributors: commands, initial setup, submodule sync, worktrees, the export-chain validator, and the CI workflows that gate PRs. For testing specifics see `notes/testing.md`; for batching see `notes/batching.md`.
+Dev workflow for `proto-language` contributors: commands, initial setup and install troubleshooting, submodule sync, worktrees, the export-chain validator, and the CI workflows that gate PRs. For testing specifics see `notes/testing.md`; for batching see `notes/batching.md`.
 
 ## Quick Reference
 
@@ -30,6 +30,22 @@ python -c "import proto_language, proto_tools; print(proto_language.__file__, pr
 Both paths should sit inside the checkout you are editing (`<checkout>/proto_language/` and `<checkout>/proto-tools/proto_tools/`). The symptoms of a mismatch do not point at the cause: an `ImportError` for a module plainly present in your tree (for example `No module named 'proto_tools.tools.masked_models.codonfm'`, raised because the env imports a different clone whose proto-tools has no CodonFM), a Pydantic error about a model you never touched, or a fix that has no effect. The file paths in the traceback name the checkout that was actually imported.
 
 Fix it by installing this checkout (`pip install -e ".[dev]"`, then `pip install -e "./proto-tools[dev]"`, as in CONTRIBUTING.md), or by using an environment of your own. Installing into a shared environment repoints it for everyone who uses it. Do not prepend `PYTHONPATH`: setuptools' editable finders stay installed after `sys.path`, so any module your tree lacks still imports from the other checkout, mixing two trees in one process. `run_info.json` records the checkout a run actually imported (`notes/filesystem.md`, Run Info).
+
+### `proto_tools` Import Fails After Install
+
+If `import proto_tools` fails with `cannot import name 'ProdigalConfig' from 'proto_tools' (unknown location)`, or `proto_tools.__file__` is `None`, the environment likely has a stale, partial `proto_tools` directory in `site-packages`. It is left over from an install attempt made before the submodule was checked out. It has no top-level `__init__.py`, so Python treats it as a namespace package that shadows the editable install. `pip uninstall proto-bio` does not remove it, because those files are untracked, and reinstalling does not fix it.
+
+Delete the stale directory, then reinstall:
+
+```bash
+SITE=$(python -c "import site; print(site.getsitepackages()[0])")
+pip uninstall -y proto-bio
+rm -rf "$SITE"/proto_tools "$SITE"/proto_bio-*.dist-info "$SITE"/__editable__*proto_bio*
+pip install -e "./proto-tools[dev]"
+python -c "import proto_tools; print(proto_tools.__file__)"   # should point at proto-tools/proto_tools/__init__.py
+```
+
+To avoid it, run `git submodule update --init --recursive` before any `pip install`.
 
 ## Submodule Sync
 
