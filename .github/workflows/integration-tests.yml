@@ -1,8 +1,6 @@
 name: Integration Tests
 
 on:
-  schedule:
-    - cron: '0 6 * * *'  # Daily at 6am UTC (10pm PST)
   workflow_dispatch:
   # On a PR, run when the run-integration label is added and on each push while it stays.
   pull_request:
