@@ -44,4 +44,4 @@ jobs:
       run: |
         uv pip install --system -e ".[dev]"
         uv pip install --system -e ./proto-tools
-    - run: pytest --network --cpu-only -v --random-order
+    - run: pytest --with-network --cpu-only -v --random-order

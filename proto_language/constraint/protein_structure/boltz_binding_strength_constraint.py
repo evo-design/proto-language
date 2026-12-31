@@ -20,7 +20,7 @@ DEFAULT_DESIRED_HIGHER = {
     "ligand_iptm": 0.80,
     "protein_iptm": 0.85,
     "complex_iplddt": 0.85,
-    "complex_plddt": 0.80,
+    "avg_plddt": 0.80,
     "ptm": 0.70,
     "confidence_score": 0.85,
 }
@@ -35,7 +35,7 @@ DEFAULT_TOL_HIGHER = {
     "ligand_iptm": 0.10,
     "protein_iptm": 0.07,
     "complex_iplddt": 0.10,
-    "complex_plddt": 0.15,
+    "avg_plddt": 0.15,
     "ptm": 0.15,
     "confidence_score": 0.10,
 }
@@ -73,7 +73,7 @@ class BoltzBindingStrengthConfig(BaseConfig):
             - ``ligand_iptm``: Ligand interface pTM-score (protein-ligand, 0-1)
             - ``protein_iptm``: Protein-specific interface pTM (multi-chain, 0-1)
             - ``complex_iplddt``: Interface predicted LDDT (0-1)
-            - ``complex_plddt``: Overall complex pLDDT (0-1)
+            - ``avg_plddt``: Overall complex pLDDT (0-1)
             - ``ptm``: Predicted TM-score for overall structure (0-1)
             - ``confidence_score``: Boltz aggregate confidence metric (0-1)
             Provide partial dict to override specific metrics while keeping defaults.
@@ -100,18 +100,18 @@ class BoltzBindingStrengthConfig(BaseConfig):
         weights (dict[str, float] | None): Custom weights for combining metric
             penalties into total score. If None, uses automatic weights based on
             complex type:
-            - **Monomer**: ptm=0.35, complex_plddt=0.45, complex_pde=0.20
+            - **Monomer**: ptm=0.35, avg_plddt=0.45, complex_pde=0.20
             - **Protein-ligand**: ligand_iptm=0.50, complex_iplddt=0.25,
-              complex_ipde=0.15, complex_plddt=0.10
+              complex_ipde=0.15, avg_plddt=0.10
             - **Multi-chain** (protein-protein or protein-nucleic-acid): iptm=0.45,
-              complex_iplddt=0.30, complex_ipde=0.15, complex_plddt=0.10
+              complex_iplddt=0.30, complex_ipde=0.15, avg_plddt=0.10
             Weights should sum to ~1.0 for interpretability. Default: None (auto).
 
         include_confidence_score (bool): Whether to include Boltz's aggregate
             confidence_score in penalty calculation. Adds weight 0.10 to the metric
             combination. Recommended for overall quality assessment. Default: True.
 
-        return_component (Literal['total_penalty', 'iptm', 'ligand_iptm', 'protein_iptm', 'complex_iplddt', 'complex_plddt', 'complex_pde', 'complex_ipde', 'confidence_score', 'ptm']): Which component to return as the constraint
+        return_component (Literal['total_penalty', 'iptm', 'ligand_iptm', 'protein_iptm', 'complex_iplddt', 'avg_plddt', 'complex_pde', 'complex_ipde', 'confidence_score', 'ptm']): Which component to return as the constraint
             score. Options:
             - "total_penalty": Weighted combination of all metrics (default)
             - Specific metric names: "iptm", "ligand_iptm", "complex_iplddt", etc.
@@ -129,7 +129,7 @@ class BoltzBindingStrengthConfig(BaseConfig):
           binding prediction. Values >0.8 indicate confident binding interfaces.
         - **complex_iplddt**: Interface per-residue confidence (0-1). Higher = more
           reliable interface residue predictions.
-        - **complex_plddt**: Overall structure confidence (0-1). Similar to ESMFold pLDDT.
+        - **avg_plddt**: Overall structure confidence (0-1). Similar to ESMFold pLDDT.
         - **ptm**: Overall structural accuracy (0-1). Similar to ESMFold pTM.
         - **complex_ipde/complex_pde**: Predicted distance errors in Ångströms. Lower =
           more accurate structure. Values <3 Å indicate high accuracy.
@@ -172,7 +172,7 @@ class BoltzBindingStrengthConfig(BaseConfig):
         "ligand_iptm",
         "protein_iptm",
         "complex_iplddt",
-        "complex_plddt",
+        "avg_plddt",
         "complex_pde",
         "complex_ipde",
         "confidence_score",
@@ -271,7 +271,7 @@ def boltz_binding_strength_constraint(
         else:
             # Weights for monomer
             if n_chains == 1:
-                weights = {"ptm": 0.35, "complex_plddt": 0.45, "complex_pde": 0.20}
+                weights = {"ptm": 0.35, "avg_plddt": 0.45, "complex_pde": 0.20}
 
             # Weights for complex that contains a ligand
             elif has_ligand:
@@ -279,7 +279,7 @@ def boltz_binding_strength_constraint(
                     "ligand_iptm": 0.50,
                     "complex_iplddt": 0.25,
                     "complex_ipde": 0.15,
-                    "complex_plddt": 0.10,
+                    "avg_plddt": 0.10,
                 }
             # Weights for multi-chain complex (no ligand)
             else:
@@ -287,7 +287,7 @@ def boltz_binding_strength_constraint(
                     "iptm": 0.45,
                     "complex_iplddt": 0.30,
                     "complex_ipde": 0.15,
-                    "complex_plddt": 0.10,
+                    "avg_plddt": 0.10,
                 }
 
         # Add confidence score weight if requested
@@ -305,10 +305,10 @@ def boltz_binding_strength_constraint(
             penalties_dict["ptm_penalty"] = get_penalty_for_metric(
                 metric_name="ptm", metric_value=m["ptm"], config=config
             )
-            if m.get("complex_plddt") is not None:
-                penalties_dict["complex_plddt_penalty"] = get_penalty_for_metric(
-                    metric_name="complex_plddt",
-                    metric_value=m["complex_plddt"],
+            if m.get("avg_plddt") is not None:
+                penalties_dict["avg_plddt_penalty"] = get_penalty_for_metric(
+                    metric_name="avg_plddt",
+                    metric_value=m["avg_plddt"],
                     config=config,
                 )
             if m.get("complex_pde") is not None:
@@ -337,10 +337,10 @@ def boltz_binding_strength_constraint(
                     metric_value=m["complex_ipde"],
                     config=config,
                 )
-            if m.get("complex_plddt") is not None:
-                penalties_dict["complex_plddt_penalty"] = get_penalty_for_metric(
-                    metric_name="complex_plddt",
-                    metric_value=m["complex_plddt"],
+            if m.get("avg_plddt") is not None:
+                penalties_dict["avg_plddt_penalty"] = get_penalty_for_metric(
+                    metric_name="avg_plddt",
+                    metric_value=m["avg_plddt"],
                     config=config,
                 )
 
@@ -377,10 +377,10 @@ def boltz_binding_strength_constraint(
                     metric_value=m["complex_ipde"],
                     config=config,
                 )
-            if m.get("complex_plddt") is not None:
-                penalties_dict["complex_plddt_penalty"] = get_penalty_for_metric(
-                    metric_name="complex_plddt",
-                    metric_value=m["complex_plddt"],
+            if m.get("avg_plddt") is not None:
+                penalties_dict["avg_plddt_penalty"] = get_penalty_for_metric(
+                    metric_name="avg_plddt",
+                    metric_value=m["avg_plddt"],
                     config=config,
                 )
 

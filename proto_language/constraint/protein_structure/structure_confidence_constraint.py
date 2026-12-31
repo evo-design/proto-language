@@ -417,8 +417,8 @@ def structure_plddt_constraint(
     This constraint returns 1.0 - **normalized** pLDDT, so lower scores
     indicate better predicted structure quality.
 
-    Note that for Boltz2, this is based on the ``"complex_plddt"`` score
-    returned natively by the package.
+    Note that for Boltz2, this is based on the ``"avg_plddt"`` score, which the
+    wrapper derives from the complex pLDDT the package returns natively.
 
     **Supported tools**: ESMFold, ESMFold2, AlphaFold3, Boltz2, Chai1, Protenix, OpenDDE, RF3, AlphaFold2, AlphaFold2
     binder, AlphaFold2 hallucination and fixbb (single chain)

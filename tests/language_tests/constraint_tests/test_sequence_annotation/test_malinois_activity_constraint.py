@@ -8,7 +8,7 @@ from proto_tools import (
     MalinoisScoreOutput,
     MalinoisScoreResult,
 )
-from proto_tools.utils.device import number_of_visible_gpus
+from proto_tools.utils.device import visible_gpus
 from pydantic import ValidationError
 
 from proto_language import MalinoisActivityConfig
@@ -21,7 +21,7 @@ PATCH_TARGET = "proto_language.constraint.sequence_annotation.malinois_activity_
 
 
 def _skip_if_no_malinois_gpu() -> None:
-    if number_of_visible_gpus() < 1:
+    if not visible_gpus("cuda"):
         pytest.skip("Malinois GPU test requires a visible CUDA GPU")
 
 

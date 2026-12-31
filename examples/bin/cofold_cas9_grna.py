@@ -14,6 +14,7 @@ Usage:
 import argparse
 import csv
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -26,6 +27,7 @@ from proto_tools.tools.structure_prediction.alphafold3 import (
     AlphaFold3Input,
     run_alphafold3,
 )
+from proto_tools.tools.structure_prediction.alphafold3.alphafold3 import OUTPUT_DIR_ENV_VAR
 from proto_tools.tools.structure_prediction.shared_data_models import (
     Chain,
     Complex,
@@ -213,7 +215,6 @@ def cofold_proposal(
         seeds=seeds,
         use_msa=use_msa,
         msa_search_config=Mmseqs2HomologySearchConfig(search_mode="local"),
-        output_dir=str(proposal_dir),
         verbose=verbose,
     )
 
@@ -297,6 +298,10 @@ def main(args: list[str] | None = None) -> list[dict]:
 
     output_dir = Path(parsed.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    # AF3 keeps its raw run directories under this root, one per run named after the config's
+    # ``name``; it is an environment variable rather than a config field.
+    os.environ[OUTPUT_DIR_ENV_VAR] = str(output_dir)
 
     # Get reference PDB
     if parsed.reference_pdb:

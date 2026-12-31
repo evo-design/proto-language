@@ -6,11 +6,14 @@ Tool configs, inputs, and outputs are checked by proto-tools' own suite
 check pins proto-tools main, so they are not re-checked here.
 """
 
+import ast
 import importlib
 import inspect
 import pkgutil
 import re
+import tomllib
 import types
+from pathlib import Path
 from typing import Union, get_args, get_origin
 
 import pytest
@@ -304,3 +307,128 @@ def _field_description_is_valid(description: str) -> str:
 def _find_missing_fields_in_docstring(docstring: str, field_names: list[str]) -> list[str]:
     """Find missing fields in the docstring."""
     return [field_name for field_name in field_names if field_name not in docstring]
+
+
+# ---------------------------------------------------------------------------
+# Test-suite parity with proto-tools
+# ---------------------------------------------------------------------------
+#
+# Both suites gate the same concepts — slow tests, GPU tests, tool envs — and the
+# intent has always been that they spell them the same way (proto-tools' conftest
+# opens by saying so). They drifted anyway: proto-tools retired the ``integration``
+# marker in favour of ``uses_env`` and renamed its gate flags, while proto-language
+# kept ``--all``, ``--slow`` and ``--integration`` for months. Nothing failed, because
+# nothing compared them.
+#
+# The invariant below is deliberately one-directional. proto-tools is the superset:
+# it gates tool-layer concerns proto-language has no use for (``--benchmark``,
+# ``--backend``, the ``network`` and ``extensive`` markers). proto-language may use
+# fewer, but it may not invent a different spelling for a shared concept, nor keep one
+# proto-tools has retired. Either shows up here as a name absent upstream.
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_TOOLS_ROOT = _REPO_ROOT / "proto-tools"
+
+# Options that steer this suite's own reporting rather than gating what runs. They are
+# proto-language's business alone, so they are exempt from the parity check.
+_LANGUAGE_ONLY_OPTIONS: frozenset[str] = frozenset()
+
+
+def _addoption_flags(conftest: Path) -> set[str]:
+    """Return the long-form CLI flags a conftest registers via ``parser.addoption``.
+
+    Parsed rather than imported: importing proto-tools' conftest would register its
+    fixtures and plugins into this session.
+    """
+    tree = ast.parse(conftest.read_text())
+    flags: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr != "addoption":
+            continue
+        for arg in node.args:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.startswith("--"):
+                flags.add(arg.value)
+    return flags
+
+
+def _declared_markers(pyproject: Path) -> set[str]:
+    """Return the marker names declared under ``[tool.pytest.ini_options] markers``."""
+    config = tomllib.loads(pyproject.read_text())
+    declared = config["tool"]["pytest"]["ini_options"]["markers"]
+    # Entries read "name: description" or "name(args): description".
+    return {re.split(r"[:(]", entry, maxsplit=1)[0].strip() for entry in declared}
+
+
+@pytest.mark.skipif(
+    not _TOOLS_ROOT.joinpath("tests/conftest.py").exists(), reason="proto-tools submodule not checked out"
+)
+def test_gate_flags_exist_in_proto_tools() -> None:
+    """Every pytest gate flag proto-language defines is spelled the same way in proto-tools."""
+    ours = _addoption_flags(_REPO_ROOT / "tests/conftest.py") - _LANGUAGE_ONLY_OPTIONS
+    theirs = _addoption_flags(_TOOLS_ROOT / "tests/conftest.py")
+
+    unknown = sorted(ours - theirs)
+    assert not unknown, (
+        f"These pytest flags are not defined in proto-tools: {unknown}. Both suites gate the same "
+        f"concepts and must spell them identically — proto-tools' flags are "
+        f"{sorted(theirs)}. Rename to match, or, if the flag is genuinely proto-language's alone, "
+        f"add it to _LANGUAGE_ONLY_OPTIONS with a comment saying why."
+    )
+
+
+@pytest.mark.skipif(not _TOOLS_ROOT.joinpath("pyproject.toml").exists(), reason="proto-tools submodule not checked out")
+def test_markers_exist_in_proto_tools() -> None:
+    """Every pytest marker proto-language declares is also declared in proto-tools.
+
+    Catches a marker proto-tools has retired, such as ``integration``, which it replaced
+    with ``uses_env`` plus ``network``.
+    """
+    ours = _declared_markers(_REPO_ROOT / "pyproject.toml")
+    theirs = _declared_markers(_TOOLS_ROOT / "pyproject.toml")
+
+    unknown = sorted(ours - theirs)
+    assert not unknown, (
+        f"These pytest markers are not declared in proto-tools: {unknown}. A marker that exists "
+        f"on only one side means the two suites disagree about what they are selecting; proto-tools' "
+        f"markers are {sorted(theirs)}."
+    )
+
+
+def test_uses_gpu_kind_is_validated_outside_the_device_probe() -> None:
+    """``uses_gpu(kind=...)`` spellings are checked in every run, not only on GPU hosts.
+
+    The device-count probe is skipped under ``--cpu-only``, which is what CI runs. A ``kind=``
+    typo validated only inside that probe would therefore pass CI and surface much later, on
+    whoever next ran the GPU suite. Asserts the check sits at function scope in
+    ``pytest_collection_modifyitems``, not nested under the ``--cpu-only`` guard.
+    """
+    tree = ast.parse((_REPO_ROOT / "tests/conftest.py").read_text())
+    hook = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "pytest_collection_modifyitems"
+    )
+
+    def mentions_kind_usage_error(node: ast.AST) -> bool:
+        return any(
+            isinstance(sub, ast.Raise)
+            and isinstance(sub.exc, ast.Call)
+            and "UsageError" in ast.unparse(sub.exc.func)
+            and "uses_gpu(kind=" in ast.unparse(sub.exc)
+            for sub in ast.walk(node)
+        )
+
+    assert mentions_kind_usage_error(hook), "conftest no longer raises UsageError for a bad uses_gpu(kind=...)"
+
+    guarded = [
+        node
+        for node in ast.walk(hook)
+        if isinstance(node, ast.If) and "--cpu-only" in ast.unparse(node.test) and mentions_kind_usage_error(node)
+    ]
+    assert not guarded, (
+        "The uses_gpu(kind=...) validation is nested under a --cpu-only guard, so CI (which runs "
+        "--cpu-only) would never catch a typo. Keep it at the top level of "
+        "pytest_collection_modifyitems."
+    )

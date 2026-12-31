@@ -37,7 +37,10 @@ jobs:
     - run: pytest --cpu-only --no-envs -q --override-ini="log_cli=false" --cov --cov-report=term-missing
 
   installed-wheel:
+    # Installs proto-language with its dependencies from PyPI. The dev mirror resolves proto-bio
+    # from a private git URL instead, so this job only runs where that install is the real one.
     if: >-
+      github.repository == 'evo-design/proto-language' &&
       (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
       !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'skip-tests'))
     name: Installed Wheel Smoke
