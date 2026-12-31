@@ -27,7 +27,11 @@ env:
 
 jobs:
   label:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Only the public repo publishes, so only it labels. The dev mirror carries this workflow
+    # so the two stay identical, but it never runs there — same guard publish.yml opens with.
+    if: >-
+      github.repository == 'evo-design/proto-language' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
