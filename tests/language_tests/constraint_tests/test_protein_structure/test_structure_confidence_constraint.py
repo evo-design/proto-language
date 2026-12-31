@@ -871,8 +871,9 @@ class TestToolConfigPassthrough:
             from proto_tools import ESMFoldConfig
 
             assert isinstance(passed_tool_config, ESMFoldConfig)
-            # Verify it has default values
-            assert passed_tool_config.device == "cuda"
+            # Verify it has default values. proto-tools' GPUToolConfig defaults to the generic
+            # "gpu", resolved to a concrete accelerator kind (or CPU) at dispatch.
+            assert passed_tool_config.device == "gpu"
             assert not passed_tool_config.verbose
 
 
@@ -1085,7 +1086,7 @@ class TestConfigurationDefaults:
 
         assert isinstance(config.tool_config, ESMFold2Config)
         assert isinstance(config.esmfold_config, ESMFoldConfig)
-        assert config.esmfold_config.device == "cuda"
+        assert config.esmfold_config.device == "gpu"
         assert not config.esmfold_config.verbose
 
     def test_auto_resolves_from_chain_types(self):

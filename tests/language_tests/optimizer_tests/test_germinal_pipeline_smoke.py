@@ -199,6 +199,7 @@ class TestCofoldMsaMode:
 
 
 @pytest.mark.uses_gpu
+@pytest.mark.uses_env
 @pytest.mark.network
 @pytest.mark.slow
 def test_target_only_msa_cofold_end_to_end():

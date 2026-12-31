@@ -86,7 +86,9 @@ _CODON_NT = np.array([[[float(codon[p] == nt) for nt in "ACGT"] for codon in COD
 
 def _tool_config(config: CodonFMPerplexityConfig, *, compute_gradient: bool) -> CodonFMGradientConfig:
     """Build the CodonFM gradient-tool config."""
-    batch_size = {} if config.batch_size is None else {"batch_size": config.batch_size}
+    # dict[str, Any], not dict[str, int]: unpacking into the config would otherwise be checked
+    # against every remaining field, including proto-tools' ``backend: str | None``.
+    batch_size: dict[str, Any] = {} if config.batch_size is None else {"batch_size": config.batch_size}
     return CodonFMGradientConfig(
         model_checkpoint=config.model_checkpoint,
         hard=1.0 if config.use_ste else 0.0,

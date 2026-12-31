@@ -212,9 +212,9 @@ def test_entry_point_selects_prot_dna_iptm(aggregation, expected_iptm, expected_
 
 
 def test_entry_point_reads_boltz2_matrix_key():
-    """Boltz-2 exposes the same matrix under ``pair_chains_iptm``."""
+    """Boltz-2 reports the matrix under ``chain_pair_iptm``, like the other predictors."""
     config = AF3ChainPairProtDNAIPTMConfig(structure_tool="boltz2")
-    structure = MockStructure(metrics={"pair_chains_iptm": _CHAIN_PAIR_MATRIX, "iptm": 0.99})
+    structure = MockStructure(metrics={"chain_pair_iptm": _CHAIN_PAIR_MATRIX, "iptm": 0.99})
 
     with patch(_PATCH_TARGET) as mock_predict:
         mock_predict.return_value = _mock_output([structure])

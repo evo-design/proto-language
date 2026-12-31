@@ -1,4 +1,25 @@
-"""Test configuration and fixtures for the proto-language test suite."""
+"""tests/conftest.py.
+
+Supports the same CLI options and markers as the proto-tools submodule's tests.
+
+Gate flags come in three families, and the name says which:
+  --with-*     ALSO run something the suite skips by default
+  --only-*     ONLY that kind of test; everything else is skipped
+  --no-* / --*-only   SKIP something that runs by default
+
+  --cpu-only        SKIP GPU tests (uses_gpu)
+  --gpu-only        SKIP CPU-only tests (uses_cpu without uses_gpu)
+  --no-envs         SKIP tests that build or run a tool env (uses_env)
+  --with-slow       ALSO run slow tests
+  --only-slow       ONLY slow tests
+  --with-network    ALSO run tests that call a live external service (network)
+  --with-ext        ALSO run extensive combinatorial tests (extensive); implies --with-slow
+                    (long form: --with-extensive)
+  --multi-gpu       ONLY tests needing two or more GPUs (uses_gpu(n), n >= 2); runs slow ones too
+  --skip-ci         SKIP tests marked skip_ci (mimics CI)
+  --no-log-console  Disable console logging during tests
+  --random-order    Shuffle test order (this suite is deterministic by default)
+"""
 
 import functools
 import json
@@ -80,16 +101,24 @@ def pytest_addoption(parser):
         help="Run only tests that need two or more GPUs (uses_gpu(n), n >= 2), including slow ones",
     )
     parser.addoption(
-        "--all",
+        "--with-slow",
         action="store_true",
         default=False,
-        help="Run all tests including slow tests",
+        help="ALSO run slow tests, which are skipped by default",
     )
     parser.addoption(
-        "--slow",
+        "--only-slow",
         action="store_true",
         default=False,
-        help="Run only slow tests",
+        help="ONLY slow tests; everything else is skipped",
+    )
+    parser.addoption(
+        "--with-network",
+        action="store_true",
+        default=False,
+        help="ALSO run tests that call live external services (marked network), which are skipped "
+        "by default. This does not narrow the run: everything else still runs too. For ONLY the "
+        "network tests, add -m network. Not enabled by --with-slow.",
     )
     parser.addoption(
         "--skip-ci",
@@ -98,24 +127,19 @@ def pytest_addoption(parser):
         help="Skip tests marked with skip_ci (mimics CI environment behavior)",
     )
     parser.addoption(
-        "--network",
-        action="store_true",
-        default=False,
-        help="Run tests that call live external services (marked network). Not enabled by --all.",
-    )
-    parser.addoption(
         "--no-envs",
         action="store_true",
         default=False,
         help="Skip tests that build or run a tool env (marked uses_env, which every uses_gpu test is too).",
     )
     parser.addoption(
-        "--extensive",
-        "--ext",
+        "--with-extensive",
+        "--with-ext",
         action="store_true",
         default=False,
         dest="extensive",
-        help="Include extensive combinatorial tests (e.g., every optimizer x generator combination)",
+        help="ALSO run extensive combinatorial tests (marked extensive), e.g. every optimizer x "
+        "generator combination. Implies --with-slow.",
     )
     parser.addoption(
         "--no-log-console",
@@ -309,18 +333,16 @@ def pytest_collection_modifyitems(config, items):
 
     # Handle slow test filtering
     # Multi-GPU tests are mostly slow; --multi-gpu runs them all rather than selecting and then skipping them.
-    run_all = config.getoption("--all") or multi_gpu
-    run_slow_only = config.getoption("--slow")
+    run_slow = config.getoption("--with-slow") or multi_gpu
+    run_slow_only = config.getoption("--only-slow")
 
     if run_slow_only:
-        # When --slow is specified, skip tests NOT marked as slow
-        skip_non_slow = pytest.mark.skip(reason="--slow specified, skipping non-slow tests")
+        skip_non_slow = pytest.mark.skip(reason="--only-slow specified, skipping non-slow tests")
         for item in items:
             if "slow" not in item.keywords:
                 item.add_marker(skip_non_slow)
-    elif not run_all and not config.getoption("extensive"):
-        # By default (no --all or --ext flag), skip slow tests
-        skip_slow = pytest.mark.skip(reason="slow test (use --all to run, or --slow to run only slow tests)")
+    elif not run_slow and not config.getoption("extensive"):
+        skip_slow = pytest.mark.skip(reason="slow test (use --with-slow to add them, or --only-slow to run only them)")
         for item in items:
             if "slow" in item.keywords:
                 item.add_marker(skip_slow)
@@ -332,35 +354,59 @@ def pytest_collection_modifyitems(config, items):
             if "uses_env" in item.keywords:
                 item.add_marker(skip_env)
 
-    # Skip tests that call live external services unless --network is specified. --all does not
-    # enable them: an upstream queue or outage would otherwise decide how long a run takes.
-    if not config.getoption("--network"):
-        skip_network = pytest.mark.skip(reason="needs network access to an external service; pass --network")
+    # Skip tests that call live external services unless --with-network is specified. --with-slow
+    # does not enable them: an upstream queue or outage would otherwise decide how long a run takes.
+    if not config.getoption("--with-network"):
+        skip_network = pytest.mark.skip(reason="needs network access to an external service; pass --with-network")
         for item in items:
             if "network" in item.keywords:
                 item.add_marker(skip_network)
 
-    # Skip extensive tests unless --ext (or --extensive) is specified
+    # Skip extensive tests unless --with-ext (or --with-extensive) is specified
     if not config.getoption("extensive"):
-        skip_extensive = pytest.mark.skip(reason="extensive test (use --ext to run)")
+        skip_extensive = pytest.mark.skip(reason="extensive test (use --with-ext to run)")
         for item in items:
             if "extensive" in item.keywords:
                 item.add_marker(skip_extensive)
 
-    # Skip uses_gpu(n) tests when fewer than n GPUs are visible. Bare uses_gpu = count=1.
-    # Helpers come from proto-tools (shared runtime), keeping count detection identical across layers.
-    # Skipped under --cpu-only — the --cpu-only block above already skip-marks every uses_gpu test,
-    # and number_of_visible_gpus shells out to nvidia-smi, which we shouldn't pay for on CPU runs.
-    if not config.getoption("--cpu-only"):
-        from proto_tools.utils.device import number_of_visible_gpus
+    # Validate uses_gpu(kind=...) spellings against proto-tools' ACCELERATOR_KINDS, so both layers
+    # agree on what a kind is. Deliberately outside the device-count block below: that block is
+    # skipped under --cpu-only, which is what CI runs, so a typo checked only there would stay
+    # green in CI and surface weeks later on whoever next ran the GPU suite.
+    # proto-tools has a shared unknown_accelerator_kinds() helper for this; it is not in the
+    # pinned commit yet, so the membership test is spelled out here until a later pin bump.
+    from proto_tools.utils.device import ACCELERATOR_KINDS
 
-        visible_gpus = number_of_visible_gpus()
+    for item in items:
+        for marker in item.iter_markers("uses_gpu"):
+            kind = marker.kwargs.get("kind")
+            if kind is not None and kind not in ACCELERATOR_KINDS:
+                raise pytest.UsageError(
+                    f"{item.nodeid}: uses_gpu(kind=...) must be one of {ACCELERATOR_KINDS}, not {kind!r}"
+                )
+
+    # Skip uses_gpu(n, kind=...) tests when too few accelerators are visible. Bare uses_gpu
+    # means one device of any kind; kind= narrows it to that kind. Counting is per accelerator
+    # kind, matching proto-tools: a test needs n devices of ONE kind, not n devices in total.
+    # Helpers come from proto-tools (shared runtime), so both layers count identically.
+    # Skipped under --cpu-only — the --cpu-only block above already skip-marks every uses_gpu
+    # test, and the probes shell out to nvidia-smi, which we shouldn't pay for on CPU runs.
+    if not config.getoption("--cpu-only"):
+        from proto_tools.utils.device import visible_gpus
+
+        per_kind = {kind: len(visible_gpus(kind)) for kind in ACCELERATOR_KINDS}
         for item in items:
             for marker in item.iter_markers("uses_gpu"):
                 required = marker.args[0] if marker.args else 1
-                if visible_gpus < required:
+                kind = marker.kwargs.get("kind")
+                kinds = (kind,) if kind else ACCELERATOR_KINDS
+                available = max((per_kind[k] for k in kinds), default=0)
+                if available < required:
                     unit = "GPU" if required == 1 else "GPUs"
-                    item.add_marker(pytest.mark.skip(reason=f"Requires {required} {unit}, only {visible_gpus} visible"))
+                    of_kind = f" of kind {kind!r}" if kind else " of one kind"
+                    item.add_marker(
+                        pytest.mark.skip(reason=f"Requires {required} {unit}{of_kind}, only {available} visible")
+                    )
 
     # Skip uses_cpu(n) tests when fewer than n CPUs are visible. Bare uses_cpu = count=1.
     # _detect_cpus has no subprocess cost — fine to run unconditionally.

@@ -8,8 +8,8 @@ by high protein-protein dimer confidence even when the DNA interface is weak.
 The constraint folds each candidate's protein chain(s) (duplicated to
 ``num_protein_copies``) plus its DNA chain(s) (optionally adding the reverse
 complement) into one complex, then reads the per-chain-pair ipTM matrix from the
-predicted ``Structure.metrics`` (``chain_pair_iptm`` for AlphaFold3/Protenix/Mol-1, or
-``pair_chains_iptm`` for Boltz-2) and selects the protein-to-DNA entries. A
+predicted ``Structure.metrics`` (``chain_pair_iptm``, reported under that name by
+AlphaFold3, Protenix, Mol-1 and Boltz-2) and selects the protein-to-DNA entries. A
 predictor that does not surface the matrix is a hard error: falling back to
 overall ipTM would reintroduce the inflated whole-complex signal this constraint
 exists to avoid.
@@ -64,9 +64,8 @@ class AF3ChainPairProtDNAIPTMConfig(StructureBasedConstraintConfig):
 
     Note:
         The per-chain-pair ipTM matrix (``chain_pair_iptm``) is exposed by
-        AlphaFold3, Protenix and Mol-1. Boltz-2 exposes the same matrix under
-        ``pair_chains_iptm``. A tool that does not surface the matrix raises a
-        ``RuntimeError`` — overall ipTM is not a valid substitute.
+        AlphaFold3, Protenix, Mol-1 and Boltz-2. A tool that does not surface the
+        matrix raises a ``RuntimeError`` — overall ipTM is not a valid substitute.
 
     Attributes:
         num_protein_copies (int): Number of protein monomer copies in the
@@ -285,9 +284,8 @@ def af3_chain_pair_prot_dna_iptm_constraint(
     raises ``RuntimeError``: overall ipTM is not a valid substitute.
 
     **Supported tools**: any DNA-capable ``StructureBasedConstraintConfig``
-    predictor; AlphaFold3, Protenix and Mol-1 emit the per-chain-pair ipTM matrix under
-    ``chain_pair_iptm``, and Boltz-2 emits the same matrix under
-    ``pair_chains_iptm``.
+    predictor; AlphaFold3, Protenix, Mol-1 and Boltz-2 emit the per-chain-pair ipTM
+    matrix under ``chain_pair_iptm``.
 
     Args:
         input_sequences (list[tuple[Sequence, ...]]): Per-proposal tuples of
@@ -335,13 +333,10 @@ def af3_chain_pair_prot_dna_iptm_constraint(
     for cand_idx, (structure_obj, candidate_tuple) in enumerate(zip(output.structures, input_sequences, strict=True)):
         protein_indices, dna_indices = layouts[cand_idx]
 
-        # AlphaFold3, Protenix and Mol-1 surface the per-chain-pair ipTM matrix under
-        # "chain_pair_iptm"; Boltz-2 exposes the same matrix under
-        # "pair_chains_iptm". Matrix availability is predictor-level, so a tool
-        # that omits it is a hard error — overall ipTM is not a valid substitute.
+        # AlphaFold3, Protenix, Mol-1 and Boltz-2 all surface the per-chain-pair ipTM
+        # matrix under "chain_pair_iptm". Matrix availability is predictor-level, so a
+        # tool that omits it is a hard error — overall ipTM is not a valid substitute.
         chain_pair_iptm = structure_obj.metrics.get("chain_pair_iptm")
-        if chain_pair_iptm is None:
-            chain_pair_iptm = structure_obj.metrics.get("pair_chains_iptm")
         overall_iptm = float(structure_obj.metrics.get("iptm") or 0.0)
 
         prot_dna_iptm, prot_prot_iptm = _select_chain_pair_iptm(
@@ -350,7 +345,7 @@ def af3_chain_pair_prot_dna_iptm_constraint(
         if prot_dna_iptm is None:
             raise RuntimeError(
                 f"{config.structure_tool} does not surface the per-chain-pair ipTM matrix "
-                "(chain_pair_iptm/pair_chains_iptm); use a DNA-capable predictor "
+                "(chain_pair_iptm); use a DNA-capable predictor "
                 "(alphafold3/boltz2/protenix/mol1)."
             )
 

@@ -168,6 +168,7 @@ def structure_filter(
         Mmseqs2HomologySearchConfig,
         run_alphafold3,
     )
+    from proto_tools.tools.structure_prediction.alphafold3.alphafold3 import OUTPUT_DIR_ENV_VAR
 
     from proto_language.utils.orf_selection import predict_longest_canonical_cds
 
@@ -176,6 +177,9 @@ def structure_filter(
     alpha_threshold = config.get("alpha_threshold", LONGEST_ALPHA_THRESHOLD)
     af3_dir = config.get("af3_output_dir", "af3_pdbs")
     af3_name = "cas9"
+    # AF3 keeps its raw run directories under this root, one per run named after the config's
+    # ``name``; it is an environment variable rather than a config field.
+    os.environ[OUTPUT_DIR_ENV_VAR] = af3_dir
 
     dna_sequence_objs = [seq_tuple[0] for seq_tuple in input_sequences]
     dna_seqs = [seq.sequence for seq in dna_sequence_objs]
@@ -239,8 +243,7 @@ def structure_filter(
             af3_result = run_alphafold3(
                 AlphaFold3Input(complexes=[Complex(chains=[Chain(sequence=protein, entity_type="protein")])]),
                 AlphaFold3Config(
-                    name=af3_name,
-                    output_dir=proposal_dir,
+                    name=f"{af3_name}_{af3_idx}",
                     use_msa=True,
                     msa_search_config=Mmseqs2HomologySearchConfig(search_mode="local"),
                 ),
