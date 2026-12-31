@@ -162,8 +162,16 @@ for supporting this work's development.
 Thank you to everyone who has contributed to `proto-language`. Contributions of every size are
 welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
 
+<!-- contributors:start -->
 <p align="center">
-  <a href="https://github.com/evo-design/proto-language/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=evo-design/proto-language" alt="Contributors">
-  </a>
+<a href="https://github.com/dguo8412"><img src="https://github.com/dguo8412.png?size=96" width="48" height="48" alt="dguo8412" title="dguo8412"></a>
+<a href="https://github.com/adititm"><img src="https://github.com/adititm.png?size=96" width="48" height="48" alt="adititm" title="adititm"></a>
+<a href="https://github.com/bviggiano"><img src="https://github.com/bviggiano.png?size=96" width="48" height="48" alt="bviggiano" title="bviggiano"></a>
+<a href="https://github.com/brianhie"><img src="https://github.com/brianhie.png?size=96" width="48" height="48" alt="brianhie" title="brianhie"></a>
+<a href="https://github.com/peteryin21"><img src="https://github.com/peteryin21.png?size=96" width="48" height="48" alt="peteryin21" title="peteryin21"></a>
+<a href="https://github.com/leba01"><img src="https://github.com/leba01.png?size=96" width="48" height="48" alt="leba01" title="leba01"></a>
+<a href="https://github.com/Tina-Mai"><img src="https://github.com/Tina-Mai.png?size=96" width="48" height="48" alt="Tina-Mai" title="Tina-Mai"></a>
+<a href="https://github.com/nikashchhadia"><img src="https://github.com/nikashchhadia.png?size=96" width="48" height="48" alt="nikashchhadia" title="nikashchhadia"></a>
+<a href="https://github.com/roknabadi"><img src="https://github.com/roknabadi.png?size=96" width="48" height="48" alt="roknabadi" title="roknabadi"></a>
 </p>
+<!-- contributors:end -->
