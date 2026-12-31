@@ -369,20 +369,17 @@ def pytest_collection_modifyitems(config, items):
             if "extensive" in item.keywords:
                 item.add_marker(skip_extensive)
 
-    # Validate uses_gpu(kind=...) spellings against proto-tools' ACCELERATOR_KINDS, so both layers
+    # Validate uses_gpu(kind=...) spellings, through proto-tools' shared helper so both layers
     # agree on what a kind is. Deliberately outside the device-count block below: that block is
     # skipped under --cpu-only, which is what CI runs, so a typo checked only there would stay
     # green in CI and surface weeks later on whoever next ran the GPU suite.
-    # proto-tools has a shared unknown_accelerator_kinds() helper for this; it is not in the
-    # pinned commit yet, so the membership test is spelled out here until a later pin bump.
-    from proto_tools.utils.device import ACCELERATOR_KINDS
+    from proto_tools.utils.device import ACCELERATOR_KINDS, unknown_accelerator_kinds
 
     for item in items:
         for marker in item.iter_markers("uses_gpu"):
-            kind = marker.kwargs.get("kind")
-            if kind is not None and kind not in ACCELERATOR_KINDS:
+            if unknown := unknown_accelerator_kinds([marker.kwargs.get("kind")]):
                 raise pytest.UsageError(
-                    f"{item.nodeid}: uses_gpu(kind=...) must be one of {ACCELERATOR_KINDS}, not {kind!r}"
+                    f"{item.nodeid}: uses_gpu(kind=...) must be one of {ACCELERATOR_KINDS}, not {unknown}"
                 )
 
     # Skip uses_gpu(n, kind=...) tests when too few accelerators are visible. Bare uses_gpu
