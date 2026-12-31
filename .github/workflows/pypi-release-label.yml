@@ -45,9 +45,20 @@ jobs:
           labelled=$(gh api "repos/$GH_REPO/issues/$PR/labels" --jq "any(.[]; .name == \"$LABEL\")")
           echo "publishes a release: $release; labelled: $labelled"
           if [ "$release" = true ] && [ "$labelled" = false ]; then
-            gh label create "$LABEL" --color 3775A9 --force \
-              --description "Set automatically: merging this publishes a new proto-language version to PyPI"
+            # Define the label only when it is missing. `gh label create --force` rewrites the
+            # definition on every run, and that repository-level write is one the Actions token is
+            # refused (HTTP 403) even with `issues: write`; putting the label on a pull request is
+            # allowed. Nothing needs the definition rewritten, so only create it when absent.
+            if gh api "repos/$GH_REPO/labels/$LABEL" --silent 2>/dev/null; then
+              echo "repository label already defined"
+            else
+              echo "defining the repository label"
+              gh label create "$LABEL" --color 3775A9 \
+                --description "Set automatically: merging this publishes a new proto-language version to PyPI"
+            fi
+            echo "adding the label to the pull request"
             gh api -X POST "repos/$GH_REPO/issues/$PR/labels" -f "labels[]=$LABEL" > /dev/null
           elif [ "$release" = false ] && [ "$labelled" = true ]; then
+            echo "removing the label from the pull request"
             gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/$LABEL" > /dev/null
           fi
