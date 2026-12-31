@@ -16,8 +16,9 @@ concurrency:
 
 permissions:
   contents: read
-  issues: write  # labels live on the issue side of a pull request
-  pull-requests: read
+  issues: write  # defining the repository label, the first time it is needed
+  pull-requests: write  # labelling a pull request needs this, not issues: write, even though
+                        # the endpoint is /issues/{number}/labels
 
 env:
   LABEL: auto:pypi-release
