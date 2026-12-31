@@ -1,22 +1,29 @@
 # Proto Language
 
-![Proto Language](https://proto-bio.github.io/proto-assets/covers/open-wings-code/carousel.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://proto-bio.github.io/proto-assets/covers/animated/proto-logo-dark.gif">
+    <img src="https://proto-bio.github.io/proto-assets/covers/animated/proto-logo-light.gif" alt="Proto Language" width="100%">
+  </picture>
+</p>
 
 <p align="center">
-  <a href="https://pypi.org/project/proto-language/">
+  <a href="https://proto.evodesign.org/docs/language/introduction">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/evo-design/proto-language/main/guides/assets/readme/pip-install-dark.svg">
-      <img src="https://raw.githubusercontent.com/evo-design/proto-language/main/guides/assets/readme/pip-install-light.svg" alt="pip install proto-language" height="44">
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/evo-design/proto-language/main/guides/assets/readme/read-the-docs-dark.svg">
+      <img src="https://raw.githubusercontent.com/evo-design/proto-language/main/guides/assets/readme/read-the-docs-light.svg" alt="Read the docs" height="44">
+    </picture>
+  </a>
+  <a href="#step-1-install-the-package">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/evo-design/proto-language/main/guides/assets/readme/installation-dark.svg">
+      <img src="https://raw.githubusercontent.com/evo-design/proto-language/main/guides/assets/readme/installation-light.svg" alt="Installation" height="44">
     </picture>
   </a>
 </p>
 
-```bash
-pip install proto-language
-```
-
-[![Checks](https://github.com/evo-design/proto-language/actions/workflows/checks.yml/badge.svg)](https://github.com/evo-design/proto-language/actions/workflows/checks.yml)
-[![Unit Tests](https://github.com/evo-design/proto-language/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/evo-design/proto-language/actions/workflows/unit-tests.yml)
+[![Checks](https://github.com/evo-design/proto-language/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/evo-design/proto-language/actions/workflows/checks.yml)
+[![Unit Tests](https://github.com/evo-design/proto-language/actions/workflows/unit-tests.yml/badge.svg?branch=main&event=push)](https://github.com/evo-design/proto-language/actions/workflows/unit-tests.yml)
 [![PyPI](https://img.shields.io/pypi/v/proto-language)](https://pypi.org/project/proto-language/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/evo-design/proto-language/blob/main/LICENSE)
 [![Docs](https://img.shields.io/badge/docs-proto.evodesign.org-blue)](https://proto.evodesign.org/docs/language/introduction)
